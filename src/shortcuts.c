@@ -32,7 +32,16 @@ static bool shortcut_input(cui_ctx *ui, const cui_input_event *event, void *user
         for (int k = 0; k < CUI_KEY_COUNT; k++) state->held[k] = false;
         return false;
     }
-    if (event->kind != CUI_INPUT_KEY || event->key <= CUI_KEY_NONE || event->key >= CUI_KEY_COUNT)
+    if (event->kind != CUI_INPUT_KEY) return false;
+    if (event->key == CUI_KEY_NONE) {
+        /* macOS swallows the keyup of keys consumed via performKeyEquivalent, so a
+         * released combo would stay "held" forever; the synthetic modifier-transition
+         * event always gets through and is a safe release signal (real key auto-repeat
+         * emits no key=0 event, so it stays blocked). */
+        for (int k = 0; k < CUI_KEY_COUNT; k++) state->held[k] = false;
+        return false;
+    }
+    if (event->key <= CUI_KEY_NONE || event->key >= CUI_KEY_COUNT)
         return false;
     cui_key key = event->key;
     bool fresh = event->down && !state->held[key];

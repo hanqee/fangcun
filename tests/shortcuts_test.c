@@ -60,6 +60,18 @@ int main(void) {
     cui_input_focus(ui, false);
     assert(press(ui, &state, CUI_KEY_N, CUI_MOD_PRIMARY, false) == FC_ACTION_NEW_C);
     release(ui, &state, CUI_KEY_N, 0);
+    /* macOS can swallow the keyup of an equivalent-consumed key; the synthetic
+     * modifier-transition event must release it. */
+    assert(press(ui, &state, CUI_KEY_S, CUI_MOD_PRIMARY, false) == FC_ACTION_SAVE);
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_SUPER);
+    cui_end_frame(ui);
+    assert(press(ui, &state, CUI_KEY_S, CUI_MOD_PRIMARY, false) == FC_ACTION_SAVE);
+    release(ui, &state, CUI_KEY_S, 0);
+    /* Holding a key still blocks auto-repeat when no modifier event intervenes. */
+    assert(press(ui, &state, CUI_KEY_J, CUI_MOD_PRIMARY, false) == FC_ACTION_TOGGLE_OUTPUT);
+    assert(press(ui, &state, CUI_KEY_J, CUI_MOD_PRIMARY, false) == FC_ACTION_NONE);
+    release(ui, &state, CUI_KEY_J, 0);
     /* A complete press/release before the next frame must not be lost. */
     cui_begin_frame(ui, 1.0f / 60.0f);
     cui_input_key(ui, CUI_KEY_S, true, CUI_MOD_PRIMARY);

@@ -464,8 +464,8 @@ int main(void) {
                 if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER), .shortcut = hint_open_folder)) open_folder(&state);
                 if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = hint_save)) save_file(&state);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.active);
-                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl Tab")) switch_tab(&state, 1);
-                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl Shift Tab")) switch_tab(&state, -1);
+                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) switch_tab(&state, 1);
+                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl PageUp")) switch_tab(&state, -1);
             }
             cui_menu_bar_menu(ui, T(&state, UI_BUILD_MENU)) {
                 if (cui_menu_item(ui, T(&state, UI_BUILD_RUN), .shortcut = "F5")) run_file(&state);
