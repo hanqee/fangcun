@@ -81076,6 +81076,21 @@ bool cui__plat_init(cui_app *app) {
         pi.set_cursor = cui__mac_set_cursor;
         pi.set_text_input_rect = cui__mac_text_input_rect;
         cui_set_platform(app->ui, &pi);
+        /* AppKit discards the keyDown of Ctrl+Tab / Ctrl+PageUp / Ctrl+PageDown before it can reach
+         * this view (their keyUp is still delivered), so bindings on those combos never
+         * fire. A local monitor sees every keyDown before window dispatch; deliver
+         * exactly those combos to CUI here instead. */
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventTypeKeyDown handler:^NSEvent *(NSEvent *e) {
+            NSEventModifierFlags m = e.modifierFlags;
+            if ((m & NSEventModifierFlagControl) && !(m & NSEventModifierFlagCommand) && !e.isARepeat) {
+                cui_key k = cui__mac_key(e);
+                if (k == CUI_KEY_TAB || k == CUI_KEY_PAGE_UP || k == CUI_KEY_PAGE_DOWN) {
+                    cui_input_key(app->ui, k, true, cui__mac_mods(m));
+                    return nil;
+                }
+            }
+            return e;
+        }];
     }
     return true;
 }
