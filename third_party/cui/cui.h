@@ -2044,7 +2044,7 @@ typedef struct cui_code_editor_result {
     bool refused;              /* an edit did not fit in the capacity and was dropped */
     bool focused;              /* the editor or its find bar has the keyboard */
     int cursor, anchor;        /* caret and the other end of the selection, byte offsets */
-    int line, column;          /* the caret, 1 based; columns count tabs to their stop */
+    int line, column;          /* the caret, 1 based; columns count tabs and Han/full-width as two cells */
     int line_count, length;    /* lines, and bytes of text */
     int bracket, bracket_match;   /* the bracket beside the caret and its partner, byte offsets, or -1 */
     int find_matches, find_index; /* with the find bar open: matches, and which one is selected (1 based, 0 none) */

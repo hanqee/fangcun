@@ -22063,13 +22063,33 @@ static int cui__ed_line_of(const cui__ed *E, int pos) {
     return lo;
 }
 
-/* Column after s[a, b) when it starts at column c: tabs go to the next stop,
- * every code point is one column. */
+/* The editor paints with a fixed-width font. Sarasa Fixed SC uses two
+ * half-width cells for Han/full-width characters and one for ASCII. Keep
+ * caret, selection, hit testing and token painting on the same grid. This is
+ * intentionally not a general Unicode grapheme/emoji width implementation. */
+static int cui__ed_cells(uint32_t cp) {
+    return (cp >= 0x1100 && cp <= 0x115f) || cp == 0x2329 || cp == 0x232a ||
+           (cp >= 0x2e80 && cp <= 0xa4cf && cp != 0x303f) ||
+           (cp >= 0xac00 && cp <= 0xd7a3) ||
+           (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0xfe10 && cp <= 0xfe19) ||
+           (cp >= 0xfe30 && cp <= 0xfe6f) ||
+           (cp >= 0xff01 && cp <= 0xff60) ||
+           (cp >= 0xffe0 && cp <= 0xffe6) ||
+           (cp >= 0x20000 && cp <= 0x3fffd) ? 2 : 1;
+}
+
+static int cui__ed_cell_at(const char *s, int end, int pos) {
+    uint32_t cp;
+    cui__utf8_decode(s + pos, end - pos, &cp);
+    return cui__ed_cells(cp);
+}
+
+/* Column after s[a, b) when it starts at column c: tabs go to the next stop. */
 static int cui__ed_adv(const char *s, int a, int b, int tab, int c) {
-    for (int i = a; i < b; i++) {
-        unsigned char ch = (unsigned char)s[i];
-        if (ch == '\t') c = (c / tab + 1) * tab;
-        else if ((ch & 0xC0) != 0x80) c++;
+    for (int i = a; i < b;) {
+        if (s[i] == '\t') { c = (c / tab + 1) * tab; i++; }
+        else { c += cui__ed_cell_at(s, b, i); i = cui__utf8_next(s, b, i); }
     }
     return c;
 }
@@ -22080,7 +22100,7 @@ static int cui__ed_col(const char *s, int a, int b, int tab) { return cui__ed_ad
 static int cui__ed_at_col(const char *s, int a, int e, float x, int tab) {
     int c = 0, i = a;
     while (i < e) {
-        int nc = s[i] == '\t' ? (c / tab + 1) * tab : c + 1;
+        int nc = s[i] == '\t' ? (c / tab + 1) * tab : c + cui__ed_cell_at(s, e, i);
         if (x < (float)(c + nc) * 0.5f) break;
         c = nc;
         i = cui__utf8_next(s, e, i);
@@ -22389,12 +22409,21 @@ static void cui__ed_run(cui_ctx *ui, const cui__ed_paint *p, const char *s, int 
     while (i < b && col < p->vc1) {
         if (s[i] == '\t') { col = (col / p->tab + 1) * p->tab; i++; continue; }
         int j = i, cj = col;
-        while (j < b && s[j] != '\t') { if (((unsigned char)s[j] & 0xC0) != 0x80) cj++; j++; }
+        while (j < b && s[j] != '\t') {
+            cj += cui__ed_cell_at(s, b, j);
+            j = cui__utf8_next(s, b, j);
+        }
         if (cj > p->vc0) {
             int i2 = i, c2 = col;
-            while (c2 < p->vc0 && i2 < j) { i2 = cui__utf8_next(s, j, i2); c2++; }
+            while (c2 < p->vc0 && i2 < j) {
+                c2 += cui__ed_cell_at(s, j, i2);
+                i2 = cui__utf8_next(s, j, i2);
+            }
             int j2 = i2, c3 = c2;
-            while (j2 < j && c3 < p->vc1) { j2 = cui__utf8_next(s, j, j2); c3++; }
+            while (j2 < j && c3 < p->vc1) {
+                c3 += cui__ed_cell_at(s, j, j2);
+                j2 = cui__utf8_next(s, j, j2);
+            }
             if (j2 > i2) cui__draw_text_line(ui, CUI_FONT_MONO, p->size, x0 + (float)c2 * p->cw, y, c, s + i2, j2 - i2, true);
         }
         col = cj;
