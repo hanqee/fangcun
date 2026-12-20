@@ -1,3 +1,10 @@
+# Fangcun build products (kept outside source)
+/build/
+
+# Local agent session metadata and disposable QA artifacts
+/.box-agent/
+/.box-agent-scratch/
+
 # Prerequisites
 *.d
 
