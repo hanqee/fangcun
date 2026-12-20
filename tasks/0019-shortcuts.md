@@ -81,3 +81,7 @@
 - 按住 ⌘= 不放（键自动重复）不连续缩放：与 macOS 原生菜单/VSCode 的"按住持续触发"行为不同，属防连发的设计取舍；若需按住持续缩放，须按动作区分重复策略，留待后续决定。
 - 快捷键暂不可自定义；快捷键自定义界面留待后续。
 - Windows 目标系统上的 ⌃Tab 与 ⌃PgUp/⌃PgDn 行为未实测（无对应环境），按上方"Windows 平台影响评估"所列清单在获得测试环境后逐项验证；验证前不得宣称 Windows 快捷键行为已支持。
+
+## 推送记录
+
+- 2026-12-21：`git push origin main`、`git push gitee main`、`git push gitcode main` 均成功（各 `5e7bc41..cbde5c2`）；GitHub、Gitee、GitCode 三远端 main 均核对为 `cbde5c2`，与本地一致。本次连同 0000-0018 的积压共推送 9 个提交（含 ⌘W 补丁、快捷键三轮修复与任务记录）。
