@@ -386,8 +386,12 @@ static void draw_empty_editor(cui_ctx *ui, const app_state *a) {
     }
 }
 
+static app_state state;
+static cui_app *app;
+
+static void draw_frame(cui_ctx *ui, void *user);
+
 int main(void) {
-    static app_state state;
     state.active = -1;
     state.pending_close = -1;
     state.sidebar_ratio = 0.22f;
@@ -398,7 +402,7 @@ int main(void) {
     if (state.preferences_ready) ui_load_settings(state.preferences_path, &state.preferences);
     new_file(&state, FC_C);
 
-    cui_app *app = cui_app_create(&(cui_app_desc){
+    app = cui_app_create(&(cui_app_desc){
         .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
         .width = 1200, .height = 780,
         .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
@@ -412,6 +416,7 @@ int main(void) {
     }
     apply_text_scale(&state, cui_app_ui(app));
     fc_shortcut_attach(cui_app_ui(app), &state.shortcuts);
+    cui_app_set_frame_callback(app, draw_frame, NULL);
 
     for (;;) {
         if (!cui_app_frame(app)) {
@@ -439,9 +444,22 @@ int main(void) {
             }
             apply_text_scale(&state, cui_app_ui(app));
             fc_shortcut_attach(cui_app_ui(app), &state.shortcuts);
+            cui_app_set_frame_callback(app, draw_frame, NULL);
             continue;
         }
-        cui_ctx *ui = cui_app_ui(app);
+        draw_frame(cui_app_ui(app), NULL);
+        continue;
+    }
+    for (int i = 0; i < state.count; i++) free(state.tabs[i]);
+    cui_app_destroy(app);
+    return 0;
+}
+
+/* Also runs from inside the backend's modal resize loop (cui_app_set_frame_callback):
+   while the main loop is blocked there, CUI re-runs this frame with the new viewport
+   instead of replaying stale draw data, so the picture follows the window being dragged. */
+static void draw_frame(cui_ctx *ui, void *user) {
+    (void)user;
         /* F5, like the menu/toolbar, is available even while the editor has focus.
            CUI's own find/copy/undo bindings are untouched. */
         const char *primary = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
@@ -563,13 +581,21 @@ int main(void) {
                     for (int i = 0; i < state.count; i++) {
                         editor_tab *tab = state.tabs[i];
                         cui_push_id_int(ui, (int)tab->id);
-                        if (cui_button(ui, tab_name(&state, tab), .size = CUI_SIZE_SM,
+                        /* Dirty star and close button belong to the button itself, so the
+                           selected background covers them; a click on the trailing icon
+                           area closes the tab instead of activating it. */
+                        char label[FC_PATH_CAP + 8];
+                        snprintf(label, sizeof label, "%s%s", tab_name(&state, tab),
+                                 tab->doc.dirty ? " *" : "");
+                        if (cui_button(ui, label, .size = CUI_SIZE_SM,
                                        .variant = CUI_BUTTON_GHOST, .selected = i == state.active,
-                                       .icon = CUI_ICON_FILE, .tooltip = tab->doc.has_path ? tab->doc.path : T(&state, UI_UNSAVED_FILE)))
-                            state.active = i;
-                        if (tab->doc.dirty) cui_muted(ui, "*");
-                        if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM,
-                                            .tooltip = T(&state, UI_CLOSE_TAB_TOOLTIP))) request_close(&state, i);
+                                       .icon = CUI_ICON_FILE, .icon_right = CUI_ICON_X,
+                                       .tooltip = tab->doc.has_path ? tab->doc.path : T(&state, UI_UNSAVED_FILE))) {
+                            cui_rect r = cui_last_rect(ui);
+                            cui_vec2 m = cui_mouse_pos(ui);
+                            if (m.x >= r.x + r.w - 30.0f) request_close(&state, i);
+                            else state.active = i;
+                        }
                         cui_pop_id(ui);
                     }
                 }
@@ -701,8 +727,4 @@ int main(void) {
                 }
             }
         }
-    }
-    for (int i = 0; i < state.count; i++) free(state.tabs[i]);
-    cui_app_destroy(app);
-    return 0;
 }

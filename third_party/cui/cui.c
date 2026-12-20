@@ -78761,6 +78761,13 @@ void cui__app_live_frame(cui_app *app) {
     app->in_live_resize = false;
 }
 
+/* Fangcun extension: see cui.h. */
+void cui_app_set_frame_callback(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
+    if (!app) return;
+    app->frame_cb = frame;
+    app->frame_user = user;
+}
+
 int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
     cui_app *app = cui_app_create(desc);
     if (!app) return 1;

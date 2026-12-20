@@ -5776,6 +5776,13 @@ CUI_API cui_ctx *cui_app_ui(cui_app *app);
 /* Creates the app, calls frame() until the window closes, destroys it. */
 CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);
 
+/* Fangcun extension (not upstream CUI): an app that drives frames itself with
+ * cui_app_frame has no frame() callback, so a backend redraw that happens while
+ * its loop is blocked (the Windows modal resize loop relaying WM_SIZE) could
+ * only replay the last frame's stale draw data. This supplies the callback for
+ * those redraws without changing how the app waits between frames. */
+CUI_API void cui_app_set_frame_callback(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user);
+
 /* The functions below take NULL for "the app that is running", which is how a
  * cui_app_run callback reaches its window: cui_app_quit(NULL). */
 /* Ends the loop after the current frame: cui_app_frame returns false, cui_app_run returns. */
