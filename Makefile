@@ -1,10 +1,20 @@
 # Minimal prototype build. CUI 1.5.0 amalgamation is pinned in third_party/cui.
+CROSS ?=
 CC = clang
 CFLAGS = -std=c99 -O2 -Wall -Wextra
 CUI = third_party/cui
-BUILD = build
+BUILD = $(if $(CROSS),build/win,build)
+SARASA = SarasaFixedSC-TTF-1.0.44/SarasaFixedSC-Regular.ttf
+SARASA_LICENSE = assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
+BUNDLED_FONT = $(BUILD)/assets/fonts/SarasaFixedSC-Regular.ttf
+BUNDLED_LICENSE = $(BUILD)/assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
 
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(CROSS),win)
+CC = /Users/hanqee/toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
+CUIFLAGS =
+LDFLAGS = -static
+LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32
+else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
 LDFLAGS += -framework Cocoa -framework QuartzCore -framework OpenGL
 else ifeq ($(OS),Windows_NT)
@@ -15,7 +25,15 @@ $(error This prototype Makefile currently supports macOS and Windows only)
 endif
 
 .PHONY: all clean
-all: $(BUILD)/fangcun
+all: $(BUILD)/fangcun$(if $(CROSS),.exe) $(BUNDLED_FONT) $(BUNDLED_LICENSE)
+
+$(BUNDLED_FONT): $(SARASA)
+	mkdir -p $(BUILD)/assets/fonts
+	cp "$<" "$@"
+
+$(BUNDLED_LICENSE): $(SARASA_LICENSE)
+	mkdir -p $(BUILD)/assets/fonts
+	cp "$<" "$@"
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -23,14 +41,20 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/font_support.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/main.c -o $@
 
 $(BUILD)/single_file.o: src/single_file.c src/single_file.h src/single_file_win.inc | $(BUILD)
 	$(CC) $(CFLAGS) -c src/single_file.c -o $@
 
-$(BUILD)/fangcun: $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/cui.o
+$(BUILD)/ui_settings.o: src/ui_settings.c src/ui_settings.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/ui_settings.c -o $@
+
+$(BUILD)/font_support.o: src/font_support.c src/font_support.h src/single_file.h $(CUI)/cui.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(CUI) -c src/font_support.c -o $@
+
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
-	rm -f $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/cui.o $(BUILD)/fangcun $(BUILD)/single_file_test
+	rm -rf build build/win
