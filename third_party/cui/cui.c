@@ -80229,6 +80229,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (w) {
             w->width = LOWORD(lp);
             w->height = HIWORD(lp);
+            app->force_present = true;
             cui_request_redraw(ui);
             if (w->in_size_move && w->width > 0 && w->height > 0) cui__app_live_frame(app);
         }
