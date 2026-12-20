@@ -26,7 +26,7 @@ $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 $(BUILD)/main.o: src/main.c src/single_file.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/main.c -o $@
 
-$(BUILD)/single_file.o: src/single_file.c src/single_file.h | $(BUILD)
+$(BUILD)/single_file.o: src/single_file.c src/single_file.h src/single_file_win.inc | $(BUILD)
 	$(CC) $(CFLAGS) -c src/single_file.c -o $@
 
 $(BUILD)/fangcun: $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/cui.o

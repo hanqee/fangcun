@@ -5,9 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/stat.h>
 
-#ifndef _WIN32
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -39,6 +39,7 @@ void fc_new(fc_document *doc, fc_language language) {
     doc->dirty = 1;
 }
 
+#ifndef _WIN32
 static fc_result read_source(const char *path, char *text, size_t cap, uint64_t *hash) {
     struct stat st;
     if (lstat(path, &st) || !S_ISREG(st.st_mode)) return FC_IO;
@@ -55,6 +56,12 @@ static fc_result read_source(const char *path, char *text, size_t cap, uint64_t 
     *hash = hash_bytes(text, n);
     return FC_OK;
 }
+#else
+static fc_result win_read_source(const char *path, char *text, size_t cap, uint64_t *hash);
+static fc_result win_save_source(const fc_document *doc, const char *path, size_t n);
+static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_execution *out);
+#define read_source win_read_source
+#endif
 
 fc_result fc_open(fc_document *doc, const char *path) {
     fc_language lang;
@@ -83,6 +90,7 @@ fc_result fc_save(fc_document *doc, const char *path) {
     if (doc->has_path && strcmp(doc->path, path)) return FC_CONFLICT; /* Save As not supported. */
     size_t n = strnlen(doc->text, FC_TEXT_CAP);
     if (n == FC_TEXT_CAP) return FC_TOO_LARGE;
+#ifndef _WIN32
     struct stat st;
     if (lstat(path, &st) == 0) {
         if (!doc->has_path || !S_ISREG(st.st_mode)) return FC_CONFLICT;
@@ -93,7 +101,6 @@ fc_result fc_save(fc_document *doc, const char *path) {
         free(disk);
         if (r != FC_OK || current != doc->disk_hash) return FC_CONFLICT;
     } else if (errno != ENOENT || doc->has_path) return FC_CONFLICT;
-#ifndef _WIN32
     /* New files are created exclusively. Existing files are rechecked immediately
        before overwrite; a fully race-free replacement is left for a later revision. */
     int fd = open(path, O_WRONLY | O_CREAT | (doc->has_path ? 0 : O_EXCL) | O_NOFOLLOW, 0666);
@@ -119,7 +126,8 @@ fc_result fc_save(fc_document *doc, const char *path) {
     }
     if (close(fd)) return FC_IO;
 #else
-    (void)st; (void)n; return FC_UNSUPPORTED;
+    fc_result win_result = win_save_source(doc, path, n);
+    if (win_result != FC_OK) return win_result;
 #endif
     strcpy(doc->path, path);
     doc->has_path = 1;
@@ -216,7 +224,7 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
     if (!compiler || !*compiler || strchr(compiler, '/') || strchr(compiler, '\\') || compiler[0] == '-')
         return out->result = FC_TOOL_MISSING;
 #ifdef _WIN32
-    return out->result = FC_UNSUPPORTED;
+    return out->result = win_build_run(doc, compiler, out);
 #else
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
@@ -250,6 +258,10 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
     return out->result = out->run_exit ? FC_RUN_FAILED : FC_OK;
 #endif
 }
+
+#ifdef _WIN32
+#include "single_file_win.inc"
+#endif
 
 const char *fc_result_name(fc_result result) {
     switch (result) {

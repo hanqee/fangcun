@@ -21,4 +21,4 @@ clang -std=c99 -O2 -Wall -Wextra tests/single_file_test.c src/single_file.c -o b
 # 测试可在一个临时目录内进行，目录下预建“空 格”子目录
 ```
 
-Windows 的窗口构建分支尚未验证，单文件进程执行后端尚未实现；工程项目、库、调试、交互式终端、超大文件和无障碍支持均不在此原型内。验证细节见 `tasks/0009-single-file-loop.md`；最小窗口原型的记录见 `tasks/0006-cui-window-prototype.md`。
+Windows 单文件后端已加入宽字符文件与进程 API 的实现，但**尚未用 Windows 工具链编译或在 Windows 7/10/11 上测试**；不能据此宣称兼容。Windows 分支需要在 Windows 上使用合适的 C99 编译器、对应 C/C++ 工具链和 Windows SDK 构建与实测。工程项目、库、调试、交互式终端、超大文件和无障碍支持均不在此原型内。验证细节见 `tasks/0009-single-file-loop.md` 和 `tasks/0012-windows-single-file-backend.md`；最小窗口原型的记录见 `tasks/0006-cui-window-prototype.md`。
