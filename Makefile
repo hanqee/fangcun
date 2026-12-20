@@ -12,7 +12,7 @@ BUNDLED_LICENSE = $(BUILD)/assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
 ifeq ($(CROSS),win)
 CC = /Users/hanqee/toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
 CUIFLAGS =
-LDFLAGS = -static
+LDFLAGS = -static -mwindows
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
