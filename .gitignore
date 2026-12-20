@@ -60,3 +60,6 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# macOS Finder metadata
+.DS_Store
