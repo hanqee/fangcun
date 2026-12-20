@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
         assert(!d->dirty && d->has_path);
         expect(fc_build_run(d, "cc", "c++", e), FC_OK, "build run");
         assert(e->compile_exit == 0 && e->run_exit == 0);
-        assert(strstr(e->output, "Hello, Fangcun!"));
+        assert(strstr(e->run_output, "Hello, Fangcun!"));
         assert(strncmp(e->build_dir, argv[1], strlen(argv[1])) != 0);
         struct stat st; assert(!stat(e->build_dir, &st) && S_ISDIR(st.st_mode));
         char old_binary[FC_PATH_CAP]; path_to(old_binary, sizeof old_binary, e->build_dir, "program");
@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
         strcpy(d->text, "int main( {\n"); d->dirty = 1;
         expect(fc_save(d, path), FC_OK, "save invalid syntax");
         expect(fc_build_run(d, "cc", "c++", e), FC_COMPILE_FAILED, "syntax error");
-        assert(e->compile_exit != 0 && e->run_exit == -1 && strstr(e->output, path));
+        assert(e->compile_exit != 0 && e->run_exit == -1 && strstr(e->build_output, path));
         assert(stat(old_binary, &st) == 0);
         /* Link error is a distinct compiler-stage failure; never launch. */
         strcpy(d->text, lang == 0 ? "extern int missing(void); int main(void){ return missing(); }\n" :

@@ -199,13 +199,6 @@ static fc_result spawn_capture(const char *file, char *const argv[], const char 
     *exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
     return FC_OK;
 }
-
-static void append_output(char *dest, size_t cap, const char *s) {
-    size_t n = strlen(dest), count = strlen(s);
-    if (count > cap - 1 - n) count = cap - 1 - n;
-    memcpy(dest + n, s, count);
-    dest[n + count] = 0;
-}
 #endif
 
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
@@ -237,12 +230,11 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
         return out->result = FC_INVALID;
     char *args[] = { (char *)compiler, doc->language == FC_C ? "-std=c11" : "-std=c++17",
                      "-o", binary, doc->path, NULL };
-    fc_result r = spawn_capture(compiler, args, NULL, out->output, sizeof out->output, &out->compile_exit);
+    fc_result r = spawn_capture(compiler, args, NULL, out->build_output, sizeof out->build_output, &out->compile_exit);
     if (r != FC_OK) return out->result = r;
-    if (out->compile_exit == 127 && strstr(out->output, "Compiler or executable not found."))
+    if (out->compile_exit == 127 && strstr(out->build_output, "Compiler or executable not found."))
         return out->result = FC_TOOL_MISSING;
     if (out->compile_exit) return out->result = FC_COMPILE_FAILED;
-    append_output(out->output, sizeof out->output, "\n[Run output]\n");
     char captured[FC_OUTPUT_CAP];
     char *runargs[] = { binary, NULL };
     const char *slash = strrchr(doc->path, '/');
@@ -253,7 +245,7 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
         memcpy(cwd, doc->path, len); cwd[len] = 0;
     } else strcpy(cwd, ".");
     r = spawn_capture(binary, runargs, cwd, captured, sizeof captured, &out->run_exit);
-    append_output(out->output, sizeof out->output, captured);
+    strcpy(out->run_output, captured);
     if (r != FC_OK) return out->result = r;
     return out->result = out->run_exit ? FC_RUN_FAILED : FC_OK;
 #endif

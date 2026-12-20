@@ -125,13 +125,6 @@ static int fc_command(wchar_t *cmd, size_t cap, const wchar_t *const *args) {
     return 1;
 }
 
-static void fc_append(char *dest, size_t cap, const char *src) {
-    size_t n = strlen(dest), count = strlen(src);
-    if (count > cap - 1 - n) count = cap - 1 - n;
-    memcpy(dest + n, src, count);
-    dest[n + count] = 0;
-}
-
 static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd,
                            char *out, size_t cap, int *exit_code, int compiler) {
     wchar_t command[FC_PATH_CAP * 3];
@@ -256,11 +249,10 @@ static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_
     }
     const wchar_t *compile_args[] = { w_compiler, doc->language == FC_C ? L"-std=c11" : L"-std=c++17",
                                       L"-o", exe, w_source, NULL };
-    fc_result r = win_spawn(compile_args, NULL, out->output, sizeof out->output, &out->compile_exit, 1);
+    fc_result r = win_spawn(compile_args, NULL, out->build_output, sizeof out->build_output, &out->compile_exit, 1);
     free(w_compiler); free(w_build);
     if (r != FC_OK) { free(w_source); return r; }
     if (out->compile_exit) { free(w_source); return FC_COMPILE_FAILED; }
-    fc_append(out->output, sizeof out->output, "\n[Run output]\n");
     wchar_t cwd[FC_PATH_CAP];
     const wchar_t *last = wcsrchr(w_source, L'\\');
     const wchar_t *other = wcsrchr(w_source, L'/');
@@ -275,7 +267,7 @@ static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_
     char captured[FC_OUTPUT_CAP] = { 0 };
     const wchar_t *run_args[] = { exe, NULL };
     r = win_spawn(run_args, cwd, captured, sizeof captured, &out->run_exit, 0);
-    fc_append(out->output, sizeof out->output, captured);
+    strcpy(out->run_output, captured);
     if (r != FC_OK) return r;
     return out->run_exit ? FC_RUN_FAILED : FC_OK;
 }

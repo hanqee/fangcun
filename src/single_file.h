@@ -26,7 +26,8 @@ typedef struct {
     fc_result result;
     int compile_exit;
     int run_exit;
-    char output[FC_OUTPUT_CAP];
+    char build_output[FC_OUTPUT_CAP];
+    char run_output[FC_OUTPUT_CAP];
     char build_dir[FC_PATH_CAP];
 } fc_execution;
 
