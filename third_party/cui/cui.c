@@ -80873,7 +80873,7 @@ static cui_key cui__mac_key(NSEvent *e) {
     /* let Cmd shortcuts reach the UI (copy, paste, select all...) except the app menu ones */
     if ((e.modifierFlags & NSEventModifierFlagCommand) && e.type == NSEventTypeKeyDown) {
         NSString *c = e.charactersIgnoringModifiers.lowercaseString;
-        if ([c isEqualToString:@"q"] || [c isEqualToString:@"w"] || [c isEqualToString:@"m"] || [c isEqualToString:@"h"]) return [super performKeyEquivalent:e];
+        if ([c isEqualToString:@"q"] || [c isEqualToString:@"m"] || [c isEqualToString:@"h"]) return [super performKeyEquivalent:e];
         [self keyDown:e];
         return YES;
     }
@@ -81012,7 +81012,9 @@ static void cui__mac_menu(void) {
     [bar addItem:winItem];
     NSMenu *winMenu = [[NSMenu alloc] initWithTitle:@"Window"];
     [winMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-    [winMenu addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    /* Fangcun uses Cmd+W for its active editor tab. The titlebar close
+       button and Cmd+Q still request application/window exit. */
+    [winMenu addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@""];
     [winItem setSubmenu:winMenu];
     [NSApp setMainMenu:bar];
     [NSApp setWindowsMenu:winMenu];
