@@ -63,3 +63,6 @@ dkms.conf
 
 # macOS Finder metadata
 .DS_Store
+
+# Local release archives
+/fangcun-*.zip
