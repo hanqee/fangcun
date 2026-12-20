@@ -27,8 +27,8 @@ static bool shortcut_input(cui_ctx *ui, const cui_input_event *event, void *user
     (void)ui;
     fc_shortcut_state *state = user;
     if (!state) return false;
+    /* a keyup lost by the window losing focus must not mark the key held forever */
     if (event->kind == CUI_INPUT_FOCUS && !event->focused) {
-        /* a keyup lost by the window losing focus must not mark the key held forever */
         for (int k = 0; k < CUI_KEY_COUNT; k++) state->held[k] = false;
         return false;
     }

@@ -80786,6 +80786,13 @@ static cui_key cui__mac_key(NSEvent *e) {
     }
 }
 
+/* AppKit delivers keyUp: only for keyDowns that reached this view through normal
+ * dispatch; a keyDown consumed by performKeyEquivalent (every Command combo here)
+ * never gets its keyUp, so the key would look held forever after its first press.
+ * Remember which keys we delivered: a later non-repeat keyDown of the same key
+ * proves a release happened in between, so deliver that release first. */
+static bool cui__mac_keys_down[CUI_KEY_COUNT];
+
 @interface CUIView : NSView <NSTextInputClient>
 @property (nonatomic, assign) cui_app *app;
 @property (nonatomic, strong) NSTrackingArea *tracking;
@@ -80858,12 +80865,19 @@ static cui_key cui__mac_key(NSEvent *e) {
 - (void)keyDown:(NSEvent *)e {
     cui_key k = cui__mac_key(e);
     int mods = cui__mac_mods(e.modifierFlags);
-    if (k) cui_input_key(self.app->ui, k, true, mods);
+    if (k) {
+        if (!e.isARepeat && cui__mac_keys_down[k]) cui_input_key(self.app->ui, k, false, mods);
+        cui__mac_keys_down[k] = true;
+        cui_input_key(self.app->ui, k, true, mods);
+    }
     if (!(mods & (CUI_MOD_SUPER | CUI_MOD_CTRL))) [self interpretKeyEvents:@[ e ]];
 }
 - (void)keyUp:(NSEvent *)e {
     cui_key k = cui__mac_key(e);
-    if (k) cui_input_key(self.app->ui, k, false, cui__mac_mods(e.modifierFlags));
+    if (k) {
+        cui__mac_keys_down[k] = false;
+        cui_input_key(self.app->ui, k, false, cui__mac_mods(e.modifierFlags));
+    }
 }
 - (void)flagsChanged:(NSEvent *)e {
     /* modifiers alone: forward state with no key */

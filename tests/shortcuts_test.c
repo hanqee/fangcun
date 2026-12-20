@@ -72,6 +72,17 @@ int main(void) {
     assert(press(ui, &state, CUI_KEY_J, CUI_MOD_PRIMARY, false) == FC_ACTION_TOGGLE_OUTPUT);
     assert(press(ui, &state, CUI_KEY_J, CUI_MOD_PRIMARY, false) == FC_ACTION_NONE);
     release(ui, &state, CUI_KEY_J, 0);
+    /* Chord held steady, key tapped again next frame: the macOS layer synthesizes
+     * the release AppKit swallowed, so the second tap is fresh. */
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    cui_input_key(ui, CUI_KEY_EQUAL, true, CUI_MOD_PRIMARY);
+    assert(fc_shortcut_poll(&state, false) == FC_ACTION_ZOOM_IN);
+    cui_end_frame(ui);
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    cui_input_key(ui, CUI_KEY_EQUAL, false, CUI_MOD_PRIMARY);
+    cui_input_key(ui, CUI_KEY_EQUAL, true, CUI_MOD_PRIMARY);
+    assert(fc_shortcut_poll(&state, false) == FC_ACTION_ZOOM_IN);
+    cui_end_frame(ui);
     /* A complete press/release before the next frame must not be lost. */
     cui_begin_frame(ui, 1.0f / 60.0f);
     cui_input_key(ui, CUI_KEY_S, true, CUI_MOD_PRIMARY);
