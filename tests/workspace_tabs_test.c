@@ -29,6 +29,25 @@ int main(int argc, char **argv) {
     assert(cui_theme_get(zoom_ui)->font_scale == 1.0f);
     cui_app_destroy(zoom_app);
 
+    perform_action(a, NULL, FC_ACTION_NEW_C);
+    assert(a->count == 1 && a->tabs[0]->doc.language == FC_C);
+    perform_action(a, NULL, FC_ACTION_NEW_CPP);
+    assert(a->count == 2 && a->tabs[1]->doc.language == FC_CPP);
+    perform_action(a, NULL, FC_ACTION_CLOSE_TAB);
+    assert(a->count == 2 && a->confirm_close && a->pending_close == 1);
+    a->confirm_close = false;
+    a->pending_close = -1;
+    perform_action(a, NULL, FC_ACTION_TOGGLE_OUTPUT);
+    assert(a->output_visible);
+    perform_action(a, NULL, FC_ACTION_TOGGLE_OUTPUT);
+    assert(!a->output_visible);
+    perform_action(a, NULL, FC_ACTION_ZOOM_IN);
+    assert(a->text_zoom_step == 1);
+    perform_action(a, NULL, FC_ACTION_ZOOM_RESET);
+    assert(a->text_zoom_step == 0);
+    remove_tab(a, 1);
+    remove_tab(a, 0);
+
     new_file(a, FC_C);
     assert(a->count == 1 && a->active == 0 && a->tabs[0]->doc.dirty);
     new_file(a, FC_CPP);

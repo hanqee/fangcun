@@ -35,7 +35,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "文件已存在或在磁盘上发生变化，未覆盖", "源文件超出编辑器容量",
     "未找到编译器，请配置 FC_CC 或 FC_CXX", "编译或链接失败，未运行程序",
     "程序以非零状态退出", "超过 10 秒，操作超时", "此系统尚未实现构建/运行后端", "未知结果",
-    "视图", "放大文字", "缩小文字", "恢复文字大小"
+    "视图", "放大文字", "缩小文字", "恢复文字大小",
+    "下一个标签页", "上一个标签页"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Build", "Help", "Settings", "New C", "New C++",
@@ -55,7 +56,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "File exists or changed on disk; no overwrite", "Source exceeds the editor capacity",
     "Compiler missing; configure FC_CC or FC_CXX", "Compilation or linking failed; program not run",
     "Program exited with nonzero status", "Timed out after 10 seconds", "This build/run backend is not implemented on this OS", "Unknown result",
-    "View", "Increase Text Size", "Decrease Text Size", "Reset Text Size"
+    "View", "Increase Text Size", "Decrease Text Size", "Reset Text Size",
+    "Next Tab", "Previous Tab"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

@@ -3,6 +3,7 @@
 #include "single_file.h"
 #include "ui_settings.h"
 #include "font_support.h"
+#include "shortcuts.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@ typedef struct {
     bool has_result_message;
     ui_text_key last_message_key;
     fc_result last_result;
+    fc_shortcut_state shortcuts;
 } app_state;
 
 #define T(a, key) ui_text((a)->preferences.language, (key))
@@ -342,6 +344,36 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
     if (count == MAX_ENTRIES) cui_muted(ui, T(a, UI_ENTRY_LIMIT));
 }
 
+static void switch_tab(app_state *a, int step) {
+    if (!a->count) { message_text(a, UI_NO_FILE); return; }
+    a->active = (a->active + step + a->count) % a->count;
+    a->message[0] = 0;
+    a->has_result_message = false;
+    a->last_message_key = UI_TEXT_COUNT;
+}
+
+static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {
+    switch (action) {
+    case FC_ACTION_NEW_C: new_file(a, FC_C); break;
+    case FC_ACTION_NEW_CPP: new_file(a, FC_CPP); break;
+    case FC_ACTION_OPEN_FILE: open_file(a); break;
+    case FC_ACTION_OPEN_FOLDER: open_folder(a); break;
+    case FC_ACTION_SAVE:
+        if (current(a)) save_file(a);
+        else message_text(a, UI_NO_FILE);
+        break;
+    case FC_ACTION_CLOSE_TAB: request_close(a, a->active); break;
+    case FC_ACTION_BUILD_RUN: run_file(a); break;
+    case FC_ACTION_TOGGLE_OUTPUT: a->output_visible = !a->output_visible; break;
+    case FC_ACTION_ZOOM_IN: set_text_zoom(a, ui, a->text_zoom_step + 1); break;
+    case FC_ACTION_ZOOM_OUT: set_text_zoom(a, ui, a->text_zoom_step - 1); break;
+    case FC_ACTION_ZOOM_RESET: set_text_zoom(a, ui, 0); break;
+    case FC_ACTION_TAB_NEXT: switch_tab(a, 1); break;
+    case FC_ACTION_TAB_PREV: switch_tab(a, -1); break;
+    case FC_ACTION_NONE: break;
+    }
+}
+
 static void draw_empty_editor(cui_ctx *ui, const app_state *a) {
     cui_column(ui, .id = "empty-editor", .width = CUI_FILL, .height = CUI_FILL,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
@@ -374,6 +406,7 @@ int main(void) {
         return 1;
     }
     apply_text_scale(&state, cui_app_ui(app));
+    fc_shortcut_attach(cui_app_ui(app), &state.shortcuts);
 
     for (;;) {
         if (!cui_app_frame(app)) {
@@ -400,30 +433,53 @@ int main(void) {
                 return 1;
             }
             apply_text_scale(&state, cui_app_ui(app));
+            fc_shortcut_attach(cui_app_ui(app), &state.shortcuts);
             continue;
         }
         cui_ctx *ui = cui_app_ui(app);
+        /* F5, like the menu/toolbar, is available even while the editor has focus.
+           CUI's own find/copy/undo bindings are untouched. */
+        const char *primary = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
+        char hint_new[32], hint_new_cpp[32], hint_open[32], hint_open_folder[32];
+        char hint_save[32], hint_close[32], hint_output[32], hint_zoom_in[32], hint_zoom_out[32], hint_zoom_reset[32];
+        snprintf(hint_new, sizeof hint_new, "%s N", primary);
+        snprintf(hint_new_cpp, sizeof hint_new_cpp, "%s Shift N", primary);
+        snprintf(hint_open, sizeof hint_open, "%s O", primary);
+        snprintf(hint_open_folder, sizeof hint_open_folder, "%s Shift O", primary);
+        snprintf(hint_save, sizeof hint_save, "%s S", primary);
+        snprintf(hint_close, sizeof hint_close, "%s W", primary);
+        snprintf(hint_output, sizeof hint_output, "%s J", primary);
+        snprintf(hint_zoom_in, sizeof hint_zoom_in, "%s =", primary);
+        snprintf(hint_zoom_out, sizeof hint_zoom_out, "%s -", primary);
+        snprintf(hint_zoom_reset, sizeof hint_zoom_reset, "%s 0", primary);
+        fc_action shortcut = fc_shortcut_poll(&state.shortcuts,
+                                               state.confirm_close || state.confirm_exit);
+        if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
         cui_menu_bar(ui, "menubar") {
             cui_menu_bar_menu(ui, T(&state, UI_FILE)) {
-                if (cui_menu_item(ui, T(&state, UI_NEW_C))) new_file(&state, FC_C);
-                if (cui_menu_item(ui, T(&state, UI_NEW_CPP))) new_file(&state, FC_CPP);
+                if (cui_menu_item(ui, T(&state, UI_NEW_C), .shortcut = hint_new)) new_file(&state, FC_C);
+                if (cui_menu_item(ui, T(&state, UI_NEW_CPP), .shortcut = hint_new_cpp)) new_file(&state, FC_CPP);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_OPEN_FILE))) open_file(&state);
-                if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER))) open_folder(&state);
-                if (cui_menu_item(ui, T(&state, UI_SAVE))) save_file(&state);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB))) request_close(&state, state.active);
+                if (cui_menu_item(ui, T(&state, UI_OPEN_FILE), .shortcut = hint_open)) open_file(&state);
+                if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER), .shortcut = hint_open_folder)) open_folder(&state);
+                if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = hint_save)) save_file(&state);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.active);
+                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl Tab")) switch_tab(&state, 1);
+                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl Shift Tab")) switch_tab(&state, -1);
             }
             cui_menu_bar_menu(ui, T(&state, UI_BUILD_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_BUILD_RUN))) run_file(&state);
+                if (cui_menu_item(ui, T(&state, UI_BUILD_RUN), .shortcut = "F5")) run_file(&state);
                 if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) state.output_visible = true;
                 if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) state.output_visible = false;
             }
             cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN)))
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = hint_zoom_in,
+                                 .disabled = state.text_zoom_step >= 5))
                     set_text_zoom(&state, ui, state.text_zoom_step + 1);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT)))
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = hint_zoom_out,
+                                 .disabled = state.text_zoom_step <= -3))
                     set_text_zoom(&state, ui, state.text_zoom_step - 1);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET)))
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = hint_zoom_reset))
                     set_text_zoom(&state, ui, 0);
             }
             cui_menu_bar_menu(ui, T(&state, UI_SETTINGS)) {
@@ -447,27 +503,27 @@ int main(void) {
         }
         cui_toolbar(ui, "toolbar", .style = CUI_TOOLBAR_PLAIN) {
             cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_PLUS, .tooltip = T(&state, UI_NEW_C))) new_file(&state, FC_C);
-                if (cui_toolbar_button(ui, CUI_ICON_CODE, .tooltip = T(&state, UI_NEW_CPP))) new_file(&state, FC_CPP);
-                if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = T(&state, UI_OPEN_FILE))) open_file(&state);
-                if (cui_toolbar_button(ui, CUI_ICON_FOLDER, .tooltip = T(&state, UI_OPEN_FOLDER))) open_folder(&state);
-                if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = T(&state, UI_SAVE),
+                if (cui_toolbar_button(ui, CUI_ICON_PLUS, .tooltip = T(&state, UI_NEW_C), .shortcut = hint_new)) new_file(&state, FC_C);
+                if (cui_toolbar_button(ui, CUI_ICON_CODE, .tooltip = T(&state, UI_NEW_CPP), .shortcut = hint_new_cpp)) new_file(&state, FC_CPP);
+                if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = T(&state, UI_OPEN_FILE), .shortcut = hint_open)) open_file(&state);
+                if (cui_toolbar_button(ui, CUI_ICON_FOLDER, .tooltip = T(&state, UI_OPEN_FOLDER), .shortcut = hint_open_folder)) open_folder(&state);
+                if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = T(&state, UI_SAVE), .shortcut = hint_save,
                                        .disabled = !current(&state))) save_file(&state);
             }
             cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_PLAY, .tooltip = T(&state, UI_BUILD_RUN),
+                if (cui_toolbar_button(ui, CUI_ICON_PLAY, .tooltip = T(&state, UI_BUILD_RUN), .shortcut = "F5",
                                        .disabled = !current(&state))) run_file(&state);
-                cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT),
+                cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = hint_output,
                                    .toggle = &state.output_visible);
             }
             cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = T(&state, UI_ZOOM_OUT),
+                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = T(&state, UI_ZOOM_OUT), .shortcut = hint_zoom_out,
                                        .disabled = state.text_zoom_step <= -3))
                     set_text_zoom(&state, ui, state.text_zoom_step - 1);
-                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = T(&state, UI_ZOOM_IN),
+                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = T(&state, UI_ZOOM_IN), .shortcut = hint_zoom_in,
                                        .disabled = state.text_zoom_step >= 5))
                     set_text_zoom(&state, ui, state.text_zoom_step + 1);
-                if (cui_toolbar_button(ui, CUI_ICON_TYPE, .tooltip = T(&state, UI_ZOOM_RESET)))
+                if (cui_toolbar_button(ui, CUI_ICON_TYPE, .tooltip = T(&state, UI_ZOOM_RESET), .shortcut = hint_zoom_reset))
                     set_text_zoom(&state, ui, 0);
             }
         }
