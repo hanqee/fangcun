@@ -36,7 +36,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "未找到编译器，请配置 FC_CC 或 FC_CXX", "编译或链接失败，未运行程序",
     "程序以非零状态退出", "超过 10 秒，操作超时", "此系统尚未实现构建/运行后端", "未知结果",
     "视图", "放大文字", "缩小文字", "恢复文字大小",
-    "下一个标签页", "上一个标签页"
+    "下一个标签页", "上一个标签页",
+    "编译器设置", "C 编译器", "C++ 编译器", "应用"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Build", "Help", "Settings", "New C", "New C++",
@@ -57,7 +58,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Compiler missing; configure FC_CC or FC_CXX", "Compilation or linking failed; program not run",
     "Program exited with nonzero status", "Timed out after 10 seconds", "This build/run backend is not implemented on this OS", "Unknown result",
     "View", "Increase Text Size", "Decrease Text Size", "Reset Text Size",
-    "Next Tab", "Previous Tab"
+    "Next Tab", "Previous Tab",
+    "Compiler Settings", "C Compiler", "C++ Compiler", "Apply"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -73,7 +75,10 @@ const char *ui_result_text(ui_language language, fc_result result) {
         ui_text(language, keys[result]) : ui_text(language, UI_RESULT_UNKNOWN);
 }
 
-ui_settings ui_default_settings(void) { return (ui_settings){ UI_ZH_CN, UI_THEME_SYSTEM }; }
+ui_settings ui_default_settings(void) {
+    ui_settings s = { UI_ZH_CN, UI_THEME_SYSTEM, "", "" };
+    return s;
+}
 
 #ifdef _WIN32
 static int wide_path(const char *path, wchar_t *out, int cap) {
@@ -111,17 +116,22 @@ int ui_load_settings(const char *path, ui_settings *out) {
     *out = ui_default_settings();
     FILE *f = open_settings_file(path, UI_READ_MODE);
     if (!f) return 0;
-    char data[64];
-    size_t n = fread(data, 1, sizeof data, f);
-    int bad = ferror(f) || n == sizeof data;
+    char data[FC_PATH_CAP * 2 + 64];
+    size_t n = fread(data, 1, sizeof data - 1, f);
+    int bad = ferror(f) || n >= sizeof data - 1;
     if (fclose(f)) bad = 1;
     if (bad) return 0;
     data[n] = 0;
     int language, theme, used = 0;
-    if (sscanf(data, "fangcun-ui-v1 %d %d %n", &language, &theme, &used) != 2 ||
+    char cc[FC_PATH_CAP], cxx[FC_PATH_CAP];
+    cc[0] = cxx[0] = 0;
+    if (sscanf(data, "fangcun-ui-v2 %d %d %4095s %4095s%n", &language, &theme, cc, cxx, &used) != 4 ||
         !used || data[used] || (language != UI_ZH_CN && language != UI_EN) ||
         (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK)) return 0;
-    *out = (ui_settings){ (ui_language)language, (ui_theme)theme };
+    out->language = (ui_language)language;
+    out->theme = (ui_theme)theme;
+    snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
+    snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
     return 1;
 }
 
@@ -135,7 +145,8 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v1 %d %d\n", settings.language, settings.theme) > 0;
+    int ok = fprintf(f, "fangcun-ui-v2 %d %d %s %s\n", settings.language, settings.theme,
+                     settings.cc_path, settings.cxx_path) > 0;
     if (fclose(f)) ok = 0;
     if (!ok) { remove_settings_file(temp); return 0; }
     if (!rename_settings_file(temp, path)) { remove_settings_file(temp); return 0; }

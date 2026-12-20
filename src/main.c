@@ -43,6 +43,8 @@ typedef struct {
     ui_text_key last_message_key;
     fc_result last_result;
     fc_shortcut_state shortcuts;
+    bool compiler_dialog_open;
+    char dialog_cc[FC_PATH_CAP], dialog_cxx[FC_PATH_CAP];
 } app_state;
 
 #define T(a, key) ui_text((a)->preferences.language, (key))
@@ -222,9 +224,12 @@ static void run_file(app_state *a) {
     if (!tab) return;
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
-    const char *cc = getenv("FC_CC"), *cxx = getenv("FC_CXX");
-    fc_result result = fc_build_run(&tab->doc, cc && *cc ? cc : "cc",
-                                     cxx && *cxx ? cxx : "c++", &tab->execution);
+    const char *env_cc = getenv("FC_CC"), *env_cxx = getenv("FC_CXX");
+    const char *cc = a->preferences.cc_path[0] ? a->preferences.cc_path :
+                     (env_cc && *env_cc ? env_cc : "cc");
+    const char *cxx = a->preferences.cxx_path[0] ? a->preferences.cxx_path :
+                      (env_cxx && *env_cxx ? env_cxx : "c++");
+    fc_result result = fc_build_run(&tab->doc, cc, cxx, &tab->execution);
     status(a, result);
     a->output_visible = true;
     a->output_tab = tab->execution.compile_exit == 0 ? 1 : 0;
@@ -496,6 +501,12 @@ int main(void) {
                     change_theme(&state, app, ui, UI_THEME_LIGHT);
                 if (cui_menu_item(ui, T(&state, UI_DARK), .checked = state.preferences.theme == UI_THEME_DARK))
                     change_theme(&state, app, ui, UI_THEME_DARK);
+                cui_menu_separator(ui);
+                if (cui_menu_item(ui, T(&state, UI_COMPILER_SETTINGS))) {
+                    snprintf(state.dialog_cc, sizeof state.dialog_cc, "%s", state.preferences.cc_path);
+                    snprintf(state.dialog_cxx, sizeof state.dialog_cxx, "%s", state.preferences.cxx_path);
+                    state.compiler_dialog_open = true;
+                }
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
                 if (cui_menu_item(ui, T(&state, UI_ABOUT))) message_text(&state, UI_ABOUT_MESSAGE);
@@ -671,6 +682,25 @@ int main(void) {
             }
         }
         if (!state.confirm_close) state.pending_close = -1;
+        if (state.compiler_dialog_open) {
+            cui_dialog(ui, T(&state, UI_COMPILER_SETTINGS), &state.compiler_dialog_open, .description = T(&state, UI_C_COMPILER)) {
+                cui_column(ui, .gap = 8, .width = CUI_FILL) {
+                    cui_label(ui, T(&state, UI_C_COMPILER));
+                    cui_input(ui, "dialog-cc", state.dialog_cc, sizeof state.dialog_cc, .size = 13.0f);
+                    cui_label(ui, T(&state, UI_CXX_COMPILER));
+                    cui_input(ui, "dialog-cxx", state.dialog_cxx, sizeof state.dialog_cxx, .size = 13.0f);
+                }
+                cui_dialog_footer(ui) {
+                    if (cui_button(ui, T(&state, UI_CANCEL))) state.compiler_dialog_open = false;
+                    if (cui_button(ui, T(&state, UI_COMPILER_APPLY), .variant = CUI_BUTTON_PRIMARY)) {
+                        snprintf(state.preferences.cc_path, sizeof state.preferences.cc_path, "%s", state.dialog_cc);
+                        snprintf(state.preferences.cxx_path, sizeof state.preferences.cxx_path, "%s", state.dialog_cxx);
+                        persist_preferences(&state);
+                        state.compiler_dialog_open = false;
+                    }
+                }
+            }
+        }
     }
     for (int i = 0; i < state.count; i++) free(state.tabs[i]);
     cui_app_destroy(app);

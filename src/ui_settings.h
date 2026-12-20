@@ -5,7 +5,7 @@
 
 typedef enum { UI_ZH_CN = 0, UI_EN = 1 } ui_language;
 typedef enum { UI_THEME_SYSTEM = 0, UI_THEME_LIGHT = 1, UI_THEME_DARK = 2 } ui_theme;
-typedef struct { ui_language language; ui_theme theme; } ui_settings;
+typedef struct { ui_language language; ui_theme theme; char cc_path[FC_PATH_CAP]; char cxx_path[FC_PATH_CAP]; } ui_settings;
 
 typedef enum {
     UI_FILE, UI_BUILD_MENU, UI_HELP, UI_SETTINGS, UI_NEW_C, UI_NEW_CPP,
@@ -25,6 +25,7 @@ typedef enum {
     UI_RESULT_RUN_FAILED, UI_RESULT_TIMED_OUT, UI_RESULT_UNSUPPORTED,
     UI_RESULT_UNKNOWN, UI_VIEW, UI_ZOOM_IN, UI_ZOOM_OUT, UI_ZOOM_RESET,
     UI_NEXT_TAB, UI_PREV_TAB,
+    UI_COMPILER_SETTINGS, UI_C_COMPILER, UI_CXX_COMPILER, UI_COMPILER_APPLY,
     UI_TEXT_COUNT
 } ui_text_key;
 
