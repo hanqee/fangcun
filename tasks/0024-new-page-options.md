@@ -46,4 +46,5 @@
 
 ## 提交记录
 
-（本次提交后填写）
+- 2026-12-21 按模块分组提交本地（未推送）：`887bac9` refactor(single_file) 模板抽取；`2b978ea` feat(ui_settings) v4 格式与词条；`0227720` feat(ide) 新建页与选项双栏；`00d00c4` docs(tasks) 本记录。
+- 工作区遗留：9 个 Sarasa 字重 TTF（`SarasaFixedSC-TTF-1.0.44/`）仍未跟踪，归属待用户确认（此前多轮均如此）。
