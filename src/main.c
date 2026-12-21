@@ -31,6 +31,7 @@ typedef struct {
     int count, active, pending_close;
     unsigned next_id;
     bool confirm_close, confirm_exit, exit_approved, output_visible;
+    bool project_panel_visible; /* session-only tool window state */
     char workspace[FC_PATH_CAP];
     folder_state folders[MAX_FOLDERS];
     int folder_count;
@@ -613,6 +614,45 @@ static void draw_empty_editor(cui_ctx *ui, const app_state *a) {
     }
 }
 
+static void toggle_project_panel(app_state *a) {
+    a->project_panel_visible = !a->project_panel_visible;
+}
+
+/* The narrow tool stripe remains visible even when the project tree is closed. */
+static void draw_project_entry(cui_ctx *ui, app_state *a) {
+    cui_column(ui, .id = "project-entry", .width = CUI_PX(48), .height = CUI_FILL,
+               .pad_x = 5, .pad_y = 8, .bg = CUI_COLOR_SURFACE_MUTED) {
+        if (cui_icon_button(ui, CUI_ICON_FOLDER_OPEN,
+                            .tooltip = T(a, a->project_panel_visible ?
+                                         UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL),
+                            .selected = a->project_panel_visible))
+            toggle_project_panel(a);
+    }
+}
+
+static void draw_project_panel(cui_ctx *ui, app_state *a) {
+    cui_column(ui, .id = "project-panel", .pad = 8, .gap = 6,
+               .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
+        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+            cui_label(ui, T(a, UI_EXPLORER));
+            cui_spacer(ui);
+            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_HIDE_PROJECT_PANEL)))
+                a->project_panel_visible = false;
+        }
+        cui_separator(ui);
+        if (a->workspace[0]) {
+            cui_muted(ui, base_name(a->workspace));
+            cui_scroll(ui, .id = "workspace-tree", .width = CUI_FILL, .height = CUI_FILL) {
+                draw_folder(ui, a, a->workspace, 0);
+            }
+        } else {
+            cui_muted(ui, T(a, UI_NO_FOLDER));
+            if (cui_button(ui, T(a, UI_OPEN_FOLDER_ACTION), .size = CUI_SIZE_SM)) open_folder(a);
+            cui_secondary(ui, T(a, UI_OPEN_FOLDER_HINT));
+        }
+    }
+}
+
 static app_state state;
 static cui_app *app;
 
@@ -623,6 +663,7 @@ int main(void) {
     state.pending_close = -1;
     state.sidebar_ratio = 0.22f;
     state.editor_ratio = 0.72f;
+    state.project_panel_visible = true;
     state.last_message_key = UI_TEXT_COUNT;
     state.preferences = ui_default_settings();
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
@@ -751,6 +792,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) state.output_visible = false;
             }
             cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
+                if (cui_menu_item(ui, T(&state, state.project_panel_visible ?
+                                             UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL)))
+                    toggle_project_panel(&state);
+                cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = hint_zoom_in,
                                  .disabled = state.text_zoom_step >= 5))
                     set_text_zoom(&state, ui, state.text_zoom_step + 1);
@@ -808,25 +853,21 @@ static void draw_frame(cui_ctx *ui, void *user) {
             }
         }
 
-        cui_split(ui, "main", &state.sidebar_ratio,
-                  .vertical = false, .min_first = 190, .min_second = 440,
-                  .width = CUI_FILL, .height = CUI_FILL) {
-            cui_column(ui, .pad = 8, .gap = 6, .width = CUI_FILL, .height = CUI_FILL) {
-                cui_label(ui, T(&state, UI_EXPLORER));
-                cui_separator(ui);
-                if (state.workspace[0]) {
-                    cui_muted(ui, base_name(state.workspace));
-                    cui_scroll(ui, .id = "workspace-tree", .width = CUI_FILL, .height = CUI_FILL) {
-                        draw_folder(ui, &state, state.workspace, 0);
-                    }
-                } else {
-                    cui_muted(ui, T(&state, UI_NO_FOLDER));
-                    if (cui_button(ui, T(&state, UI_OPEN_FOLDER_ACTION), .size = CUI_SIZE_SM)) open_folder(&state);
-                    cui_secondary(ui, T(&state, UI_OPEN_FOLDER_HINT));
-                }
+        cui_row(ui, .id = "workspace-layout", .width = CUI_FILL, .height = CUI_FILL,
+                .gap = 0, .align = CUI_ALIGN_STRETCH) {
+            draw_project_entry(ui, &state);
+            /* Snapshot after the entry click: the panel's own close button may
+               change state while its split is still on the CUI layout stack. */
+            bool show_project_panel = state.project_panel_visible;
+            if (show_project_panel) {
+                cui_split_begin(ui, "main", &state.sidebar_ratio,
+                                &(cui_split_opts){ .min_first = 190, .min_second = 440,
+                                                  .width = CUI_FILL, .height = CUI_FILL });
+                draw_project_panel(ui, &state);
+                cui_split_next(ui);
             }
-            cui_split_next(ui);
-            cui_column(ui, .gap = 0, .width = CUI_FILL, .height = CUI_FILL) {
+            cui_column(ui, .id = "editor-workspace", .gap = 0,
+                       .width = CUI_FILL, .height = CUI_FILL) {
                 cui_row(ui, .id = "editor-tabs", .pad_x = 8, .pad_y = 5,
                         .gap = 3, .width = CUI_FILL, .scroll_x = true, .align = CUI_ALIGN_CENTER) {
                     for (int i = 0; i < state.count; i++) {
@@ -907,6 +948,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     } else draw_empty_editor(ui, &state);
                 }
             }
+            if (show_project_panel) cui_split_end(ui);
         }
         cui_status_bar(ui, "statusbar") {
             editor_tab *tab = current(&state);

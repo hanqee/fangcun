@@ -1,0 +1,118 @@
+/* Fixed IDEA-style workspace: real CUI frame geometry and project-entry click.
+   Includes the same draw_frame as the app without creating a native window. */
+#define CUI_NO_APP
+#include "../third_party/cui/cui.c"
+cui_app *cui_app_create(const cui_app_desc *d) { (void)d; return NULL; }
+void cui_app_destroy(cui_app *a) { (void)a; }
+bool cui_app_file_dialog(cui_app *a, const cui_file_dialog_opts *o, char *p, size_t c) { (void)a; (void)o; (void)p; (void)c; return false; }
+void cui_app_follow_system_theme(cui_app *a, bool f) { (void)a; (void)f; }
+bool cui_app_frame(cui_app *a) { (void)a; return true; }
+void cui_app_quit(cui_app *a) { (void)a; }
+void cui_app_set_frame_callback(cui_app *a, void (*fn)(cui_ctx *, void *), void *d) { (void)a; (void)fn; (void)d; }
+void cui_app_set_title(cui_app *a, const char *t) { (void)a; (void)t; }
+cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
+#define main fangcun_app_main
+#include "../src/main.c"
+#undef main
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static cui_ctx *ui;
+static void frame(void) {
+    cui_begin_frame(ui, 1.0f / 60);
+    apply_text_scale(&state, ui);
+    draw_frame(ui, NULL);
+    cui_end_frame(ui);
+}
+
+static bool rect_for_text(const char *s, cui_rect *r) {
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (n->text && !strcmp(n->text, s)) { *r = n->rect; return true; }
+    }
+    return false;
+}
+
+static cui_rect tab_rect(void) {
+    cui_rect r = {0};
+    char label[FC_PATH_CAP + 8];
+    snprintf(label, sizeof label, "%s *", tab_name(&state, state.tabs[0]));
+    assert(rect_for_text(label, &r));
+    return r;
+}
+
+static cui_rect stripe_rect(void) {
+    /* It is the only tall, narrow box starting at the left viewport edge. */
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_rect r = ui->nodes[i].rect;
+        if (r.x < 1 && r.w >= 47 && r.w <= 49 && r.h > 250) return r;
+    }
+    assert(!"narrow project stripe missing");
+    return (cui_rect){0};
+}
+
+static void click_entry(void) {
+    /* The project icon is the first button in the narrow stripe. */
+    cui_rect stripe = stripe_rect();
+    float x = stripe.x + stripe.w / 2, y = stripe.y + 26;
+    cui_input_mouse_move(ui, x, y); frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true); frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false); frame();
+    frame();
+}
+
+static void check(int visible, int output, int zoom, float w, float h) {
+    cui_set_viewport(ui, w, h, 1);
+    state.project_panel_visible = visible != 0;
+    state.output_visible = output != 0;
+    state.text_zoom_step = zoom;
+    for (int i = 0; i < 4; i++) frame();
+    assert(stripe_rect().w == 48);
+    cui_rect tab = tab_rect(), marker;
+    assert(tab.x > (visible ? 200 : 48));
+    assert(tab.x + tab.w <= w + 1);
+    assert(rect_for_text(T(&state, UI_NO_FOLDER), &marker) == (visible != 0));
+    if (visible) assert(marker.x >= 48 && marker.x < tab.x);
+    assert(state.count == 1 && state.active == 0 && state.tabs[0]->doc.dirty);
+    assert(state.output_visible == (output != 0));
+    if (output) {
+        assert(rect_for_text(T(&state, UI_BUILD_TAB), &marker));
+        assert(marker.y > tab.y && marker.y + marker.h < h);
+    }
+}
+
+int main(void) {
+    cui_ctx_desc d = {0};
+    ui = cui_create(&d);
+    assert(ui);
+    memset(&state, 0, sizeof state);
+    state.active = state.pending_close = -1;
+    state.preferences = ui_default_settings();
+    state.last_message_key = UI_TEXT_COUNT;
+    state.sidebar_ratio = 0.22f;
+    state.editor_ratio = 0.72f;
+    new_file(&state, FC_C);
+    check(1, 0, 0, 1200, 780);
+    float open_tab_x = tab_rect().x;
+    click_entry();
+    assert(!state.project_panel_visible);
+    for (int i = 0; i < 3; i++) frame();
+    float closed_tab_x = tab_rect().x;
+    assert(open_tab_x - closed_tab_x > 150);
+    assert(state.sidebar_ratio == 0.22f);
+    click_entry();
+    assert(state.project_panel_visible);
+    for (int i = 0; i < 3; i++) frame();
+    assert(tab_rect().x > closed_tab_x + 150);
+    check(0, 1, 0, 1200, 780);
+    check(1, 1, 0, 1200, 780);
+    check(0, 0, 5, 678, 540);
+    check(1, 0, 5, 678, 540);
+    check(0, 1, 5, 932, 581);
+    check(1, 1, 5, 932, 581);
+    remove_tab(&state, 0);
+    cui_destroy(ui);
+    puts("PASS: project entry click/toggle, flexible editor width, output and small zoom layouts");
+    return 0;
+}

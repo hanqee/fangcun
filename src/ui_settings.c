@@ -63,7 +63,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "方寸用这些工具编译和构建项目。平时保持「自动」即可；检测不到时再选择套件、手动输入，或添加搜索目录。",
     "搜索目录", "自动检测会额外扫描这些目录及其子目录（含各自的 bin）。",
     "添加目录…", "移除",
-    "选择 C 编译器", "选择 C++ 编译器", "选择 CMake"
+    "选择 C 编译器", "选择 C++ 编译器", "选择 CMake",
+    "显示项目面板", "隐藏项目面板"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -113,7 +114,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Fangcun builds with these tools. Keep Automatic normally; pick a suite, type a path, or add a search folder when nothing is found.",
     "Search Folders", "Detection also scans these folders and their subfolders (each one's bin).",
     "Add Folder...", "Remove",
-    "Choose the C compiler", "Choose the C++ compiler", "Choose CMake"
+    "Choose the C compiler", "Choose the C++ compiler", "Choose CMake",
+    "Show Project Panel", "Hide Project Panel"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
