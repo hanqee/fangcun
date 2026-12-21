@@ -141,8 +141,9 @@ fc_result fc_git_refresh(const char *git, const char *dir, fc_git_state *out) {
 
     /* Parse file changes */
     while (*cursor && out->file_count < FC_GIT_FILES_MAX) {
+        line = cursor;
         nl = strchr(cursor, '\n');
-        if (nl) { *nl = 0; cursor = nl + 1; } else { line = cursor; cursor += strlen(cursor); }
+        if (nl) { *nl = 0; cursor = nl + 1; } else cursor += strlen(cursor);
         if (line[0] == '#' || !*line) continue;
         if (!strncmp(line, "## ", 3)) continue;
         parse_porcelain_line(line, &out->files[out->file_count++]);
@@ -178,6 +179,24 @@ fc_result fc_git_add_all(const char *git, const char *dir, char *output, size_t 
     return run_git(git, argv, dir, output, cap, 10000);
 }
 
+fc_result fc_git_add_path(const char *git, const char *dir, const char *path,
+                          char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"add", (char *)"--", (char *)path, NULL };
+    return run_git(git, argv, dir, output, cap, 10000);
+}
+
+fc_result fc_git_unstage_path(const char *git, const char *dir, const char *path,
+                              char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"reset", (char *)"-q", (char *)"HEAD",
+                     (char *)"--", (char *)path, NULL };
+    return run_git(git, argv, dir, output, cap, 10000);
+}
+
+fc_result fc_git_unstage_all(const char *git, const char *dir, char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"reset", (char *)"-q", (char *)"HEAD", NULL };
+    return run_git(git, argv, dir, output, cap, 10000);
+}
+
 fc_result fc_git_commit(const char *git, const char *dir, const char *msg,
                         char *output, size_t cap) {
     char msg_buf[FC_GIT_MSG_MAX];
@@ -199,6 +218,13 @@ fc_result fc_git_diff(const char *git, const char *dir, const char *path,
 fc_result fc_git_diff_cached(const char *git, const char *dir,
                              char *out, size_t cap) {
     char *argv[] = { (char *)git, (char *)"diff", (char *)"--cached", NULL };
+    return run_git(git, argv, dir, out, cap, 10000);
+}
+
+fc_result fc_git_diff_staged(const char *git, const char *dir, const char *path,
+                             char *out, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"diff", (char *)"--cached",
+                     (char *)"--", (char *)path, NULL };
     return run_git(git, argv, dir, out, cap, 10000);
 }
 

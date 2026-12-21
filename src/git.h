@@ -47,6 +47,15 @@ fc_result fc_git_init(const char *git, const char *dir, char *output, size_t cap
 /* git add -A */
 fc_result fc_git_add_all(const char *git, const char *dir, char *output, size_t cap);
 
+/* git add -- path (single file). */
+fc_result fc_git_add_path(const char *git, const char *dir, const char *path,
+                          char *output, size_t cap);
+
+/* git reset -q HEAD -- path: unstage one file; without a path, unstage all. */
+fc_result fc_git_unstage_path(const char *git, const char *dir, const char *path,
+                              char *output, size_t cap);
+fc_result fc_git_unstage_all(const char *git, const char *dir, char *output, size_t cap);
+
 /* git commit -m msg */
 fc_result fc_git_commit(const char *git, const char *dir, const char *msg,
                          char *output, size_t cap);
@@ -57,6 +66,10 @@ fc_result fc_git_diff(const char *git, const char *dir, const char *path,
 
 /* git diff --cached */
 fc_result fc_git_diff_cached(const char *git, const char *dir,
+                             char *out, size_t cap);
+
+/* git diff --cached -- path (staged diff of one file). */
+fc_result fc_git_diff_staged(const char *git, const char *dir, const char *path,
                              char *out, size_t cap);
 
 /* git push */
