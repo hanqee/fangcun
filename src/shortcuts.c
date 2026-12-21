@@ -9,6 +9,8 @@ static const binding bindings[] = {
     { FC_ACTION_OPEN_FOLDER, P | CUI_MOD_SHIFT, CUI_KEY_O },
     { FC_ACTION_SAVE, P, CUI_KEY_S },
     { FC_ACTION_CLOSE_TAB, P, CUI_KEY_W },
+    /* F9 compile matches RedPanda C++; F5 stays build-and-run (VSCode family). */
+    { FC_ACTION_COMPILE, 0, CUI_KEY_F9 },
     { FC_ACTION_BUILD_RUN, 0, CUI_KEY_F5 },
     { FC_ACTION_TOGGLE_OUTPUT, P, CUI_KEY_J },
     { FC_ACTION_ZOOM_IN, P, CUI_KEY_EQUAL },
