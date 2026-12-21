@@ -7,6 +7,7 @@
 #include "shortcuts.h"
 #include "toolchain.h"
 #include "git.h"
+#include "process.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,9 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <CoreGraphics/CoreGraphics.h>
+#include <sys/stat.h>
+#else
+#include <sys/stat.h>
 #endif
 
 #define MAX_TABS 12
@@ -46,7 +50,12 @@ typedef struct {
     char message[256];
     float sidebar_ratio, editor_ratio, right_ratio, bottom_ratio;
     char welcome_query[FC_PATH_CAP]; /* welcome page search filter */
+    char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
+    bool clone_dialog_open;          /* welcome page 克隆仓库 dialog */
+    char clone_url[512];
+    char clone_dir[FC_PATH_CAP];
+    char clone_status[256];
     int text_zoom_step; /* -3..5; one step = 10% */
     int output_tab; /* Build / Run */
     ui_settings preferences;
@@ -187,6 +196,8 @@ static void new_file(app_state *a, fc_language language) {
     if (tab) fc_new(&tab->doc, language);
 }
 
+static void welcome_refresh_branches(app_state *a);
+
 static void open_path(app_state *a, const char *path) {
     a->welcome_page = false;
     for (int i = 0; i < a->count; i++) {
@@ -252,6 +263,7 @@ static void open_folder(app_state *a) {
     a->last_message_key = UI_TEXT_COUNT;
     ui_note_recent_folder(&a->preferences, path);
     persist_preferences(a);
+    welcome_refresh_branches(a);
     a->welcome_page = false;
 }
 
@@ -269,6 +281,7 @@ static void open_workspace(app_state *a, const char *path) {
     a->last_message_key = UI_TEXT_COUNT;
     ui_note_recent_folder(&a->preferences, path);
     persist_preferences(a);
+    welcome_refresh_branches(a);
     a->welcome_page = false;
 }
 
@@ -767,6 +780,16 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
     }
 }
 
+static void remove_recent_folder(app_state *a, int index);
+
+/* Branch labels for the welcome list are read from .git/HEAD once per list
+   change, never per frame. */
+static void welcome_refresh_branches(app_state *a) {
+    for (int i = 0; i < a->preferences.recent_count; i++)
+        fc_git_branch_of(a->preferences.recent_folders[i],
+                         a->welcome_branches[i], sizeof a->welcome_branches[i]);
+}
+
 static void remove_recent_folder(app_state *a, int index) {
     if (index < 0 || index >= a->preferences.recent_count) return;
     for (int i = index; i < a->preferences.recent_count - 1; i++)
@@ -774,89 +797,236 @@ static void remove_recent_folder(app_state *a, int index) {
                  a->preferences.recent_folders[i + 1]);
     a->preferences.recent_count--;
     persist_preferences(a);
+    welcome_refresh_branches(a);
 }
 
 static int welcome_choice = -1; /* -1=none, 0=new C, 1=new C++, 2=open file, 3=open folder, 4=new project, 5=open recent */
+
+static bool path_exists(const char *p) {
+#ifdef _WIN32
+    wchar_t *w = fc_wide(p);
+    DWORD attrs = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    free(w);
+    return attrs != INVALID_FILE_ATTRIBUTES;
+#else
+    struct stat st;
+    return !stat(p, &st);
+#endif
+}
+
+/* Clone the welcome-page URL into <clone_dir>/<repo-name> and open it.
+   The folder name comes from the URL tail, restricted to safe characters;
+   git runs through argv (no shell). */
+static void welcome_start_clone(app_state *a) {
+    a->clone_status[0] = 0;
+    if (!a->clone_url[0]) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_URL));
+        return;
+    }
+    if (!a->clone_dir[0]) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_DIR));
+        return;
+    }
+    char git[FC_PATH_CAP];
+    if (!fc_git_detect(a->preferences.git_path, git, sizeof git)) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NO_GIT));
+        return;
+    }
+    const char *slash = strrchr(a->clone_url, '/');
+    const char *name = slash ? slash + 1 : a->clone_url;
+    size_t len = strlen(name);
+    if (len > 4 && !strcmp(name + len - 4, ".git")) len -= 4;
+    char folder[128];
+    if (len == 0 || len >= sizeof folder) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_URL));
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok) {
+            snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_URL));
+            return;
+        }
+        folder[i] = c;
+    }
+    folder[len] = '\0';
+    if (!strcmp(folder, ".") || !strcmp(folder, "..")) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_URL));
+        return;
+    }
+    char target[FC_PATH_CAP];
+    if (snprintf(target, sizeof target, "%s/%s", a->clone_dir, folder) >= (int)sizeof target) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_DIR));
+        return;
+    }
+    if (path_exists(target)) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_EXISTS));
+        return;
+    }
+    char output[4096];
+    fc_result r = fc_git_clone(git, a->clone_url, target, output, sizeof output);
+    if (r == FC_OK) {
+        a->clone_dialog_open = false;
+        welcome_choice = 5;
+        open_workspace(a, target);
+        return;
+    }
+    const char *last = output;
+    for (const char *p = output; *p; p++)
+        if (*p == '\n' && p[1]) last = p + 1;
+    snprintf(a->clone_status, sizeof a->clone_status, "%s: %s", T(a, UI_CLONE_FAILED), last);
+}
 
 /* IDEA-style welcome page (layout and flow studied from OpenIDEA's
    WelcomeView/ProjectsPage, rewritten for Fangcun's C/C++ scope): brand column
    on the left, recent projects with search on the right, landing actions when
    the list is empty. */
-static void draw_welcome_actions(cui_ctx *ui, app_state *a) {
-    cui_column(ui, .gap = 10, .width = CUI_FILL) {
-        if (cui_button(ui, T(a, UI_NEW), .size = CUI_SIZE_LG, .icon = CUI_ICON_PLUS,
-                       .width = CUI_FILL)) {
-            welcome_choice = 4;
-            open_new_page(a, 2);
-        }
-        if (cui_button(ui, T(a, UI_OPEN_FOLDER), .size = CUI_SIZE_LG,
-                       .icon = CUI_ICON_FOLDER_OPEN, .width = CUI_FILL)) {
-            welcome_choice = 3;
-            open_folder(a);
-        }
-        if (cui_button(ui, T(a, UI_NEW_C), .size = CUI_SIZE_LG, .icon = CUI_ICON_FILE,
-                       .width = CUI_FILL)) {
-            welcome_choice = 0;
-            new_file(a, FC_C);
-            a->welcome_page = false;
-        }
-    }
-}
-
 static void draw_welcome_page(cui_ctx *ui, app_state *a) {
-    cui_row(ui, .id = "welcome-root", .width = CUI_FILL, .height = CUI_FILL) {
-        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(210), .height = CUI_FILL,
-                   .pad = 18, .gap = 8, .bg = CUI_COLOR_SURFACE_MUTED) {
-            cui_label(ui, a->preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE");
-            cui_muted(ui, T(a, UI_WELCOME_DESC));
+    cui_row(ui, .id = "welcome-root", .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(230), .height = CUI_FILL,
+                   .pad = 20, .gap = 6, .bg = CUI_COLOR_SURFACE_MUTED) {
+            cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
+                cui_icon(ui, CUI_ICON_CODE, 26.0f, CUI_COLOR_ACCENT);
+                cui_column(ui, .gap = 0) {
+                    cui_heading(ui, a->preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE", 3);
+                    cui_muted(ui, T(a, UI_WELCOME_TAGLINE));
+                }
+            }
+            cui_spacer(ui);
+            cui_row(ui, .width = CUI_FILL) {
+                cui_spacer(ui);
+                if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = T(a, UI_OPTIONS)))
+                    a->options_dialog_open = true;
+            }
         }
         cui_column(ui, .id = "welcome-content", .width = CUI_FILL, .height = CUI_FILL,
-                   .pad = 18, .gap = 10) {
+                   .pad = 32, .gap = 0) {
             if (a->preferences.recent_count == 0) {
-                cui_label(ui, T(a, UI_WELCOME_TITLE));
-                cui_muted(ui, T(a, UI_WELCOME_DESC));
-                cui_spacer(ui);
-                draw_welcome_actions(ui, a);
+                /* Landing: centered heading plus three action cards. */
+                cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                           .gap = 0) {
+                    cui_spacer(ui);
+                    cui_heading(ui, T(a, UI_WELCOME_TITLE), 1);
+                    cui_muted(ui, T(a, UI_WELCOME_DESC));
+                    cui_gap(ui, 28);
+                    cui_row(ui, .gap = 14, .align = CUI_ALIGN_CENTER) {
+                        bool clicked = cui_card_begin(ui, &(cui_card_opts){
+                            .id = "welcome-new-project", .hoverable = true,
+                            .width = CUI_PX(132), .height = CUI_PX(104),
+                            .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
+                            .gap = 8, .pad = 12 });
+                        cui_icon(ui, CUI_ICON_PLUS, 22.0f, CUI_COLOR_ACCENT);
+                        cui_label(ui, T(a, UI_NEW_PROJECT));
+                        cui_card_end(ui);
+                        if (clicked) {
+                            welcome_choice = 4;
+                            open_new_page(a, 2);
+                        }
+                        clicked = cui_card_begin(ui, &(cui_card_opts){
+                            .id = "welcome-open", .hoverable = true,
+                            .width = CUI_PX(132), .height = CUI_PX(104),
+                            .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
+                            .gap = 8, .pad = 12 });
+                        cui_icon(ui, CUI_ICON_FOLDER_OPEN, 22.0f, CUI_COLOR_ACCENT);
+                        cui_label(ui, T(a, UI_OPEN));
+                        cui_card_end(ui);
+                        if (clicked) {
+                            welcome_choice = 3;
+                            open_folder(a);
+                        }
+                        clicked = cui_card_begin(ui, &(cui_card_opts){
+                            .id = "welcome-clone", .hoverable = true,
+                            .width = CUI_PX(132), .height = CUI_PX(104),
+                            .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
+                            .gap = 8, .pad = 12 });
+                        cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f, CUI_COLOR_ACCENT);
+                        cui_label(ui, T(a, UI_CLONE_REPO));
+                        cui_card_end(ui);
+                        if (clicked) a->clone_dialog_open = true;
+                    }
+                    cui_gap(ui, 22);
+                    cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                        cui_muted(ui, T(a, UI_QUICK_SINGLE));
+                        if (cui_button(ui, T(a, UI_NEW_C), .size = CUI_SIZE_SM,
+                                       .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE)) {
+                            welcome_choice = 0;
+                            new_file(a, FC_C);
+                            a->welcome_page = false;
+                        }
+                        if (cui_button(ui, T(a, UI_NEW_CPP), .size = CUI_SIZE_SM,
+                                       .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE)) {
+                            welcome_choice = 1;
+                            new_file(a, FC_CPP);
+                            a->welcome_page = false;
+                        }
+                    }
+                    cui_spacer(ui);
+                }
             } else {
-                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
                     cui_input(ui, "welcome-search", a->welcome_query, sizeof a->welcome_query,
                               .placeholder = T(a, UI_SEARCH_PROJECTS), .width = CUI_FILL,
                               .clearable = true);
-                    if (cui_button(ui, T(a, UI_NEW), .size = CUI_SIZE_SM, .icon = CUI_ICON_PLUS)) {
+                    if (cui_button(ui, T(a, UI_NEW_PROJECT), .size = CUI_SIZE_SM,
+                                  .icon = CUI_ICON_PLUS)) {
                         welcome_choice = 4;
                         open_new_page(a, 2);
                     }
-                    if (cui_button(ui, T(a, UI_OPEN_FOLDER), .size = CUI_SIZE_SM,
+                    if (cui_button(ui, T(a, UI_OPEN), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_FOLDER_OPEN)) {
                         welcome_choice = 3;
                         open_folder(a);
                     }
+                    if (cui_button(ui, T(a, UI_CLONE_REPO), .size = CUI_SIZE_SM,
+                                  .icon = CUI_ICON_GIT_BRANCH))
+                        a->clone_dialog_open = true;
                 }
-                cui_separator(ui);
-                int shown = 0;
-                for (int i = 0; i < a->preferences.recent_count; i++) {
-                    const char *path = a->preferences.recent_folders[i];
-                    if (a->welcome_query[0] &&
-                        !strstr(path, a->welcome_query) &&
-                        !strstr(base_name(path), a->welcome_query)) continue;
-                    shown++;
-                    cui_column(ui, .id = "welcome-row", .width = CUI_FILL, .gap = 2) {
-                        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                cui_gap(ui, 10);
+                cui_scroll(ui, .id = "welcome-recent", .width = CUI_FILL, .height = CUI_FILL,
+                           .gap = 6) {
+                    int shown = 0;
+                    for (int i = 0; i < a->preferences.recent_count; i++) {
+                        const char *path = a->preferences.recent_folders[i];
+                        if (a->welcome_query[0] &&
+                            !strstr(path, a->welcome_query) &&
+                            !strstr(base_name(path), a->welcome_query)) continue;
+                        shown++;
+                        bool opened = cui_card_begin(ui, &(cui_card_opts){
+                            .id = "welcome-row", .hoverable = true, .muted = true,
+                            .width = CUI_FILL, .pad_x = 12, .pad_y = 10, .gap = 12,
+                            .dir = CUI_ROW, .align = CUI_ALIGN_CENTER });
+                        cui_avatar(ui, base_name(path), .size = 34, .square = true);
+                        cui_column(ui, .gap = 1, .width = CUI_FILL) {
                             cui_label(ui, base_name(path));
-                            cui_spacer(ui);
-                            if (cui_icon_button(ui, CUI_ICON_X,
-                                              .tooltip = T(a, UI_REMOVE_RECENT)))
-                                remove_recent_folder(a, i);
+                            cui_text_ex(ui, path, &(cui_text_opts){
+                                .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED,
+                                .nowrap = true, .width = CUI_FILL });
                         }
-                        cui_muted(ui, path);
+                        if (a->welcome_branches[i][0]) {
+                            cui_icon(ui, CUI_ICON_GIT_BRANCH, 12.0f, CUI_COLOR_TEXT_MUTED);
+                            cui_text_ex(ui, a->welcome_branches[i], &(cui_text_opts){
+                                .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED,
+                                .nowrap = true });
+                        }
+                        bool removed = false;
+                        if (cui_icon_button(ui, CUI_ICON_X,
+                                            .tooltip = T(a, UI_REMOVE_RECENT)))
+                            removed = true;
+                        cui_card_end(ui);
+                        if (removed) {
+                            remove_recent_folder(a, i);
+                            break; /* list shifted; rebuild next frame */
+                        }
+                        if (opened) {
+                            welcome_choice = 5;
+                            open_workspace(a, path);
+                            break;
+                        }
                     }
-                    if (cui_button(ui, "", .size = CUI_SIZE_SM, .width = CUI_FILL,
-                                   .variant = CUI_BUTTON_GHOST)) {
-                        welcome_choice = 5;
-                        open_workspace(a, path);
-                    }
+                    if (shown == 0) cui_muted(ui, T(a, UI_NO_MATCH));
                 }
-                if (shown == 0) cui_muted(ui, T(a, UI_NO_MATCH));
             }
         }
     }
@@ -1072,6 +1242,7 @@ int main(void) {
     state.preferences = ui_default_settings();
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
     if (state.preferences_ready) ui_load_settings(state.preferences_path, &state.preferences);
+    welcome_refresh_branches(&state);
     if (!state.preferences.cc_path[0] && !state.preferences.cxx_path[0] &&
         !state.preferences.cmake_path[0])
         rescan_toolchains(&state);
@@ -1082,6 +1253,9 @@ int main(void) {
         case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
         case 'o': state.options_dialog_open = true;
                   state.options_page = atoi(getenv("FC_SMOKE_PAGE") + 1); break;
+        case 'c': state.clone_dialog_open = true;
+                  snprintf(state.clone_url, sizeof state.clone_url, "%s",
+                           getenv("FC_SMOKE_PAGE") + 1); break;
         }
     }
 
@@ -1090,7 +1264,7 @@ int main(void) {
        the welcome window closes and the main IDE opens with the result. */
     {
         cui_window_placement wpl;
-        compute_window_geometry(&wpl, 700, 500, 500, 350);
+        compute_window_geometry(&wpl, 960, 640, 640, 420);
         cui_app *wapp = cui_app_create(&(cui_app_desc){
             .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
             .placement = &wpl,
@@ -1503,6 +1677,42 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         cui_app_quit(app);
                     }
                 }
+            }
+        }
+        cui_dialog(ui, T(&state, UI_CLONE_REPO), &state.clone_dialog_open, .width = 560) {
+            cui_column(ui, .gap = 8, .width = CUI_FILL) {
+                cui_label(ui, T(&state, UI_CLONE_URL));
+                cui_input(ui, "clone-url", state.clone_url, sizeof state.clone_url,
+                          .width = CUI_FILL,
+                          .placeholder = "https://github.com/user/repo.git");
+                cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                    cui_label(ui, T(&state, UI_CLONE_TARGET));
+                    cui_text_ex(ui, state.clone_dir, &(cui_text_opts){
+                        .size = 13.0f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true,
+                        .width = CUI_FILL });
+                    if (cui_button(ui, T(&state, UI_CLONE_PICK), .size = CUI_SIZE_SM)) {
+                        char picked[FC_PATH_CAP];
+                        if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                .kind = CUI_FILE_FOLDER, .title = T(&state, UI_CLONE_TARGET)
+                            }, picked, sizeof picked)) {
+                            size_t length = strlen(picked);
+                            while (length > 1 && (picked[length - 1] == '/' ||
+                                                  picked[length - 1] == '\\') &&
+                                   !(length == 3 && picked[1] == ':')) picked[--length] = 0;
+                            snprintf(state.clone_dir, sizeof state.clone_dir, "%s", picked);
+                            state.clone_status[0] = 0;
+                        }
+                    }
+                }
+                if (state.clone_status[0])
+                    cui_text_ex(ui, state.clone_status, &(cui_text_opts){
+                        .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
+            }
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.clone_dialog_open = false;
+                if (cui_button(ui, T(&state, UI_CLONE_START), .variant = CUI_BUTTON_PRIMARY,
+                               .disabled = !state.clone_url[0] || !state.clone_dir[0]))
+                    welcome_start_clone(&state);
             }
         }
         cui_dialog(ui, T(&state, UI_CLOSE_TITLE), &state.confirm_close,

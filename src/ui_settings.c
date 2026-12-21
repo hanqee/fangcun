@@ -74,7 +74,11 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "选择 Git 可执行文件",
     "欢迎使用方寸", "新建一个项目，或打开已有文件夹开始编写 C/C++ 程序。",
     "搜索项目", "最近打开", "还没有最近打开的项目", "没有匹配的项目",
-    "欢迎页", "从最近列表移除"
+    "欢迎页", "从最近列表移除",
+    "新建项目", "打开", "克隆仓库", "本地 C/C++ IDE", "或新建单文件直接开始：",
+    "仓库 URL（HTTPS、SSH 或本地路径）", "克隆到", "克隆", "选择文件夹",
+    "请输入仓库地址", "请先选择目标文件夹", "未检测到 Git；请先在 工具 → 选项 配置", "克隆失败",
+    "目标文件夹已存在"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -135,7 +139,11 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Choose Git executable",
     "Welcome to Fangcun", "Create a new project, or open an existing folder to start coding in C/C++.",
     "Search projects", "Recent", "No recent projects yet", "No matching projects",
-    "Welcome", "Remove from recent"
+    "Welcome", "Remove from recent",
+    "New Project", "Open", "Clone Repository", "Local C/C++ IDE", "Or start with a single file:",
+    "Repository URL (HTTPS, SSH or local path)", "Clone into", "Clone", "Choose folder",
+    "Enter a repository URL first", "Choose a destination folder first", "Git not detected; configure it in Tools > Options first", "Clone failed",
+    "The destination folder already exists"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
