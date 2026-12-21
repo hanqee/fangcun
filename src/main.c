@@ -11,6 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreGraphics/CoreGraphics.h>
+#endif
+
 #define MAX_TABS 12
 #define MAX_FOLDERS 128
 #define MAX_DEPTH 8
@@ -659,6 +665,50 @@ static cui_app *app;
 
 static void draw_frame(cui_ctx *ui, void *user);
 
+/* Compute a default window size that fits the primary screen: 80% of the
+   screen, capped at 1200x780 logical points, with a minimum of 800x500.
+   The window is centered horizontally and placed at 35% from the top
+   (偏上). On Windows, placement coordinates are in physical pixels and
+   cui_app_desc size is in logical points; on macOS both are in points. */
+static void compute_window_geometry(cui_window_placement *pl) {
+    int screen_w = 1920, screen_h = 1080;
+    float scale = 1.0f;
+
+#if defined(_WIN32)
+    screen_w = GetSystemMetrics(SM_CXSCREEN);
+    screen_h = GetSystemMetrics(SM_CYSCREEN);
+    HDC dc = GetDC(NULL);
+    int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(NULL, dc);
+    if (dpi > 0) scale = (float)dpi / 96.0f;
+#elif defined(__APPLE__)
+    CGDirectDisplayID display = CGMainDisplayID();
+    CGRect bounds = CGDisplayBounds(display);
+    screen_w = (int)bounds.size.width;
+    screen_h = (int)bounds.size.height;
+#endif
+
+    int win_w = (int)(screen_w / scale * 0.8f);
+    int win_h = (int)(screen_h / scale * 0.8f);
+    if (win_w > 1200) win_w = 1200;
+    if (win_h > 780) win_h = 780;
+    if (win_w < 800) win_w = 800;
+    if (win_h < 500) win_h = 500;
+
+    pl->width = win_w;
+    pl->height = win_h;
+    pl->state = CUI_WINDOW_NORMAL;
+    pl->has_position = true;
+
+#if defined(_WIN32)
+    pl->x = (int)((screen_w - win_w * scale) / 2.0f);
+    pl->y = (int)(screen_h * 0.35f);
+#else
+    pl->x = (screen_w - win_w) / 2;
+    pl->y = (int)(screen_h * 0.35f);
+#endif
+}
+
 int main(void) {
     state.active = -1;
     state.pending_close = -1;
@@ -686,9 +736,12 @@ int main(void) {
         }
     }
 
+    cui_window_placement placement;
+    compute_window_geometry(&placement);
+
     app = cui_app_create(&(cui_app_desc){
         .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
-        .width = 1200, .height = 780,
+        .placement = &placement,
         .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
         .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
     if (!app) return 1;
@@ -712,7 +765,7 @@ int main(void) {
             cui_app_destroy(app);
             app = cui_app_create(&(cui_app_desc){
                 .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
-                .width = 1200, .height = 780,
+                .placement = &placement,
                 .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
                 .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
             if (!app) {
