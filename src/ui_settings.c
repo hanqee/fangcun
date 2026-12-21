@@ -18,8 +18,7 @@
 
 /* Enum order is shared with ui_settings.h; keep both catalogs complete. */
 static const char *const zh[UI_TEXT_COUNT] = {
-    "文件", "执行", "帮助", "工具", "新建 C", "新建 C++",
-    "打开文件…", "打开文件夹…", "保存", "关闭标签页", "构建并运行",
+    "文件", "执行", "帮助", "工具", "C 文件", "C++ 文件", "打开文件…", "打开文件夹…", "保存", "关闭标签页", "构建并运行",
     "显示输出", "隐藏输出", "输出", "关于方寸", "方寸：C/C++ 单文件原型",
     "语言", "简体中文", "English", "主题", "跟随系统", "浅色", "深色",
     "打开 C/C++ 源文件", "C/C++ 源文件", "打开工作区文件夹", "保存 C/C++ 源文件",
@@ -39,7 +38,6 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "视图", "放大文字", "缩小文字", "恢复文字大小",
     "下一个标签页", "上一个标签页",
     "选项", "C 编译器", "C++ 编译器", "应用",
-    "新建项目…", "项目类型", "可执行项目", "库项目",
     "静态库", "动态库", "项目名称",
     "名称以字母或下划线开头，仅含 ASCII 字母、数字、_、-，长度不超过 63，且不得为 Windows 保留名",
     "位置", "浏览…", "将创建的文件", "目标目录已存在",
@@ -55,10 +53,15 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "窗口", "全部保存", "关闭全部标签页", "退出", "编译",
     "关闭全部标签页？", "关闭的某些标签页尚未保存，是否保存修改？",
     "放弃并关闭", "全部保存并关闭", "已保存全部文件",
-    "编译器套件", "自动", "手动输入", "重新检测", "CMake"
+    "编译器套件", "自动", "手动输入", "重新检测", "CMake",
+    "新建…", "新建", "项目",
+    "创建未命名的 main.c 标签页，适合练习、刷题和快速验证想法；保存时再选择位置。",
+    "创建未命名的 main.cpp 标签页，适合小规模 C++ 练习；保存时再选择位置。",
+    "模板内容",
+    "外观", "工具链", "默认文字大小"
 };
 static const char *const en[UI_TEXT_COUNT] = {
-    "File", "Execute", "Help", "Tools", "New C", "New C++",
+    "File", "Execute", "Help", "Tools", "C file", "C++ file",
     "Open File...", "Open Folder...", "Save", "Close Tab", "Build & Run",
     "Show Output", "Hide Output", "Output", "About Fangcun", "Fangcun: C/C++ single-file prototype",
     "Language", "简体中文", "English", "Theme", "Follow System", "Light", "Dark",
@@ -79,7 +82,6 @@ static const char *const en[UI_TEXT_COUNT] = {
     "View", "Increase Text Size", "Decrease Text Size", "Reset Text Size",
     "Next Tab", "Previous Tab",
     "Options", "C Compiler", "C++ Compiler", "Apply",
-    "New Project...", "Project type", "Executable", "Library",
     "Static library", "Shared library", "Project name",
     "Starts with a letter or underscore; ASCII letters, digits, _ and - only; at most 63 chars; not a Windows reserved name",
     "Location", "Browse...", "Files to be created", "Target directory already exists",
@@ -96,7 +98,12 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Window", "Save All", "Close All Tabs", "Exit", "Compile",
     "Close all tabs?", "Some tabs to close are unsaved; save their changes?",
     "Discard & Close", "Save All & Close", "All files saved",
-    "Compiler suite", "Automatic", "Manual input", "Rescan", "CMake"
+    "Compiler suite", "Automatic", "Manual input", "Rescan", "CMake",
+    "New...", "New", "Project",
+    "An untitled main.c tab for exercises and quick experiments; pick a location when saving.",
+    "An untitled main.cpp tab for small C++ exercises; pick a location when saving.",
+    "Template",
+    "Appearance", "Toolchain", "Default Text Size"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -113,7 +120,7 @@ const char *ui_result_text(ui_language language, fc_result result) {
 }
 
 ui_settings ui_default_settings(void) {
-    ui_settings s = { UI_ZH_CN, UI_THEME_SYSTEM, "", "", "", "" };
+    ui_settings s = { UI_ZH_CN, UI_THEME_SYSTEM, 0, "", "", "", "" };
     return s;
 }
 
@@ -172,17 +179,42 @@ int ui_load_settings(const char *path, ui_settings *out) {
     if (bad) return 0;
     data[n] = 0;
 
-    /* v3 is line-based so paths and generator names may contain spaces:
-       header / "language theme" / cc / cxx / cmake / generator. */
+    /* v4 is line-based so paths and generator names may contain spaces:
+       header / "language theme zoom" / cc / cxx / cmake / generator. */
     char *cursor = data;
     char *header = next_line(&cursor);
+    if (header && !strcmp(header, "fangcun-ui-v4")) {
+        char *values = next_line(&cursor);
+        char *cc = next_line(&cursor);
+        char *cxx = next_line(&cursor);
+        char *cmake = next_line(&cursor);
+        char *generator = next_line(&cursor);
+        if (!values || !cc || !cxx || !cmake || !generator) return 0;
+        int language, theme, zoom;
+        if (sscanf(values, "%d %d %d", &language, &theme, &zoom) != 3 ||
+            (language != UI_ZH_CN && language != UI_EN) ||
+            (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK) ||
+            zoom < -3 || zoom > 5) return 0;
+        if (strlen(cc) >= FC_PATH_CAP || strlen(cxx) >= FC_PATH_CAP ||
+            strlen(cmake) >= FC_PATH_CAP || strlen(generator) >= UI_GENERATOR_MAX) return 0;
+        out->language = (ui_language)language;
+        out->theme = (ui_theme)theme;
+        out->text_zoom = zoom;
+        snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
+        snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
+        snprintf(out->cmake_path, sizeof out->cmake_path, "%s", cmake);
+        snprintf(out->generator, sizeof out->generator, "%s", generator);
+        return 1;
+    }
+
+    /* v3 (no zoom field) upgrades with the default 0. */
     if (header && !strcmp(header, "fangcun-ui-v3")) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
         char *cxx = next_line(&cursor);
         char *cmake = next_line(&cursor);
         char *generator = next_line(&cursor);
-        if (!header || !values || !cc || !cxx || !cmake || !generator) return 0;
+        if (!values || !cc || !cxx || !cmake || !generator) return 0;
         int language, theme;
         if (sscanf(values, "%d %d", &language, &theme) != 2 ||
             (language != UI_ZH_CN && language != UI_EN) ||
@@ -215,7 +247,8 @@ int ui_load_settings(const char *path, ui_settings *out) {
 
 int ui_save_settings(const char *path, ui_settings settings) {
     if (!path || (settings.language != UI_ZH_CN && settings.language != UI_EN) ||
-        settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK) return 0;
+        settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
+        settings.text_zoom < -3 || settings.text_zoom > 5) return 0;
     if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
         strchr(settings.cmake_path, '\n') || strchr(settings.generator, '\n')) return 0;
     size_t length = strlen(path);
@@ -225,8 +258,8 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v3\n%d %d\n%s\n%s\n%s\n%s\n", settings.language,
-                     settings.theme, settings.cc_path, settings.cxx_path,
+    int ok = fprintf(f, "fangcun-ui-v4\n%d %d %d\n%s\n%s\n%s\n%s\n", settings.language,
+                     settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
                      settings.cmake_path, settings.generator) > 0;
     if (fclose(f)) ok = 0;
     if (!ok) { remove_settings_file(temp); return 0; }

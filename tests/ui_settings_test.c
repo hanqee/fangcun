@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
     assert(ui_settings_path(resolved, sizeof resolved) && !strcmp(resolved, expected));
     assert(snprintf(path, sizeof path, "%s/ui-settings.txt", argv[1]) < (int)sizeof path);
     ui_settings s = ui_default_settings();
-    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
+    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM && s.text_zoom == 0);
     assert(!s.cc_path[0] && !s.cxx_path[0] && !s.cmake_path[0] && !s.generator[0]);
     assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN);
     for (int key = 0; key < UI_TEXT_COUNT; key++) {
@@ -37,19 +37,19 @@ int main(int argc, char **argv) {
     assert(!strcmp(ui_text(UI_ZH_CN, UI_COMPILE), "编译"));
     assert(!strcmp(ui_text(UI_EN, UI_CLOSE_ALL_MENU), "Close All Tabs"));
 
-    /* v3 roundtrip with spaces in every tool field. */
-    ui_settings saved = { .language = UI_EN, .theme = UI_THEME_DARK,
+    /* v4 roundtrip with spaces in every tool field and a non-default zoom. */
+    ui_settings saved = { .language = UI_EN, .theme = UI_THEME_DARK, .text_zoom = -2,
         .cc_path = "/opt/my tools/clang", .cxx_path = "/opt/my tools/clang++",
         .cmake_path = "/Program Files/CMake/bin/cmake", .generator = "MinGW Makefiles" };
     assert(ui_save_settings(path, saved));
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_EN && s.theme == UI_THEME_DARK);
+    assert(s.language == UI_EN && s.theme == UI_THEME_DARK && s.text_zoom == -2);
     assert(!strcmp(s.cc_path, saved.cc_path) && !strcmp(s.cxx_path, saved.cxx_path));
     assert(!strcmp(s.cmake_path, saved.cmake_path));
     assert(!strcmp(s.generator, saved.generator));
     assert(ui_save_settings(path, ui_default_settings()));
     assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
-    assert(!s.generator[0]);
+    assert(!s.generator[0] && s.text_zoom == 0);
 
     /* v2 (single line) still upgrades with empty cmake/generator. */
     write_bytes(path, "fangcun-ui-v2 1 2 /usr/local/bin/gcc /usr/local/bin/g++\n");
@@ -58,10 +58,10 @@ int main(int argc, char **argv) {
     assert(!strcmp(s.cc_path, "/usr/local/bin/gcc") && !strcmp(s.cxx_path, "/usr/local/bin/g++"));
     assert(!s.cmake_path[0] && !s.generator[0]);
 
-    /* v3 line format: header, values, cc, cxx, cmake, generator. */
+    /* v3 line format upgrades with the default zoom (0). */
     write_bytes(path, "fangcun-ui-v3\n0 1\nc\nc++\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT);
+    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT && s.text_zoom == 0);
     assert(!strcmp(s.cc_path, "c") && !strcmp(s.cxx_path, "c++"));
     assert(!strcmp(s.cmake_path, "cmake") && !strcmp(s.generator, "Ninja"));
     /* Empty lines are valid values (use the default tool discovery). */
@@ -76,13 +76,28 @@ int main(int argc, char **argv) {
     /* v1 and unknown versions are rejected. */
     write_bytes(path, "fangcun-ui-v1 1 2");
     assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
-    write_bytes(path, "fangcun-ui-v4 0 0\n\n\n\n\n");
+    /* v4 loads its zoom; values outside -3..5 or malformed zoom fail. */
+    write_bytes(path, "fangcun-ui-v4\n1 2 3\nc\ncxx\ncmake\nNinja\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.language == UI_EN && s.theme == UI_THEME_DARK && s.text_zoom == 3);
+    write_bytes(path, "fangcun-ui-v4\n0 0 6\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
+    write_bytes(path, "fangcun-ui-v4\n0 0 -4\n\n\n\n\n");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "fangcun-ui-v4\n0 x 1\n\n\n\n\n");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "fangcun-ui-v4\n0 0\n\n\n\n\n");
+    assert(!ui_load_settings(path, &s));
+    {
+        ui_settings zoom_bad = ui_default_settings();
+        zoom_bad.text_zoom = 6;
+        assert(!ui_save_settings(path, zoom_bad));
+    }
     assert(!ui_save_settings(path, (ui_settings){ .language = (ui_language)2, .theme = UI_THEME_DARK }));
     /* Newlines cannot be smuggled into a field. */
     ui_settings evil = ui_default_settings();
     snprintf(evil.generator, sizeof evil.generator, "Ninja\n0 0");
     assert(!ui_save_settings(path, evil));
-    puts("PASS: zh/en text catalog, results, defaults, v3 persistence with spaces, v2 upgrade, invalid fallback");
+    puts("PASS: zh/en text catalog, results, defaults, v4 persistence with zoom, v3/v2 upgrades, invalid fallback");
     return 0;
 }
