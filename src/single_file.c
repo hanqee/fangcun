@@ -26,11 +26,16 @@ static int language_for(const char *path, fc_language *lang) {
     return 0;
 }
 
+const char *fc_template_text(fc_language language) {
+    return language == FC_C
+        ? "#include <stdio.h>\n\nint main(void) {\n    puts(\"Hello, Fangcun!\");\n    return 0;\n}\n"
+        : "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, Fangcun!\\n\";\n    return 0;\n}\n";
+}
+
 void fc_new(fc_document *doc, fc_language language) {
     memset(doc, 0, sizeof *doc);
     doc->language = language;
-    if (language == FC_C) strcpy(doc->text, "#include <stdio.h>\n\nint main(void) {\n    puts(\"Hello, Fangcun!\");\n    return 0;\n}\n");
-    else strcpy(doc->text, "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, Fangcun!\\n\";\n    return 0;\n}\n");
+    strcpy(doc->text, fc_template_text(language));
     doc->dirty = 1;
 }
 

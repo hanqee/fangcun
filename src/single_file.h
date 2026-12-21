@@ -31,6 +31,7 @@ typedef struct {
     char build_dir[FC_PATH_CAP];
 } fc_execution;
 
+const char *fc_template_text(fc_language language);
 void fc_new(fc_document *doc, fc_language language);
 fc_result fc_open(fc_document *doc, const char *path);
 fc_result fc_save(fc_document *doc, const char *path);
