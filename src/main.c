@@ -558,10 +558,20 @@ static void sync_dialog_choices(app_state *a) {
     } else a->dialog_cmake_choice = 0;
 }
 
+/* Detection with the user's extra search folders (settings v5). */
+static void rescan_toolchains(app_state *a) {
+    const char *roots[FC_TOOLCHAIN_DIRS_MAX];
+    int count = 0;
+    for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX && a->preferences.toolchain_dirs[i][0]; i++)
+        roots[count++] = a->preferences.toolchain_dirs[i];
+    fc_toolchain_detect_ex(&a->toolchains, roots, count);
+    sync_dialog_choices(a);
+}
+
 static void open_options(app_state *a) {
     /* First open on a machine where the startup scan never ran still needs
-       dropdown contents; a rescan is one 重新检测 away. */
-    if (!a->toolchains.count && !a->toolchains.cmake[0]) fc_toolchain_detect(&a->toolchains);
+       dropdown contents; a 重新检测 is one click away. */
+    if (!a->toolchains.count && !a->toolchains.cmake[0]) rescan_toolchains(a);
     snprintf(a->dialog_cc, sizeof a->dialog_cc, "%s", a->preferences.cc_path);
     snprintf(a->dialog_cxx, sizeof a->dialog_cxx, "%s", a->preferences.cxx_path);
     snprintf(a->dialog_cmake, sizeof a->dialog_cmake, "%s", a->preferences.cmake_path);
@@ -618,7 +628,7 @@ int main(void) {
        defer scanning to the 选项 dialog or its 重新检测 button. */
     if (!state.preferences.cc_path[0] && !state.preferences.cxx_path[0] &&
         !state.preferences.cmake_path[0])
-        fc_toolchain_detect(&state.toolchains);
+        rescan_toolchains(&state);
     state.text_zoom_step = state.preferences.text_zoom;
     new_file(&state, FC_C);
     /* Test hook: a screenshot run can force a page/kind for visual smoke. */
@@ -933,74 +943,74 @@ static void draw_frame(cui_ctx *ui, void *user) {
             cui_status_bar_spacer(ui);
             if (state.message[0]) cui_status_bar_text(ui, state.message);
         }
-        if (state.confirm_exit) {
-            cui_dialog(ui, T(&state, UI_EXIT_TITLE), &state.confirm_exit,
-                       .description = T(&state, UI_EXIT_DESC)) {
-                cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_exit = false;
-                    if (cui_button(ui, T(&state, UI_DISCARD_EXIT), .variant = CUI_BUTTON_DANGER)) {
+        /* CUI 对话框须无条件构建：内部靠 open 标志管理开合与退出动画，
+           外层再包 if 会让 was_open 状态滞留，重开时收不起菜单等弹层。 */
+        cui_dialog(ui, T(&state, UI_EXIT_TITLE), &state.confirm_exit,
+                   .description = T(&state, UI_EXIT_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_exit = false;
+                if (cui_button(ui, T(&state, UI_DISCARD_EXIT), .variant = CUI_BUTTON_DANGER)) {
+                    state.exit_approved = true;
+                    state.confirm_exit = false;
+                    cui_app_quit(app);
+                }
+                if (cui_button(ui, T(&state, UI_SAVE_ALL_EXIT), .variant = CUI_BUTTON_PRIMARY)) {
+                    if (save_all(&state)) {
                         state.exit_approved = true;
                         state.confirm_exit = false;
                         cui_app_quit(app);
                     }
-                    if (cui_button(ui, T(&state, UI_SAVE_ALL_EXIT), .variant = CUI_BUTTON_PRIMARY)) {
-                        if (save_all(&state)) {
-                            state.exit_approved = true;
-                            state.confirm_exit = false;
-                            cui_app_quit(app);
-                        }
-                    }
                 }
             }
         }
-        if (state.confirm_close && state.pending_close >= 0 && state.pending_close < state.count) {
-            cui_dialog(ui, T(&state, UI_CLOSE_TITLE), &state.confirm_close,
-                       .description = T(&state, UI_CLOSE_DESC)) {
-                cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_close = false;
-                    if (cui_button(ui, T(&state, UI_DISCARD), .variant = CUI_BUTTON_DANGER)) {
-                        remove_tab(&state, state.pending_close);
+        cui_dialog(ui, T(&state, UI_CLOSE_TITLE), &state.confirm_close,
+                   .description = T(&state, UI_CLOSE_DESC)) {
+            cui_dialog_footer(ui) {
+                int index = state.pending_close;
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_close = false;
+                if (index < 0 || index >= state.count) state.confirm_close = false;
+                else if (cui_button(ui, T(&state, UI_DISCARD), .variant = CUI_BUTTON_DANGER)) {
+                    remove_tab(&state, index);
+                    state.confirm_close = false;
+                }
+                else if (cui_button(ui, T(&state, UI_SAVE_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
+                    int previously_active = state.active;
+                    state.active = index;
+                    if (save_file(&state)) {
+                        remove_tab(&state, index);
                         state.confirm_close = false;
-                    }
-                    if (cui_button(ui, T(&state, UI_SAVE_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
-                        int index = state.pending_close;
-                        int previously_active = state.active;
-                        state.active = index;
-                        if (save_file(&state)) {
-                            remove_tab(&state, index);
-                            state.confirm_close = false;
-                        } else state.active = previously_active;
-                    }
+                    } else state.active = previously_active;
                 }
             }
         }
         if (!state.confirm_close) state.pending_close = -1;
-        if (state.confirm_close_all) {
-            cui_dialog(ui, T(&state, UI_CLOSE_ALL_TITLE), &state.confirm_close_all,
-                       .description = T(&state, UI_CLOSE_ALL_DESC)) {
-                cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_close_all = false;
-                    if (cui_button(ui, T(&state, UI_DISCARD_ALL_CLOSE), .variant = CUI_BUTTON_DANGER)) {
+        cui_dialog(ui, T(&state, UI_CLOSE_ALL_TITLE), &state.confirm_close_all,
+                   .description = T(&state, UI_CLOSE_ALL_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_close_all = false;
+                if (cui_button(ui, T(&state, UI_DISCARD_ALL_CLOSE), .variant = CUI_BUTTON_DANGER)) {
+                    close_all_tabs(&state);
+                    state.confirm_close_all = false;
+                }
+                if (cui_button(ui, T(&state, UI_SAVE_ALL_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
+                    if (save_all(&state)) {
                         close_all_tabs(&state);
                         state.confirm_close_all = false;
-                    }
-                    if (cui_button(ui, T(&state, UI_SAVE_ALL_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
-                        if (save_all(&state)) {
-                            close_all_tabs(&state);
-                            state.confirm_close_all = false;
-                        }
                     }
                 }
             }
         }
-        if (state.options_dialog_open) {
-            char suite_labels[FC_SUITES_MAX + 2][FC_TOOL_VERSION_MAX + 8];
+        /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
+           内部状态滞留，重开时收不起菜单等弹层）。 */
+        {
+            char suite_labels[FC_SUITES_MAX + 2][FC_TOOL_VERSION_MAX + FC_TOOL_TARGET_MAX + 8];
             const char *suite_items[FC_SUITES_MAX + 2];
             int suite_count = 0;
             suite_items[suite_count++] = T(&state, UI_SUITE_AUTO);
             for (int i = 0; i < state.toolchains.count; i++) {
-                snprintf(suite_labels[suite_count], sizeof suite_labels[suite_count], "%s",
-                         state.toolchains.suites[i].version);
+                const fc_suite *s = &state.toolchains.suites[i];
+                snprintf(suite_labels[suite_count], sizeof suite_labels[suite_count], "%s%s%s",
+                         s->version, s->target[0] ? " · " : "", s->target);
                 suite_items[suite_count] = suite_labels[suite_count];
                 suite_count++;
             }
@@ -1020,6 +1030,13 @@ static void draw_frame(cui_ctx *ui, void *user) {
             if (state.dialog_cmake_choice >= cmake_count) state.dialog_cmake_choice = cmake_count - 1;
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.options_dialog_open,
                        .width = 680, .persistent = true) {
+                /* 右页内容可能超过对话框的视口高度：正文限高滚动，页脚常驻。
+                   标题和页脚随字号增长，正文余量同步按字号缩放。 */
+                float scale = cui_theme_get(ui)->font_scale;
+                float page_height = cui_viewport_size(ui).y - 250 * scale;
+                if (page_height < 300 * scale) page_height = 300 * scale;
+                cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .height = CUI_PX(page_height),
+                           .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(150)) {
@@ -1060,22 +1077,41 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 persist_preferences(&state);
                             }
                         } else {
+                            cui_muted(ui, T(&state, UI_TOOLCHAIN_HINT));
                             cui_row(ui, .id = "opt-suite", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_SUITE));
                                 cui_spacer(ui);
-                                if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM)) {
-                                    fc_toolchain_detect(&state.toolchains);
-                                    sync_dialog_choices(&state);
-                                }
+                                if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM))
+                                    rescan_toolchains(&state);
                             }
                             cui_select(ui, "options-suite", suite_items, suite_count, &state.dialog_suite,
                                        .width = CUI_FILL);
                             if (state.dialog_suite == suite_count - 1) {
                                 cui_column(ui, .gap = 6, .width = CUI_FILL) {
-                                    cui_input(ui, "dialog-cc", state.dialog_cc, sizeof state.dialog_cc,
-                                              .size = 13.0f, .placeholder = T(&state, UI_C_COMPILER));
-                                    cui_input(ui, "dialog-cxx", state.dialog_cxx, sizeof state.dialog_cxx,
-                                              .size = 13.0f, .placeholder = T(&state, UI_CXX_COMPILER));
+                                    cui_row(ui, .id = "manual-cc", .gap = 6, .width = CUI_FILL) {
+                                        cui_input(ui, "dialog-cc", state.dialog_cc, sizeof state.dialog_cc,
+                                                  .size = 13.0f, .width = CUI_FILL,
+                                                  .placeholder = T(&state, UI_C_COMPILER));
+                                        if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
+                                            char picked[FC_PATH_CAP];
+                                            if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                                    .kind = CUI_FILE_OPEN, .title = T(&state, UI_PICK_CC)
+                                                }, picked, sizeof picked))
+                                                snprintf(state.dialog_cc, sizeof state.dialog_cc, "%s", picked);
+                                        }
+                                    }
+                                    cui_row(ui, .id = "manual-cxx", .gap = 6, .width = CUI_FILL) {
+                                        cui_input(ui, "dialog-cxx", state.dialog_cxx, sizeof state.dialog_cxx,
+                                                  .size = 13.0f, .width = CUI_FILL,
+                                                  .placeholder = T(&state, UI_CXX_COMPILER));
+                                        if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
+                                            char picked[FC_PATH_CAP];
+                                            if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                                    .kind = CUI_FILE_OPEN, .title = T(&state, UI_PICK_CXX)
+                                                }, picked, sizeof picked))
+                                                snprintf(state.dialog_cxx, sizeof state.dialog_cxx, "%s", picked);
+                                        }
+                                    }
                                 }
                             } else if (state.dialog_suite > 0) {
                                 const fc_suite *s = &state.toolchains.suites[state.dialog_suite - 1];
@@ -1097,14 +1133,68 @@ static void draw_frame(cui_ctx *ui, void *user) {
                             }
                             cui_select(ui, "options-cmake", cmake_items, cmake_count,
                                        &state.dialog_cmake_choice, .width = CUI_FILL);
-                            if (state.dialog_cmake_choice == cmake_count - 1)
-                                cui_input(ui, "dialog-cmake", state.dialog_cmake, sizeof state.dialog_cmake,
-                                          .size = 13.0f, .placeholder = "cmake");
+                            if (state.dialog_cmake_choice == cmake_count - 1) {
+                                cui_row(ui, .id = "manual-cmake", .gap = 6, .width = CUI_FILL) {
+                                    cui_input(ui, "dialog-cmake", state.dialog_cmake, sizeof state.dialog_cmake,
+                                              .size = 13.0f, .width = CUI_FILL, .placeholder = "cmake");
+                                    if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
+                                        char picked[FC_PATH_CAP];
+                                        if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                                .kind = CUI_FILE_OPEN, .title = T(&state, UI_PICK_CMAKE)
+                                            }, picked, sizeof picked))
+                                            snprintf(state.dialog_cmake, sizeof state.dialog_cmake,
+                                                     "%s", picked);
+                                    }
+                                }
+                            }
                             cui_label(ui, T(&state, UI_GENERATOR));
                             cui_input(ui, "dialog-generator", state.dialog_generator,
                                       sizeof state.dialog_generator, .size = 13.0f);
+                            /* v5：搜索目录让任何机器上解包到任意位置的工具链都能被
+                               自动检测找到（含目标前缀的交叉编译器单独成套）。 */
+                            cui_column(ui, .gap = 6, .width = CUI_FILL) {
+                                cui_label(ui, T(&state, UI_SEARCH_DIRS));
+                                cui_muted(ui, T(&state, UI_SEARCH_DIRS_HINT));
+                                int dir_count = 0;
+                                for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++) {
+                                    if (!state.preferences.toolchain_dirs[i][0]) continue;
+                                    dir_count = i + 1;
+                                    cui_row(ui, .gap = 6, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                        cui_muted(ui, state.preferences.toolchain_dirs[i]);
+                                        cui_spacer(ui);
+                                        if (cui_button(ui, T(&state, UI_REMOVE), .size = CUI_SIZE_SM)) {
+                                            for (int j = i; j + 1 < FC_TOOLCHAIN_DIRS_MAX; j++)
+                                                snprintf(state.preferences.toolchain_dirs[j],
+                                                         sizeof state.preferences.toolchain_dirs[j], "%s",
+                                                         state.preferences.toolchain_dirs[j + 1]);
+                                            state.preferences.toolchain_dirs[FC_TOOLCHAIN_DIRS_MAX - 1][0] = 0;
+                                            persist_preferences(&state);
+                                            rescan_toolchains(&state);
+                                        }
+                                    }
+                                }
+                                if (dir_count < FC_TOOLCHAIN_DIRS_MAX &&
+                                    cui_button(ui, T(&state, UI_ADD_DIR), .size = CUI_SIZE_SM)) {
+                                    char picked[FC_PATH_CAP];
+                                    if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                            .kind = CUI_FILE_FOLDER,
+                                            .title = T(&state, UI_SEARCH_DIRS)
+                                        }, picked, sizeof picked)) {
+                                        size_t length = strlen(picked);
+                                        while (length > 1 && (picked[length - 1] == '/' ||
+                                                              picked[length - 1] == '\\') &&
+                                               !(length == 3 && picked[1] == ':')) picked[--length] = 0;
+                                        snprintf(state.preferences.toolchain_dirs[dir_count],
+                                                 sizeof state.preferences.toolchain_dirs[dir_count],
+                                                 "%s", picked);
+                                        persist_preferences(&state);
+                                        rescan_toolchains(&state);
+                                    }
+                                }
+                            }
                         }
                     }
+                }
                 }
                 cui_dialog_footer(ui) {
                     if (cui_button(ui, T(&state, UI_CANCEL))) state.options_dialog_open = false;
@@ -1135,8 +1225,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
-        if (state.new_page_open) {
-            /* kind 0/1 create untitled tabs, 2/3 run the project flow (0002). */
+        /* 新建页同样无条件构建；kind 0/1 create untitled tabs, 2/3 run the
+           project flow (0002). 计算放正文内，关闭时不做文件系统探测。 */
+        cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.new_page_open, .width = 720,
+                   .persistent = true) {
             bool file_kind = state.new_kind < 2;
             fc_project_type page_type = state.new_kind == 3 ? FC_PROJECT_LIB : FC_PROJECT_APP;
             bool name_ok = fc_project_name_valid(state.wizard_name) == FC_OK;
@@ -1163,8 +1255,13 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (fc_project_preview(&desc, files, sizeof files) == FC_OK)
                     snprintf(preview, sizeof preview, "%s\n%s", root, files);
             }
-            cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.new_page_open, .width = 720,
-                       .persistent = true) {
+            /* 右栏在大字号或库项目页会超出视口高度：正文限高滚动，页脚常驻。
+               余量按字号缩放，保证最大字号时页脚仍在视口内。 */
+            float scale = cui_theme_get(ui)->font_scale;
+            float page_height = cui_viewport_size(ui).y - 250 * scale;
+            if (page_height < 300 * scale) page_height = 300 * scale;
+            cui_column(ui, .id = "new-scroll", .width = CUI_FILL,
+                       .height = CUI_PX(page_height), .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "new-page-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(180)) {
@@ -1264,12 +1361,12 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         }
                     }
                 }
-                cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.new_page_open = false;
-                    if (cui_button(ui, T(&state, UI_CREATE),
-                                   .disabled = !can_create, .variant = CUI_BUTTON_PRIMARY))
-                        create_from_page(&state);
-                }
+            }
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.new_page_open = false;
+                if (cui_button(ui, T(&state, UI_CREATE),
+                               .disabled = !can_create, .variant = CUI_BUTTON_PRIMARY))
+                    create_from_page(&state);
             }
         }
 }
