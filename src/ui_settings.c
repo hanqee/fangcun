@@ -79,7 +79,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "仓库 URL（HTTPS、SSH 或本地路径）", "克隆到", "克隆", "选择文件夹",
     "请输入仓库地址", "请先选择目标文件夹", "未检测到 Git；请先在 工具 → 选项 配置", "克隆失败",
     "目标文件夹已存在",
-    "隐藏提交记录", "刷新提交记录"
+    "隐藏提交记录", "刷新提交记录", "隐藏提交面板",
+    "暂存的更改", "未追踪的文件", "暂存", "取消暂存", "全部取消暂存"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -145,7 +146,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Repository URL (HTTPS, SSH or local path)", "Clone into", "Clone", "Choose folder",
     "Enter a repository URL first", "Choose a destination folder first", "Git not detected; configure it in Tools > Options first", "Clone failed",
     "The destination folder already exists",
-    "Hide commit log", "Refresh commit log"
+    "Hide commit log", "Refresh commit log", "Hide commit panel",
+    "Staged Changes", "Untracked Files", "Stage Changes", "Unstage Changes", "Unstage All Changes"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

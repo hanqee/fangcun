@@ -1,8 +1,9 @@
 /* CUI derives an icon button's id from its tooltip (cui_icon_button_ex), so
    two buttons sharing icon+tooltip in the same frame are ONE control: a click
-   on the commit-log X also fired the project-panel X. This test renders the
-   full workspace with both git panels open and asserts every X icon button
-   keeps a distinct id. */
+   on the commit-log X also fired the project-panel X. The Git commit panel now
+   shares the left slot with the project panel (never both in one frame), but
+   its X and refresh buttons still sit beside the log panel's; this test
+   renders that frame and asserts the ids stay pairwise distinct. */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 cui_app *cui_app_create(const cui_app_desc *d) { (void)d; return NULL; }
@@ -39,9 +40,8 @@ int main(void) {
     state.last_message_key = UI_TEXT_COUNT;
     state.sidebar_ratio = 0.22f;
     state.editor_ratio = 0.72f;
-    state.right_ratio = 0.26f;
     state.bottom_ratio = 0.32f;
-    state.project_panel_visible = true;
+    state.project_panel_visible = false; /* the Git commit panel holds the left slot */
     state.git_panel_visible = true;
     state.git_log_visible = true;
     state.git_state.is_repo = true;
@@ -69,7 +69,7 @@ int main(void) {
         assert(n_ids < (int)(sizeof ids / sizeof ids[0]));
         ids[n_ids++] = ui->nodes[p].id;
     }
-    assert(n_ids >= 2); /* project panel X and log panel X both present */
+    assert(n_ids >= 2); /* commit panel X and log panel X both present */
     for (int a = 0; a < n_ids; a++)
         for (int b = a + 1; b < n_ids; b++)
             assert(ids[a] != ids[b]);
