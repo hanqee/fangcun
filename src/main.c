@@ -1020,7 +1020,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
             if (state.dialog_cmake_choice >= cmake_count) state.dialog_cmake_choice = cmake_count - 1;
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.options_dialog_open,
                        .width = 680, .persistent = true) {
-                cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL) {
+                cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
+                        .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(150)) {
                         if (cui_nav_item(ui, T(&state, UI_APPEARANCE), .icon = CUI_ICON_PALETTE,
                                          .selected = state.options_page == 0))
@@ -1164,7 +1165,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
             }
             cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.new_page_open, .width = 720,
                        .persistent = true) {
-                cui_row(ui, .id = "new-page-body", .gap = 12, .width = CUI_FILL) {
+                cui_row(ui, .id = "new-page-body", .gap = 12, .width = CUI_FILL,
+                        .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(180)) {
                         cui_nav_section(ui, T(&state, UI_FILE));
                         if (cui_nav_item(ui, T(&state, UI_NEW_C), .icon = CUI_ICON_FILE,
@@ -1208,20 +1210,22 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_label(ui, T(&state, UI_LANGUAGE));
                                 const char *project_langs[] = { "C", "C++" };
                                 cui_segmented(ui, "new-lang", project_langs, 2, &state.wizard_lang);
-                                cui_spacer(ui);
-                                cui_muted(ui, T(&state, UI_WIZARD_HINT));
                             }
                             if (state.new_kind == 3) {
-                                cui_row(ui, .id = "new-libkind", .gap = 10, .width = CUI_FILL) {
-                                    for (int k = 0; k < 2; ++k) {
-                                        if (cui_card_begin(ui, &(cui_card_opts){
-                                                .id = k ? "shared" : "static",
-                                                .width = CUI_FILL, .pad = 12, .gap = 6,
-                                                .selected = state.wizard_shared == k, .hoverable = true}))
-                                            state.wizard_shared = k;
-                                        cui_label(ui, T(&state, k ? UI_LIB_SHARED : UI_LIB_STATIC));
-                                        cui_muted(ui, T(&state, k ? UI_SHARED_DESC : UI_STATIC_DESC));
-                                        cui_card_end(ui);
+                                cui_column(ui, .gap = 6, .width = CUI_FILL) {
+                                    cui_label(ui, T(&state, UI_LIB_KIND_LABEL));
+                                    cui_row(ui, .id = "new-libkind", .gap = 10, .width = CUI_FILL,
+                                            .align = CUI_ALIGN_STRETCH) {
+                                        for (int k = 0; k < 2; ++k) {
+                                            if (cui_card_begin(ui, &(cui_card_opts){
+                                                    .id = k ? "shared" : "static",
+                                                    .width = CUI_FILL, .pad = 12, .gap = 6,
+                                                    .selected = state.wizard_shared == k, .hoverable = true}))
+                                                state.wizard_shared = k;
+                                            cui_label(ui, T(&state, k ? UI_LIB_SHARED : UI_LIB_STATIC));
+                                            cui_muted(ui, T(&state, k ? UI_SHARED_DESC : UI_STATIC_DESC));
+                                            cui_card_end(ui);
+                                        }
                                     }
                                 }
                             }
@@ -1229,7 +1233,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_label(ui, T(&state, UI_PROJECT_NAME_LABEL));
                                 cui_input(ui, "wizard-name", state.wizard_name, sizeof state.wizard_name,
                                           .size = 13.0f, .error = name_error,
-                                          .hint = T(&state, UI_PROJECT_NAME_RULE));
+                                          .hint = name_error ? NULL : T(&state, UI_PROJECT_NAME_RULE));
                             }
                             cui_column(ui, .gap = 6, .width = CUI_FILL) {
                                 cui_label(ui, T(&state, UI_PROJECT_LOCATION));
@@ -1256,6 +1260,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                     cui_code(ui, preview[0] ? preview : "—");
                                 }
                             }
+                            cui_muted(ui, T(&state, UI_WIZARD_HINT));
                         }
                     }
                 }

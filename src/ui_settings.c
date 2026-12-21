@@ -58,7 +58,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "创建未命名的 main.c 标签页，适合练习、刷题和快速验证想法；保存时再选择位置。",
     "创建未命名的 main.cpp 标签页，适合小规模 C++ 练习；保存时再选择位置。",
     "模板内容",
-    "外观", "工具链", "默认文字大小"
+    "外观", "工具链", "默认文字大小",
+    "库类型"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -103,7 +104,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "An untitled main.c tab for exercises and quick experiments; pick a location when saving.",
     "An untitled main.cpp tab for small C++ exercises; pick a location when saving.",
     "Template",
-    "Appearance", "Toolchain", "Default Text Size"
+    "Appearance", "Toolchain", "Default Text Size",
+    "Library Type"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
