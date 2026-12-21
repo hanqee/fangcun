@@ -56,3 +56,29 @@
 
 - 2026-12-21 按模块分组提交本地（未推送）：`887bac9` refactor(single_file) 模板抽取；`2b978ea` feat(ui_settings) v4 格式与词条；`0227720` feat(ide) 新建页与选项双栏；`00d00c4` docs(tasks) 本记录。
 - 工作区遗留：9 个 Sarasa 字重 TTF（`SarasaFixedSC-TTF-1.0.44/`）仍未跟踪，归属待用户确认（此前多轮均如此）。
+
+## 用户实测修正（2026-12-21 第三轮）
+
+用户实测反馈四个问题，全部修复。本轮核心方向修正（用户口头要求）：工具链检测不针对本机路径硬编码，而要做成「在任何目标机器都能扫出工具链」的通用机制。
+
+1. **菜单点开后不收起（问题 1）**：两层修复。
+   - 根因一（快捷键路径）：快捷键打开对话框时 CUI 不会关闭已展开的菜单（上游只在菜单项点击时关闭）。`third_party/cui/cui.c` `cui__modal_begin` 打开转换处插入本地修复：对话框接管时调 `cui__close_all_popups`（已标注 Fangcun local fix）。
+   - 根因二（所有对话框）：main.c 里三个确认框与两个大对话框原先包在 `if (open)` 里；关闭期间 `cui__modal_begin` 不被执行，`was_open` 滞留 true，重开时不触发「打开转换」→ 修复一失效。五个对话框全部改为无条件构建（CUI 本就靠 open 指针管理开合与退出动画），`if` 只保留在内部逻辑。
+   - 新测试 `tests/menu_dialog_close_test.c`（CUI_NO_APP 无头 + 真实鼠标注入 + 快捷键注入）：真实点击路径与快捷键路径都断言弹出层归零。测试自身的 build_frame 也必须无条件构建对话框，否则同一反模式会让用例永败。
+2. **检测不到解包工具链（问题 2）**：通用交叉编译器扫描。
+   - `src/toolchain.c`：目录列举改为只收 `-clang`/`-gcc` 结尾的编译器名（`list_compiler_names`）——原「全量列举 48 条」在 macOS 哈希序 readdir 下等于随机截断，293 项的 llvm-mingw bin 只能抽到半数前缀。上限放宽：names 128、prefixes 64、`FC_DIRS_MAX` 256、`FC_SUITES_MAX` 12→24。`ends_with` 前移。
+   - `fc_toolchain_detect_ex(out, extra_roots, n)`（新 API）：除 PATH 与平台目录外，每个额外根展开为 root、root/bin、每个直接子目录、子目录/bin（解包式工具链形态）。用户把 llvm-mingw 根加进搜索目录即可，任何机器同理。
+   - 设置侧：`ui_settings` 增 `toolchain_dirs[8][FC_PATH_CAP]`，格式升级 v5（v4 读取兼容，目录留空）；保存拒绝目录行内换行。选项页工具链页新增「搜索目录」区块（添加/移除，改动即持久化并触发重扫）＋开头一句引导文案。`rescan_toolchains` 统一三处扫描入口（启动、首开兜底、重扫按钮）。
+   - 实测（本机 `/Users/hanqee/toolchain/llvm-mingw` 为根）：aarch64/arm64ec/armv7/i686/x86_64 五个 mingw 目标全部识别，且每前缀优先非 uwp 拼写（同横幅 Target 三元组去重后再加套件）。`tests/toolchain_test.c` 以 `FC_TOOLCHAIN_TEST_ROOT` 环境变量驱动该用例（通用断言，不硬编码机器）。
+3. **手动输入无浏览、无引导（问题 3）**：C/C++ 编译器与 CMake 三个手动输入框各配「浏览…」按钮（文件对话框，标题分 UI_PICK_CC/CXX/CMAKE），工具链页开头加 UI_TOOLCHAIN_HINT 引导词条（何时用自动/套件/手动/搜索目录）。
+4. **库项目页组件越界（问题 4）**：两对话框正文包高度受限的滚动列（`new-scroll`/`options-scroll`，`.scroll_y + .clip`，高度 = 视口高 − 250×字号缩放，下限 300×缩放），页脚常驻滚动区外。
+   - 修复过程中布局测试抓到两处残留：新建页 footer 曾被误嵌进滚动列内部（短内容贴内容走、长内容推到面板外）；page_height 未随字号缩放导致最大字号（150%）下库项目页页脚探出视口（812 > 780）。两者修正后全配置达标。
+   - 新测试 `tests/dialog_layout_test.c`（CUI_NO_APP + cui_app_* 桩 + 复用 main.c 的 draw_frame）：4 新建条目 × 2 选项页 × {默认, 最大} 字号，断言对话框正文列 SCROLL_Y+CLIP 唯一、全部交互节点可见矩形在视口内、页脚按钮存在且底边在视口内。截图冒烟六张同步重截（`/tmp/fc-smoke/`）。
+
+## 第三轮回归（2026-12-21）
+
+- `make` / `make CROSS=win`（llvm-mingw）：本仓库源文件零告警（cui.c 上游固有 4 告警不计）。
+- 10/10 测试通过（`/tmp/fc-regress` 重置后）：single_file、project、ui_settings（含新 v5 用例：往返带目录、v4 升级、部分行、畸形值、目录行注入换行拒绝）、toolchain（detect_ex 以本机 llvm-mingw 为根）、shortcuts、cjk_editor_width、font_support、menu_dialog_close（新）、dialog_layout（新）、workspace_tabs（含 6 轮渲染冒烟）。
+- Windows 包重打：`build/win/fangcun-windows.zip`（zip sha256 `7f1456e9…e84`，exe `46ed1728…df3`）。
+- 本机 IDE 已重启（后台进程）供用户第四轮实测。
+- 待办：Windows 真机复验（含 v5 设置文件在真机上的读写）；快捷键仍会话级（与本任务无涉）。
