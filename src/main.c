@@ -675,6 +675,7 @@ static void compute_window_geometry(cui_window_placement *pl) {
     float scale = 1.0f;
 
 #if defined(_WIN32)
+    SetProcessDPIAware();
     screen_w = GetSystemMetrics(SM_CXSCREEN);
     screen_h = GetSystemMetrics(SM_CYSCREEN);
     HDC dc = GetDC(NULL);
@@ -760,28 +761,29 @@ int main(void) {
             /* CUI's screenshot harness intentionally stops the loop after
                writing a PNG; it is not a user-requested window close. */
             if (getenv("CUI_SCREENSHOT") || !handle_window_close(&state)) break;
-            /* CUI does not expose a cancellable close event. Reopen the window
-               after the loop stops so the user can choose without data loss. */
-            cui_app_destroy(app);
-            app = cui_app_create(&(cui_app_desc){
+            /* CUI does not expose a cancellable close event. Create the new
+               window first, then destroy the old one, so there is no gap. */
+            cui_app *new_app = cui_app_create(&(cui_app_desc){
                 .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
                 .placement = &placement,
                 .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
                 .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-            if (!app) {
+            if (!new_app) {
                 fprintf(stderr, "Fangcun: could not reopen window with unsaved files\n");
                 for (int i = 0; i < state.count; i++) free(state.tabs[i]);
                 return 1;
             }
-            if (fc_font_setup(cui_app_ui(app)) == FC_FONT_MISSING) {
+            if (fc_font_setup(cui_app_ui(new_app)) == FC_FONT_MISSING) {
                 fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
-                cui_app_destroy(app);
+                cui_app_destroy(new_app);
                 for (int i = 0; i < state.count; i++) free(state.tabs[i]);
                 return 1;
             }
-            apply_text_scale(&state, cui_app_ui(app));
-            fc_shortcut_attach(cui_app_ui(app), &state.shortcuts);
-            cui_app_set_frame_callback(app, draw_frame, NULL);
+            apply_text_scale(&state, cui_app_ui(new_app));
+            fc_shortcut_attach(cui_app_ui(new_app), &state.shortcuts);
+            cui_app_set_frame_callback(new_app, draw_frame, NULL);
+            cui_app_destroy(app);
+            app = new_app;
             continue;
         }
         draw_frame(cui_app_ui(app), NULL);
