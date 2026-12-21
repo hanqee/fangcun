@@ -1,6 +1,7 @@
 #include "../src/toolchain.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -31,6 +32,31 @@ int main(void) {
     assert(again.count == scan.count);
     assert(!strcmp(again.suites[0].cc, scan.suites[0].cc));
     assert(!strcmp(again.cmake, scan.cmake));
+    /* Extra roots: a toolchain that is not on PATH (an unpacked llvm-mingw, any
+       machine) is still found through its root — the root itself, its bin/ and
+       each direct subdirectory's bin/. Set FC_TOOLCHAIN_TEST_ROOT to one. */
+    const char *root = getenv("FC_TOOLCHAIN_TEST_ROOT");
+    if (root && *root) {
+        const char *roots[] = { root };
+        fc_toolchains cross;
+        fc_toolchain_detect_ex(&cross, roots, 1);
+        int under_root = 0, distinct_targets = 0;
+        for (int i = 0; i < cross.count; i++) {
+            const fc_suite *s = &cross.suites[i];
+            if (strncmp(s->cc, root, strlen(root))) continue;
+            under_root++;
+            assert(s->family[0] && s->version[0]);
+            int seen = 0;
+            for (int j = 0; j < i; j++)
+                if (!strcmp(cross.suites[j].target, s->target)) { seen = 1; break; }
+            if (!seen) distinct_targets++;
+            printf("extra-root suite: %s | %s | %s\n", s->family, s->target, s->cc);
+        }
+        assert(under_root >= 1);          /* the root's compilers are on the list */
+        assert(distinct_targets >= 1);    /* per-target dedup leaves >= 1 target */
+        printf("PASS: extra root %s contributed %d suite(s), %d distinct target(s)\n",
+               root, under_root, distinct_targets);
+    } else puts("SKIP: FC_TOOLCHAIN_TEST_ROOT not set (extra-root scan untested)");
     puts("PASS: toolchain detection finds verified suites and cmake, rescans cleanly");
     return 0;
 }
