@@ -52292,7 +52292,11 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
     cui_push_id_int(ui, (int)pid);
     cui_id sid = cui_make_id(ui, "#q");
     cui_pop_id(ui);
-    bool building = cui__popup_begin(ui, pid, id, CUI_PLACE_BOTTOM_START, 0, 6, 0, true);
+    /* Fangcun local fix: a select with long toolchain labels must not size its
+       popup from the widest item; match the trigger and ellipsize menu rows. */
+    float popup_width = cui__has_prev_rect(ui, id) ? cui__prev_rect(ui, id).w : 220.0f;
+    bool building = cui__popup_begin(ui, pid, id, CUI_PLACE_BOTTOM_START,
+                                     popup_width, 6, 0, true);
     /* Esc or a click outside closed it just now: refocus before the field is built,
      * because while the list animates out the field is disabled and drops the focus */
     cui__select_refocus(ui, id, sid, p && p->open && o->searchable, disabled);

@@ -14,7 +14,9 @@
    4. Every visible (clip-intersected, non-column-clipped) node stays inside
       the panel at every zoom and window — including small windows
       (932x581, 678x540) where scrolling carries whatever genuinely does not
-      fit. */
+      fit.
+   5. Non-popup controls never overflow horizontally; the toolchain suite
+      popup remains trigger-sized even when many labels are much longer. */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 /* main.c only reaches these through fangcun_app_main, which this test never
@@ -66,14 +68,22 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     state.preferences = ui_default_settings();
     strcpy(state.toolchains.suites[0].cc, "/usr/bin/clang");
     strcpy(state.toolchains.suites[0].cxx, "/usr/bin/clang++");
-    strcpy(state.toolchains.suites[0].version, "Apple clang version 17 (test)");
-    strcpy(state.toolchains.suites[0].target, "arm64-apple-darwin24");
+    strcpy(state.toolchains.suites[0].version,
+           "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74)");
+    strcpy(state.toolchains.suites[0].target, "arm64-apple-darwin24.6.0");
     strcpy(state.toolchains.cmake, "/opt/homebrew/bin/cmake");
     strcpy(state.toolchains.cmake_version, "cmake version 4.0 (test)");
-    state.toolchains.count = 1;
+    state.toolchains.count = 12;
+    for (int i = 1; i < state.toolchains.count; i++) {
+        state.toolchains.suites[i] = state.toolchains.suites[0];
+        snprintf(state.toolchains.suites[i].target,
+                 sizeof state.toolchains.suites[i].target,
+                 "target-%d-w64-windows-gnu", i);
+    }
     sync_dialog_choices(&state);
     new_file(&state, FC_C);
     state.text_zoom_step = zoom;
+    if (kind == -2) state.dialog_suite = 1;
     if (kind >= 0) {
         state.new_page_open = true;
         state.new_kind = kind;
@@ -82,6 +92,7 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         state.options_page = kind == -2;
     }
     int interactive_bad = 0, body_scrolls = 0, footer_ok = 0;
+    int opened_suite_popup = 0;
     const char *cancel = ui_text(state.preferences.language, UI_CANCEL);
     /* The new page footer offers 创建, the options pages offer 应用. */
     const char *confirm = ui_text(state.preferences.language, kind >= 0 ? UI_CREATE : UI_COMPILER_APPLY);
@@ -93,6 +104,28 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         apply_text_scale(&state, ui);
         draw_frame(ui, NULL);
         cui_end_frame(ui);
+    }
+    if (kind == -2) {
+        cui_id trigger = 0;
+        /* Select trigger IDs are scoped under the dialog. Use the actual
+           select child with the long version label, not a synthesized ID. */
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            if (n->text && strstr(n->text, "clang version 23.1.8")) {
+                if (n->parent >= 0) trigger = ui->nodes[n->parent].id;
+                break;
+            }
+        }
+        if (trigger) {
+            cui__popup_set(ui, trigger ^ 0x5E1Eu, true);
+            for (int frame = 0; frame < 24; frame++) {
+                cui_begin_frame(ui, 1.0f / 60);
+                apply_text_scale(&state, ui);
+                draw_frame(ui, NULL);
+                cui_end_frame(ui);
+            }
+            opened_suite_popup = 1;
+        }
     }
     /* The dialog panel is the scroll column's parent; nothing visible may
        leave it, and it must never be clamped by CUI's vh−48 cap (a clamped
@@ -122,6 +155,66 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         }
         if (n->text && !strcmp(n->text, cancel)) { cancel_bottom = n->rect.y + n->rect.h; footer_ok |= 1; }
         if (n->text && !strcmp(n->text, confirm)) { confirm_bottom = n->rect.y + n->rect.h; footer_ok |= 2; }
+    }
+    /* A vertical scroll area cannot fix horizontal overflow: its own bounds
+       and un-clipped controls must remain within the actual dialog panel. */
+    if (panel >= 0) {
+        cui_rect pr = ui->nodes[panel].rect;
+        cui_rect sr = ui->nodes[scroll_col].rect;
+        if (sr.x < pr.x - 0.5f || sr.x + sr.w > pr.x + pr.w + 0.5f) {
+            printf("kind=%d zoom=%d window %.0fx%.0f: body %.0f..%.0f outside panel %.0f..%.0f\n",
+                   kind, zoom, vw, vh, sr.x, sr.x + sr.w, pr.x, pr.x + pr.w);
+            interactive_bad++;
+        }
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            if (!(n->flags & CUI_NF_INTERACTIVE)) continue;
+            int in_body = 0;
+            for (int p = n->parent; p >= 0; p = ui->nodes[p].parent)
+                if (p == scroll_col) { in_body = 1; break; }
+            if (!in_body) continue;
+            if (n->rect.x < pr.x - 0.5f || n->rect.x + n->rect.w > pr.x + pr.w + 0.5f) {
+                printf("kind=%d zoom=%d window %.0fx%.0f: control %u outside panel horizontally\n",
+                       kind, zoom, vw, vh, n->id);
+                interactive_bad++;
+            }
+            cui_rect vis;
+            if (effective_rect(ui, n, &vis) &&
+                (vis.x < pr.x - 0.5f || vis.x + vis.w > pr.x + pr.w + 0.5f)) {
+                printf("kind=%d zoom=%d window %.0fx%.0f: control %u outside panel horizontally\n",
+                       kind, zoom, vw, vh, n->id);
+                interactive_bad++;
+            }
+        }
+    }
+    if (opened_suite_popup) {
+        int popup = -1, select = -1;
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            if (n->text && strstr(n->text, "clang version 23.1.8") && n->parent >= 0 &&
+                ui->nodes[n->parent].flags & CUI_NF_INTERACTIVE)
+                select = n->parent;
+            if (n->flags & CUI_NF_FLOATING && n->placement == CUI_PLACE_BOTTOM_START)
+                popup = i;
+        }
+        if (popup >= 0 && select >= 0) {
+            cui_rect pop = ui->nodes[popup].rect, anchor = ui->nodes[select].rect;
+            int scrolling = 0;
+            for (int i = 0; i < ui->node_count; i++) {
+                int p = ui->nodes[i].parent;
+                while (p >= 0 && p != popup) p = ui->nodes[p].parent;
+                if (p == popup && ui->nodes[i].flags & CUI_NF_SCROLL_Y) {
+                    cui_scroll_state *ss = cui_state(ui, ui->nodes[i].id, sizeof *ss);
+                    if (ss->content_h > ss->view_h + 0.5f) scrolling = 1;
+                }
+            }
+            if (!scrolling) interactive_bad++;
+            if (pop.w > anchor.w + 13 || pop.x + pop.w > vw + 0.5f) {
+                printf("kind=%d zoom=%d window %.0fx%.0f: suite popup %.0f..%.0f wider than select %.0f..%.0f\n",
+                       kind, zoom, vw, vh, pop.x, pop.x + pop.w, anchor.x, anchor.x + anchor.w);
+                interactive_bad++;
+            }
+        } else interactive_bad++;
     }
     /* The footer must exist and sit fully inside the viewport. */
     if (footer_ok != 3) interactive_bad++;
@@ -194,6 +287,6 @@ int main(void) {
                 failures += bad;
             }
     if (failures) { printf("FAIL: %d layout problem(s)\n", failures); return 1; }
-    puts("PASS: dialog bodies fit their content (no clipping at defaults), cap+scroll only when the window is out of room; footers and controls stay visible at both zooms and both window sizes");
+    puts("PASS: six dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed");
     return 0;
 }

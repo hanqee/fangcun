@@ -6,6 +6,7 @@
 #include "font_support.h"
 #include "shortcuts.h"
 #include "toolchain.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -741,6 +742,7 @@ int main(void) {
 /* Also runs from inside the backend's modal resize loop (cui_app_set_frame_callback):
    while the main loop is blocked there, CUI re-runs this frame with the new viewport
    instead of replaying stale draw data, so the picture follows the window being dragged. */
+
 static void draw_frame(cui_ctx *ui, void *user) {
     (void)user;
         /* F5, like the menu/toolbar, is available even while the editor has focus.
@@ -1083,6 +1085,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 float scale = cui_theme_get(ui)->font_scale;
                 float page_height = cui_viewport_size(ui).y - 48 - 170 * scale;
                 if (page_height < 160 * scale) page_height = 160 * scale;
+                float detail_width = fminf(680.0f, cui_viewport_size(ui).x - 32) - 48 - 150 - 12;
                 cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .max_height = page_height,
                            .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
@@ -1095,7 +1098,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                          .selected = state.options_page == 1))
                             state.options_page = 1;
                     }
-                    cui_column(ui, .gap = 10, .width = CUI_FILL) {
+                    cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
                         if (state.options_page == 0) {
                             cui_row(ui, .id = "opt-language", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_LANGUAGE));
@@ -1125,7 +1128,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 persist_preferences(&state);
                             }
                         } else {
-                            cui_muted(ui, T(&state, UI_TOOLCHAIN_HINT));
+                            cui_text_ex(ui, T(&state, UI_TOOLCHAIN_HINT),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
                             cui_row(ui, .id = "opt-suite", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_SUITE));
                                 cui_spacer(ui);
@@ -1176,7 +1181,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 if (state.toolchains.cmake[0]) {
                                     char found[FC_PATH_CAP + 32];
                                     snprintf(found, sizeof found, "%s", state.toolchains.cmake);
-                                    cui_muted(ui, found);
+                                    cui_text_ex(ui, found, &(cui_text_opts){
+                                        .color = CUI_COLOR_TEXT_MUTED, .size = 13.0f,
+                                        .nowrap = true, .width = CUI_FILL
+                                    });
                                 }
                             }
                             cui_select(ui, "options-cmake", cmake_items, cmake_count,
@@ -1208,7 +1216,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                     if (!state.preferences.toolchain_dirs[i][0]) continue;
                                     dir_count = i + 1;
                                     cui_row(ui, .gap = 6, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                        cui_muted(ui, state.preferences.toolchain_dirs[i]);
+                                        cui_text_ex(ui, state.preferences.toolchain_dirs[i],
+                                                    &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                        .size = 13.0f, .nowrap = true,
+                                                        .width = CUI_FILL });
                                         cui_spacer(ui);
                                         if (cui_button(ui, T(&state, UI_REMOVE), .size = CUI_SIZE_SM)) {
                                             for (int j = i; j + 1 < FC_TOOLCHAIN_DIRS_MAX; j++)
@@ -1309,6 +1320,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
             float scale = cui_theme_get(ui)->font_scale;
             float page_height = cui_viewport_size(ui).y - 48 - 170 * scale;
             if (page_height < 160 * scale) page_height = 160 * scale;
+            float detail_width = fminf(720.0f, cui_viewport_size(ui).x - 32) - 48 - 180 - 12;
             cui_column(ui, .id = "new-scroll", .width = CUI_FILL, .max_height = page_height,
                        .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "new-page-body", .gap = 12, .width = CUI_FILL,
@@ -1325,7 +1337,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (cui_nav_item(ui, T(&state, UI_LIB_TYPE_TITLE), .icon = CUI_ICON_LAYERS,
                                          .selected = state.new_kind == 3)) state.new_kind = 3;
                     }
-                    cui_column(ui, .gap = 12, .width = CUI_FILL) {
+                    cui_column(ui, .gap = 12, .width = CUI_FILL, .max_width = detail_width) {
                         const char *icon = state.new_kind == 0 ? CUI_ICON_FILE :
                             state.new_kind == 1 ? CUI_ICON_CODE :
                             state.new_kind == 2 ? CUI_ICON_ROCKET : CUI_ICON_LAYERS;
@@ -1341,7 +1353,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                             cui_icon(ui, icon, 18.0f, CUI_COLOR_ACCENT);
                             cui_label(ui, title);
                         }
-                        cui_muted(ui, intro);
+                        cui_text_ex(ui, intro, &(cui_text_opts){
+                            .color = CUI_COLOR_TEXT_MUTED, .size = 13.0f, .width = CUI_FILL
+                        });
                         if (file_kind) {
                             cui_card(ui, .id = "template", .width = CUI_FILL, .pad = 12,
                                      .muted = true) {
@@ -1361,11 +1375,12 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_column(ui, .gap = 6, .width = CUI_FILL) {
                                     cui_label(ui, T(&state, UI_LIB_KIND_LABEL));
                                     cui_row(ui, .id = "new-libkind", .gap = 10, .width = CUI_FILL,
-                                            .align = CUI_ALIGN_STRETCH) {
+                                            .wrap = true, .align = CUI_ALIGN_STRETCH) {
                                         for (int k = 0; k < 2; ++k) {
                                             if (cui_card_begin(ui, &(cui_card_opts){
                                                     .id = k ? "shared" : "static",
-                                                    .width = CUI_FILL, .pad = 12, .gap = 6,
+                                                    .width = CUI_FILL, .min_width = 180,
+                                                    .pad = 12, .gap = 6,
                                                     .selected = state.wizard_shared == k, .hoverable = true}))
                                                 state.wizard_shared = k;
                                             cui_label(ui, T(&state, k ? UI_LIB_SHARED : UI_LIB_STATIC));
@@ -1379,7 +1394,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_label(ui, T(&state, UI_PROJECT_NAME_LABEL));
                                 cui_input(ui, "wizard-name", state.wizard_name, sizeof state.wizard_name,
                                           .size = 13.0f, .error = name_error,
-                                          .hint = name_error ? NULL : T(&state, UI_PROJECT_NAME_RULE));
+                                          .hint = name_error ? NULL : T(&state, UI_PROJECT_NAME_RULE),
+                                          .width = CUI_FILL);
                             }
                             cui_column(ui, .gap = 6, .width = CUI_FILL) {
                                 cui_label(ui, T(&state, UI_PROJECT_LOCATION));
