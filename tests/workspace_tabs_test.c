@@ -32,8 +32,12 @@ int main(int argc, char **argv) {
     cui_app_destroy(zoom_app);
 
     perform_action(a, NULL, FC_ACTION_NEW_C);
-    assert(a->count == 1 && a->tabs[0]->doc.language == FC_C);
+    assert(a->new_page_open && a->new_kind == 0 && a->count == 0);
+    create_from_page(a);
+    assert(!a->new_page_open && a->count == 1 && a->tabs[0]->doc.language == FC_C);
     perform_action(a, NULL, FC_ACTION_NEW_CPP);
+    assert(a->new_page_open && a->new_kind == 1);
+    create_from_page(a);
     assert(a->count == 2 && a->tabs[1]->doc.language == FC_CPP);
     perform_action(a, NULL, FC_ACTION_CLOSE_TAB);
     assert(a->count == 2 && a->confirm_close && a->pending_close == 1);
@@ -129,23 +133,23 @@ int main(int argc, char **argv) {
     p->pending_close = -1;
     p->preferences = ui_default_settings();
     p->last_message_key = UI_TEXT_COUNT;
-    open_wizard(p);
-    assert(p->wizard_open && !p->wizard_name[0] && p->wizard_type == FC_PROJECT_APP);
+    open_new_page(p, 2);
+    assert(p->new_page_open && !p->wizard_name[0] && p->new_kind == 2);
     snprintf(p->wizard_dir, sizeof p->wizard_dir, "%s", argv[1]);
     snprintf(p->wizard_name, sizeof p->wizard_name, "projapp");
     p->wizard_lang = FC_CPP;
-    create_from_wizard(p);
-    assert(!p->wizard_open && p->project_mode && fc_project_is_valid(p->workspace));
+    create_from_page(p);
+    assert(!p->new_page_open && p->project_mode && fc_project_is_valid(p->workspace));
     assert(p->count == 1 && p->tabs[0]->doc.has_path);
     assert(strstr(p->tabs[0]->doc.path, "src/main.cpp"));
     assert(p->last_message_key == UI_PROJECT_CREATED);
-    /* Re-creating the same name conflicts and keeps the dialog open. */
-    open_wizard(p);
+    /* Re-creating the same name conflicts and keeps the page open. */
+    open_new_page(p, 2);
     snprintf(p->wizard_dir, sizeof p->wizard_dir, "%s", argv[1]);
     snprintf(p->wizard_name, sizeof p->wizard_name, "projapp");
-    create_from_wizard(p);
-    assert(p->wizard_open && p->last_result == FC_CONFLICT);
-    p->wizard_open = false;
+    create_from_page(p);
+    assert(p->new_page_open && p->last_result == FC_CONFLICT);
+    p->new_page_open = false;
 
     int cmake_available;
     {
@@ -177,15 +181,14 @@ int main(int argc, char **argv) {
     assert(p->tabs[p->active]->execution.run_exit == -1);
     remove_tab(p, p->active);
 
-    /* Library project wizard: two entry tabs, build-only F5. */
-    open_wizard(p);
+    /* Library project from the 项目 side: two entry tabs, build-only F5. */
+    open_new_page(p, 3);
     snprintf(p->wizard_dir, sizeof p->wizard_dir, "%s", argv[1]);
     snprintf(p->wizard_name, sizeof p->wizard_name, "projlib");
-    p->wizard_type = FC_PROJECT_LIB;
     p->wizard_lang = FC_C;
     p->wizard_shared = 1;
-    create_from_wizard(p);
-    assert(!p->wizard_open && p->project_mode && fc_project_is_valid(p->workspace));
+    create_from_page(p);
+    assert(!p->new_page_open && p->project_mode && fc_project_is_valid(p->workspace));
     assert(p->count == 2);
     assert(strstr(p->tabs[0]->doc.path, "src/projlib.c"));
     assert(strstr(p->tabs[1]->doc.path, "examples/usage.c"));
@@ -240,8 +243,9 @@ int main(int argc, char **argv) {
     assert(o->count == 0 && o->active == -1);
     free(o);
 
-    /* Render smoke: the 选项 dialog and close-all dialogs must draw without
-       crashing across selection ranges, using the global state draw_frame reads. */
+    /* Render smoke: the 新建 page (all four kinds), the two 选项 pages and the
+       close-all dialog must draw without crashing, using the global state
+       draw_frame reads. continuous keeps frame pumping without wait-for-event. */
     memset(&state, 0, sizeof state);
     state.active = -1;
     state.pending_close = -1;
@@ -255,12 +259,17 @@ int main(int argc, char **argv) {
     state.toolchains.count = 1;
     sync_dialog_choices(&state);
     new_file(&state, FC_C);
-    app = cui_app_create(&(cui_app_desc){ .title = "Render smoke", .hidden = true });
+    app = cui_app_create(&(cui_app_desc){ .title = "Render smoke", .hidden = true,
+                                         .continuous = true, .no_vsync = true });
     assert(app);
-    for (int pass = 0; pass < 3; pass++) {
-        state.dialog_suite = pass; /* 自动, detected suite, clamped manual */
-        state.dialog_cmake_choice = pass;
+    for (int pass = 0; pass < 6; pass++) {
+        state.dialog_suite = pass % 3; /* 自动, detected suite, manual */
+        state.dialog_cmake_choice = pass % 3;
         state.confirm_close_all = pass == 2;
+        state.options_dialog_open = pass >= 4;
+        state.options_page = pass == 5;
+        state.new_page_open = pass < 4;
+        state.new_kind = pass;
         for (int frame = 0; frame < 3; frame++) {
             cui_app_frame(app);
             draw_frame(cui_app_ui(app), NULL);
@@ -268,6 +277,6 @@ int main(int argc, char **argv) {
     }
     cui_app_destroy(app);
     app = NULL;
-    puts("PASS: new/switch/reopen/close tabs, unsaved close request, active selection, folder and tab limits, project wizard and project-mode F5");
+    puts("PASS: new/switch/reopen/close tabs, unsaved close request, active selection, folder and tab limits, merged new page, project-mode F5");
     return 0;
 }
