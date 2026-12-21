@@ -1,19 +1,14 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "single_file.h"
+#include "process.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
 #include <sys/stat.h>
-
+#ifndef _WIN32
 #include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -59,7 +54,7 @@ static fc_result read_source(const char *path, char *text, size_t cap, uint64_t 
 #else
 static fc_result win_read_source(const char *path, char *text, size_t cap, uint64_t *hash);
 static fc_result win_save_source(const fc_document *doc, const char *path, size_t n);
-static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_execution *out);
+static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_execution *out, int do_run);
 #define read_source win_read_source
 #endif
 
@@ -138,70 +133,11 @@ fc_result fc_save(fc_document *doc, const char *path) {
 }
 
 #ifndef _WIN32
-static long long now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
-static fc_result spawn_capture(const char *file, char *const argv[], const char *cwd,
-                               char *output, size_t cap, int *exit_code) {
-    int p[2];
-    if (pipe(p)) return FC_IO;
-    pid_t pid = fork();
-    if (pid < 0) { close(p[0]); close(p[1]); return FC_IO; }
-    if (!pid) {
-        setpgid(0, 0);
-        close(p[0]);
-        if (cwd && chdir(cwd)) _exit(126);
-        int input = open("/dev/null", O_RDONLY);
-        if (input >= 0) { dup2(input, STDIN_FILENO); close(input); }
-        dup2(p[1], STDOUT_FILENO);
-        dup2(p[1], STDERR_FILENO);
-        close(p[1]);
-        execvp(file, argv);
-        if (errno == ENOENT) { const char msg[] = "Compiler or executable not found.\n"; write(STDERR_FILENO, msg, sizeof msg - 1); _exit(127); }
-        _exit(126);
-    }
-    close(p[1]);
-    fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
-    size_t len = 0;
-    output[0] = 0;
-    int status = 0, reaped = 0;
-    long long end = now_ms() + 10000;
-    for (;;) {
-        char chunk[2048];
-        ssize_t count;
-        while ((count = read(p[0], chunk, sizeof chunk)) > 0) {
-            size_t room = cap - 1 - len;
-            size_t copy = (size_t)count < room ? (size_t)count : room;
-            memcpy(output + len, chunk, copy);
-            len += copy;
-            output[len] = 0;
-        }
-        if (!reaped) {
-            pid_t w = waitpid(pid, &status, WNOHANG);
-            if (w == pid) reaped = 1;
-            else if (w < 0) { close(p[0]); return FC_IO; }
-        }
-        if (count == 0 && reaped) break;
-        if (now_ms() >= end) {
-            kill(-pid, SIGKILL);
-            kill(pid, SIGKILL);
-            if (!reaped) waitpid(pid, &status, 0);
-            close(p[0]);
-            return FC_TIMED_OUT;
-        }
-        struct pollfd fds = { p[0], POLLIN, 0 };
-        poll(&fds, 1, 20);
-    }
-    close(p[0]);
-    *exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-    return FC_OK;
-}
+/* Process execution lives in process.c. */
 #endif
 
-fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
+static fc_result build_run_internal(fc_document *doc, const char *cc, const char *cxx,
+                                     fc_execution *out, int do_run) {
     memset(out, 0, sizeof *out);
     out->compile_exit = out->run_exit = -1;
     if (!doc->has_path || doc->dirty) return out->result = FC_INVALID;
@@ -217,7 +153,7 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
     if (!compiler || !*compiler || strchr(compiler, '/') || strchr(compiler, '\\') || compiler[0] == '-')
         return out->result = FC_TOOL_MISSING;
 #ifdef _WIN32
-    return out->result = win_build_run(doc, compiler, out);
+    return out->result = win_build_run(doc, compiler, out, do_run);
 #else
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
@@ -230,11 +166,13 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
         return out->result = FC_INVALID;
     char *args[] = { (char *)compiler, doc->language == FC_C ? "-std=c11" : "-std=c++17",
                      "-o", binary, doc->path, NULL };
-    fc_result r = spawn_capture(compiler, args, NULL, out->build_output, sizeof out->build_output, &out->compile_exit);
+    int tool_missing = 0;
+    fc_result r = fc_process_run(compiler, args, NULL, out->build_output, sizeof out->build_output,
+                                 10000, &out->compile_exit, &tool_missing);
     if (r != FC_OK) return out->result = r;
-    if (out->compile_exit == 127 && strstr(out->build_output, "Compiler or executable not found."))
-        return out->result = FC_TOOL_MISSING;
+    if (tool_missing) return out->result = FC_TOOL_MISSING;
     if (out->compile_exit) return out->result = FC_COMPILE_FAILED;
+    if (!do_run) return out->result = FC_OK;
     char captured[FC_OUTPUT_CAP];
     char *runargs[] = { binary, NULL };
     const char *slash = strrchr(doc->path, '/');
@@ -244,11 +182,20 @@ fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_exe
         if (!len) len = 1;
         memcpy(cwd, doc->path, len); cwd[len] = 0;
     } else strcpy(cwd, ".");
-    r = spawn_capture(binary, runargs, cwd, captured, sizeof captured, &out->run_exit);
+    r = fc_process_run(binary, runargs, cwd, captured, sizeof captured,
+                       10000, &out->run_exit, &tool_missing);
     strcpy(out->run_output, captured);
     if (r != FC_OK) return out->result = r;
     return out->result = out->run_exit ? FC_RUN_FAILED : FC_OK;
 #endif
+}
+
+fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
+    return build_run_internal(doc, cc, cxx, out, 1);
+}
+
+fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
+    return build_run_internal(doc, cc, cxx, out, 0);
 }
 
 #ifdef _WIN32
@@ -265,7 +212,8 @@ const char *fc_result_name(fc_result result) {
     case FC_TOOL_MISSING: return "Compiler missing; configure CC or CXX";
     case FC_COMPILE_FAILED: return "Compilation or linking failed; program not run";
     case FC_RUN_FAILED: return "Program exited with nonzero status";
-    case FC_TIMED_OUT: return "Timed out after 10 seconds";
+    case FC_TIMED_OUT: return "Timed out";
+    case FC_CMAKE_MISSING: return "CMake missing; configure its path in settings";
     case FC_UNSUPPORTED: return "This build/run backend is not implemented on this OS";
     }
     return "Unknown result";

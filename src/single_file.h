@@ -11,7 +11,7 @@
 typedef enum { FC_C, FC_CPP } fc_language;
 typedef enum { FC_OK, FC_INVALID, FC_IO, FC_CONFLICT, FC_TOO_LARGE,
                FC_TOOL_MISSING, FC_COMPILE_FAILED, FC_RUN_FAILED,
-               FC_TIMED_OUT, FC_UNSUPPORTED } fc_result;
+               FC_TIMED_OUT, FC_CMAKE_MISSING, FC_UNSUPPORTED } fc_result;
 
 typedef struct {
     char path[FC_PATH_CAP];
@@ -35,6 +35,7 @@ void fc_new(fc_document *doc, fc_language language);
 fc_result fc_open(fc_document *doc, const char *path);
 fc_result fc_save(fc_document *doc, const char *path);
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out);
+fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx, fc_execution *out);
 const char *fc_result_name(fc_result result);
 
 #endif

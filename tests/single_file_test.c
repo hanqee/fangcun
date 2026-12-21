@@ -63,6 +63,17 @@ int main(int argc, char **argv) {
         expect(fc_save(d, path), FC_CONFLICT, "external modification");
         expect(fc_build_run(d, "cc", "c++", e), FC_INVALID, "dirty no run");
         expect(fc_open(d, path), FC_OK, "reopen external");
+        /* fc_compile builds without executing: a runnable program stays unrun. */
+        strcpy(d->text, "int main(void){ return 9; }\n"); d->dirty = 1;
+        expect(fc_save(d, path), FC_OK, "save for compile-only");
+        expect(fc_compile(d, "cc", "c++", e), FC_OK, "compile only");
+        assert(e->compile_exit == 0 && e->run_exit == -1 && !e->run_output[0]);
+        /* A broken source must fail compile-only without touching the run stage. */
+        strcpy(d->text, "int main( {\n"); d->dirty = 1;
+        expect(fc_save(d, path), FC_OK, "save broken for compile-only");
+        expect(fc_compile(d, "cc", "c++", e), FC_COMPILE_FAILED, "compile-only syntax error");
+        assert(e->compile_exit != 0 && e->run_exit == -1);
+        expect(fc_open(d, path), FC_OK, "reopen after compile-only");
     }
     fc_new(d, FC_C);
     path_to(other, sizeof other, argv[1], "空 格/existing.c");
