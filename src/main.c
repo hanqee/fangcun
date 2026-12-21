@@ -72,6 +72,7 @@ typedef struct {
     int dialog_suite, dialog_cmake_choice; /* dropdown indices inside 选项 */
     fc_toolchains toolchains;
     bool confirm_close_all;
+    bool confirm_close_folder;   /* unsaved-tabs prompt before closing the folder */
     bool project_mode;             /* workspace root has a CMakeLists.txt */
     fc_project_execution project_exec;
     bool new_page_open;            /* the merged 新建 page (files + projects) */
@@ -91,6 +92,7 @@ typedef struct {
     bool git_diff_staged;          /* the selected diff is the staged (index) diff */
     bool git_diff_loaded;
     bool git_init_dialog_open;
+    int editor_line, editor_column; /* caret of the active editor, for the status bar */
 } app_state;
 
 #define T(a, key) ui_text((a)->preferences.language, (key))
@@ -194,7 +196,10 @@ static editor_tab *add_tab(app_state *a) {
 
 static void new_file(app_state *a, fc_language language) {
     editor_tab *tab = add_tab(a);
-    if (tab) fc_new(&tab->doc, language);
+    if (!tab) return;
+    fc_new(&tab->doc, language);
+    tab->doc.encoding = (fc_encoding)a->preferences.default_encoding;
+    tab->doc.eol = (fc_eol)a->preferences.default_eol;
 }
 
 static void welcome_refresh_branches(app_state *a);
@@ -218,7 +223,7 @@ static void open_path(app_state *a, const char *path) {
     }
     editor_tab *tab = calloc(1, sizeof *tab);
     if (!tab) { status(a, FC_IO); return; }
-    fc_result result = fc_open(&tab->doc, path);
+    fc_result result = fc_open(&tab->doc, path, (fc_encoding)a->preferences.default_encoding);
     if (result != FC_OK) { free(tab); status(a, result); return; }
     tab->id = ++a->next_id;
     reset_execution(tab);
@@ -232,8 +237,7 @@ static void open_path(app_state *a, const char *path) {
 static void open_file(app_state *a) {
     char path[FC_PATH_CAP];
     if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-            .kind = CUI_FILE_OPEN, .title = T(a, UI_OPEN_SOURCE_TITLE),
-            .filter_name = T(a, UI_SOURCE_FILTER), .filter = "c;cpp"
+            .kind = CUI_FILE_OPEN, .title = T(a, UI_OPEN_SOURCE_TITLE)
         }, path, sizeof path)) open_path(a, path);
 }
 
@@ -379,6 +383,35 @@ static void request_close_all(app_state *a) {
     if (!a->count) return;
     if (dirty_tabs(a)) a->confirm_close_all = true;
     else close_all_tabs(a);
+}
+
+/* IDEA "Detach Project" equivalent: forget the workspace and show the welcome
+   page in place, so the user picks the next action. Tabs close first
+   (with a save prompt when dirty). */
+static void close_folder(app_state *a) {
+    a->workspace[0] = 0;
+    a->folder_count = 0;
+    a->project_mode = false;
+    reset_project_exec(a);
+    a->git_state.is_repo = false;
+    a->git_panel_visible = false;
+    a->git_log_visible = false;
+    a->git_commit_msg[0] = 0;
+    a->git_diff_path[0] = 0;
+    a->git_diff_loaded = false;
+    a->message[0] = 0;
+    a->has_result_message = false;
+    a->last_message_key = UI_TEXT_COUNT;
+    a->welcome_page = true;
+}
+
+static void request_close_folder(app_state *a) {
+    if (!a->workspace[0]) return;
+    if (dirty_tabs(a)) a->confirm_close_folder = true;
+    else {
+        request_close_all(a);
+        close_folder(a);
+    }
 }
 
 /* A close event ends the CUI loop immediately. The caller can start a new
@@ -618,11 +651,6 @@ static void create_from_page(app_state *a) {
     snprintf(a->message, sizeof a->message, T(a, UI_PROJECT_CREATED), desc.name);
 }
 
-static bool source_file(const char *name) {
-    const char *dot = strrchr(name, '.');
-    return dot && (!strcmp(dot, ".c") || !strcmp(dot, ".cpp"));
-}
-
 static bool *folder_open(app_state *a, const char *path) {
     for (int i = 0; i < a->folder_count; i++)
         if (!strcmp(a->folders[i].path, path)) return &a->folders[i].open;
@@ -673,10 +701,7 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
             cui_tree_begin(ui, name, &ignored, &(cui_tree_opts){ .leaf = true,
                 .selected = current(a) && current(a)->doc.has_path &&
                     !strcmp(current(a)->doc.path, child) });
-            if (cui_tree_clicked(ui)) {
-                if (source_file(name)) open_path(a, child);
-                else message_text(a, UI_ONLY_SOURCE);
-            }
+            if (cui_tree_clicked(ui)) open_path(a, child);
         }
     }
     if (count == MAX_ENTRIES) cui_muted(ui, T(a, UI_ENTRY_LIMIT));
@@ -1030,8 +1055,15 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                             !strstr(path, a->welcome_query) &&
                             !strstr(base_name(path), a->welcome_query)) continue;
                         shown++;
+                        /* CUI keys hover/click state by id, and an icon button's
+                           id derives from its tooltip: both must be row-unique or
+                           every row shares the first row's click. */
+                        char row_id[32], remove_tip[FC_PATH_CAP + 64];
+                        snprintf(row_id, sizeof row_id, "welcome-row-%d", i);
+                        snprintf(remove_tip, sizeof remove_tip, "%s: %s",
+                                 T(a, UI_REMOVE_RECENT), base_name(path));
                         bool opened = cui_card_begin(ui, &(cui_card_opts){
-                            .id = "welcome-row", .hoverable = true, .muted = true,
+                            .id = row_id, .hoverable = true, .muted = true,
                             .width = CUI_FILL, .pad_x = 12, .pad_y = 10, .gap = 12,
                             .dir = CUI_ROW, .align = CUI_ALIGN_CENTER });
                         cui_avatar(ui, base_name(path), .size = 34, .square = true);
@@ -1048,8 +1080,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                                 .nowrap = true });
                         }
                         bool removed = false;
-                        if (cui_icon_button(ui, CUI_ICON_X,
-                                            .tooltip = T(a, UI_REMOVE_RECENT)))
+                        if (cui_icon_button(ui, CUI_ICON_X, .tooltip = remove_tip))
                             removed = true;
                         cui_card_end(ui);
                         if (removed) {
@@ -1336,6 +1367,7 @@ int main(void) {
         case 'c': state.clone_dialog_open = true;
                   snprintf(state.clone_url, sizeof state.clone_url, "%s",
                            getenv("FC_SMOKE_PAGE") + 1); break;
+        case 'f': open_path(&state, getenv("FC_SMOKE_PAGE") + 1); break;
         }
     }
 
@@ -1349,6 +1381,7 @@ int main(void) {
             state.git_panel_visible = true;
             state.git_log_visible = true;
         }
+        if (getenv("FC_SMOKE_CLOSE_FOLDER")) close_folder(&state);
     } else {
         cui_window_placement wpl;
         compute_window_geometry(&wpl, 960, 640, 640, 420);
@@ -1457,7 +1490,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
         snprintf(hint_zoom_reset, sizeof hint_zoom_reset, "%s 0", primary);
         fc_action shortcut = fc_shortcut_poll(&state.shortcuts,
                                                state.confirm_close || state.confirm_exit ||
-                                               state.confirm_close_all ||
+                                               state.confirm_close_all || state.confirm_close_folder ||
                                                state.new_page_open || state.options_dialog_open);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
         if (!state.welcome_page) {
@@ -1474,6 +1507,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.active);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) request_close_all(&state);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_FOLDER),
+                                  .disabled = !state.workspace[0])) request_close_folder(&state);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_EXIT))) {
                     if (dirty_tabs(&state)) state.confirm_exit = true;
@@ -1635,10 +1670,13 @@ static void draw_frame(cui_ctx *ui, void *user) {
                             cui_push_id_int(ui, (int)tab->id);
                             cui_code_editor_result edit = cui_code_editor(ui, "source",
                                 tab->doc.text, sizeof tab->doc.text,
-                                .lang = tab->doc.language == FC_C ? "c" : "cpp", .height = -1,
-                                .size = 13.0f);
+                                .lang = fc_editor_lang(tab->doc.language), .height = -1,
+                                .size = 13.0f,
+                                .no_line_numbers = !state.preferences.show_line_numbers);
                             if (edit.changed) tab->doc.dirty = 1;
                             if (edit.refused) message_text(&state, UI_EDITOR_LIMIT);
+                            state.editor_line = edit.line;
+                            state.editor_column = edit.column;
                             cui_pop_id(ui);
                         } else draw_empty_editor(ui, &state);
                         cui_split_next(ui);
@@ -1674,10 +1712,13 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         cui_push_id_int(ui, (int)tab->id);
                         cui_code_editor_result edit = cui_code_editor(ui, "source",
                             tab->doc.text, sizeof tab->doc.text,
-                            .lang = tab->doc.language == FC_C ? "c" : "cpp", .height = -1,
-                            .size = 13.0f);
+                            .lang = fc_editor_lang(tab->doc.language), .height = -1,
+                            .size = 13.0f,
+                            .no_line_numbers = !state.preferences.show_line_numbers);
                         if (edit.changed) tab->doc.dirty = 1;
                         if (edit.refused) message_text(&state, UI_EDITOR_LIMIT);
+                        state.editor_line = edit.line;
+                        state.editor_column = edit.column;
                         cui_pop_id(ui);
                     } else draw_empty_editor(ui, &state);
                 }
@@ -1719,7 +1760,18 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             } else if (tab) {
                 cui_status_bar_text(ui, tab_name(&state, tab));
-                cui_status_bar_text(ui, tab->doc.language == FC_C ? "C" : "C++");
+                const char *lang_label = tab->doc.language == FC_C ? "C" :
+                    tab->doc.language == FC_CPP ? "C++" :
+                    tab->doc.language == FC_HEADER ? "Header" : "Text";
+                cui_status_bar_text(ui, lang_label);
+                if (state.editor_line > 0) {
+                    char buf[64];
+                    snprintf(buf, sizeof buf, T(&state, UI_CURSOR_POS),
+                             state.editor_line, state.editor_column);
+                    cui_status_bar_text(ui, buf);
+                }
+                cui_status_bar_text(ui, tab->doc.encoding == FC_ENC_GBK ? "GBK" : "UTF-8");
+                cui_status_bar_text(ui, tab->doc.eol == FC_EOL_CRLF ? "CRLF" : "LF");
                 if (tab->execution.compile_exit >= 0) {
                     char buf[64];
                     snprintf(buf, sizeof buf, T(&state, UI_COMPILE_STATUS), tab->execution.compile_exit);
@@ -1831,6 +1883,24 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+        cui_dialog(ui, T(&state, UI_CLOSE_FOLDER_TITLE), &state.confirm_close_folder,
+                   .description = T(&state, UI_CLOSE_FOLDER_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_close_folder = false;
+                if (cui_button(ui, T(&state, UI_DISCARD_ALL_CLOSE), .variant = CUI_BUTTON_DANGER)) {
+                    close_all_tabs(&state);
+                    close_folder(&state);
+                    state.confirm_close_folder = false;
+                }
+                if (cui_button(ui, T(&state, UI_SAVE_ALL_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
+                    if (save_all(&state)) {
+                        close_all_tabs(&state);
+                        close_folder(&state);
+                        state.confirm_close_folder = false;
+                    }
+                }
+            }
+        }
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
         {
@@ -1880,6 +1950,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (cui_nav_item(ui, T(&state, UI_TOOLCHAIN_PAGE), .icon = CUI_ICON_TERMINAL,
                                          .selected = state.options_page == 1))
                             state.options_page = 1;
+                        if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE), .icon = CUI_ICON_FILE,
+                                         .selected = state.options_page == 2))
+                            state.options_page = 2;
                     }
                     cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
                         if (state.options_page == 0) {
@@ -1910,7 +1983,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 set_text_zoom(&state, ui, state.preferences.text_zoom);
                                 persist_preferences(&state);
                             }
-                        } else {
+                        } else if (state.options_page == 1) {
                             cui_text_ex(ui, T(&state, UI_TOOLCHAIN_HINT),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
@@ -2059,6 +2132,33 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                         persist_preferences(&state);
                                         rescan_toolchains(&state);
                                     }
+                                }
+                            }
+                        } else {
+                            /* 编辑器页：改动即持久化，与外观页同一模式。 */
+                            bool v = state.preferences.show_line_numbers != 0;
+                            if (cui_switch(ui, T(&state, UI_SHOW_LINE_NUMBERS), &v)) {
+                                state.preferences.show_line_numbers = v;
+                                persist_preferences(&state);
+                            }
+                            cui_row(ui, .id = "opt-encoding", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_DEFAULT_ENCODING));
+                                cui_spacer(ui);
+                                int enc = state.preferences.default_encoding;
+                                const char *encs[] = { T(&state, UI_UTF8_LABEL), T(&state, UI_GBK_LABEL) };
+                                if (cui_segmented(ui, "options-encoding", encs, 2, &enc)) {
+                                    state.preferences.default_encoding = enc;
+                                    persist_preferences(&state);
+                                }
+                            }
+                            cui_row(ui, .id = "opt-eol", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_DEFAULT_EOL));
+                                cui_spacer(ui);
+                                int eol = state.preferences.default_eol;
+                                const char *eols[] = { T(&state, UI_LF_LABEL), T(&state, UI_CRLF_LABEL) };
+                                if (cui_segmented(ui, "options-eol", eols, 2, &eol)) {
+                                    state.preferences.default_eol = eol;
+                                    persist_preferences(&state);
                                 }
                             }
                         }

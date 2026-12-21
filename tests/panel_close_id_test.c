@@ -88,7 +88,45 @@ int main(void) {
         for (int b = a + 1; b < refresh; b++)
             assert(refresh_ids[a] != refresh_ids[b]);
 
+    /* === Welcome recent list: row cards and X buttons must be per-row unique.
+       With a shared "welcome-row" id every click resolved to the first row
+       (clicking any project opened the most recent one). === */
+    state.welcome_page = true;
+    state.preferences.recent_count = 3;
+    snprintf(state.preferences.recent_folders[0], FC_PATH_CAP, "/tmp/fc_w_alpha");
+    snprintf(state.preferences.recent_folders[1], FC_PATH_CAP, "/tmp/fc_w_beta");
+    snprintf(state.preferences.recent_folders[2], FC_PATH_CAP, "/tmp/fc_w_gamma");
+    for (int i = 0; i < 3; i++) frame();
+
+    int xcount = 0;
+    cui_id xids[8];
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, CUI_ICON_X)) continue;
+        assert(xcount < (int)(sizeof xids / sizeof xids[0]));
+        xids[xcount++] = ui->nodes[n->parent].id;
+    }
+    assert(xcount == 3); /* one remove button per row, none shared */
+    for (int a = 0; a < xcount; a++)
+        for (int b = a + 1; b < xcount; b++)
+            assert(xids[a] != xids[b]);
+
+    /* A real click at the middle row's centre must open that row's folder. */
+    cui_id row2 = cui_make_id(ui, "welcome-row-1");
+    cui_node *target = NULL;
+    for (int i = 0; i < ui->node_count; i++)
+        if (ui->nodes[i].id == row2) target = &ui->nodes[i];
+    assert(target && target->rect.w > 100 && target->rect.h > 10);
+    cui_input_mouse_move(ui, target->rect.x + target->rect.w / 2,
+                         target->rect.y + target->rect.h / 2);
+    frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    frame();
+    assert(!strcmp(state.workspace, "/tmp/fc_w_beta"));
+
     cui_destroy(ui);
-    puts("PASS: panel close/refresh icon buttons keep distinct CUI ids");
+    puts("PASS: panel buttons and welcome rows keep distinct CUI ids; middle-row click opens its own folder");
     return 0;
 }
