@@ -1,0 +1,69 @@
+#ifndef FANGCUN_PROJECT_H
+#define FANGCUN_PROJECT_H
+
+#include "single_file.h"
+
+#define FC_PROJECT_NAME_MAX 64
+
+typedef enum { FC_PROJECT_APP = 0, FC_PROJECT_LIB = 1 } fc_project_type;
+
+typedef struct {
+    char dir[FC_PATH_CAP];     /* absolute parent directory the project goes into */
+    char name[FC_PROJECT_NAME_MAX];
+    fc_project_type type;
+    fc_language language;
+    int shared_lib;            /* 0 static (default), 1 shared; library projects only */
+} fc_project_desc;
+
+typedef struct {
+    fc_result result;
+    int configure_exit;        /* cmake configure step; -1 not run */
+    int build_exit;            /* cmake --build step; -1 not run */
+    int run_exit;              /* program exit; -1 not run */
+    char output[FC_OUTPUT_CAP]; /* configure + build output */
+    char run_output[FC_OUTPUT_CAP];
+} fc_project_execution;
+
+/* Validates a project name: first char letter or underscore, then
+   [A-Za-z0-9_-], at most FC_PROJECT_NAME_MAX-1 chars, no Windows reserved
+   device name (case-insensitive). Returns FC_OK or FC_INVALID. */
+fc_result fc_project_name_valid(const char *name);
+
+/* True when <dir>/<name> already exists (occupied or empty target). */
+int fc_project_target_exists(const char *dir, const char *name);
+
+/* True when the built executable <dir>/build/<name>[.exe] exists; used to
+   tell an executable project from a library one after building. */
+int fc_project_binary_exists(const char *dir, const char *name);
+
+/* Wizard preview: validates like fc_project_create and writes the relative
+   file list (one per line, creation order) into preview. Returns FC_OK or
+   FC_INVALID. The full target path itself is composed by the caller. */
+fc_result fc_project_preview(const fc_project_desc *desc, char *preview, size_t cap);
+
+/* True when dir contains a CMakeLists.txt directly in it. */
+int fc_project_is_valid(const char *dir);
+
+/* Creates the project from an exclusive empty directory. Writes the created
+   file paths into report (one per line, truncated to report_cap-1) so the
+   wizard can preview what exists even when a later step fails; files already
+   written are NOT removed on failure (the report tells the user what exists).
+   Returns FC_OK, FC_INVALID (bad name), FC_CONFLICT (target exists/not empty),
+   FC_IO, FC_TOO_LARGE (path would not fit). */
+fc_result fc_project_create(const fc_project_desc *desc, char *report, size_t report_cap);
+
+/* Configures (cmake -S -B) and builds (cmake --build). cmake is the executable
+   name or path; generator may be NULL/empty for the platform default
+   (MinGW Makefiles on Windows, Unix Makefiles elsewhere). cc/cxx may be
+   NULL/empty to leave compiler selection to CMake. timeout_ms per spawned
+   process. configures into <dir>/build (created by CMake). */
+fc_result fc_project_build(const char *dir, const char *cmake, const char *generator,
+                           const char *cc, const char *cxx,
+                           fc_project_execution *out, int timeout_ms);
+
+/* Runs the built target <name> from <dir>/build with cwd = dir.
+   The executable must exist (built first). */
+fc_result fc_project_run(const char *dir, const char *name,
+                         fc_project_execution *out, int timeout_ms);
+
+#endif
