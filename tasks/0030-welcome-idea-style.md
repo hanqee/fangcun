@@ -59,3 +59,11 @@
 ## 外部参考（如适用）
 
 - 仅作研究：IntelliJ IDEA 欢迎窗口（用户提供截图，只参考布局与交互模式，未搬运图标/像素/文案）；OpenIDEA（https://github.com/l0ng-ai/openidea ，此前任务 0026 已研究其 WelcomeView/ProjectsPage 结构，本次未复制其代码）。
+
+## 提交记录
+
+- `5a76c94` feat(git): 新增克隆仓库与轻量分支读取接口（`src/git.c/h`）
+- `7227f5d` feat(welcome): 欢迎页对齐 IDEA 风格并新增克隆仓库入口（`src/main.c`、`src/ui_settings.h/c`）
+- `8cc7a76` docs(tasks): 新增 0030 欢迎页对齐 IDEA 风格的任务记录（本文件）
+- 未提交项：`.gitignore`（新增忽略 `references/`，非本任务改动，保留在工作区）
+- 用户实测（macOS，2026-12-21）：欢迎页三态与克隆流程操作通过
