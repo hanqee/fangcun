@@ -162,6 +162,25 @@ int main(int argc, char **argv) {
     assert(!strcmp(cap.recent_folders[1], "/work/p07"));
     assert(!strcmp(cap.recent_folders[FC_RECENT_MAX - 1], "/work/p01"));
     assert(!strcmp(cap.recent_folders[2], "/work/p06"));
-    puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, invalid fallback");
+    /* v8 roundtrip carries the editor behavior line; defaults are on/on. */
+    ui_settings v8 = ui_default_settings();
+    assert(v8.open_last_project == 1 && v8.show_line_numbers == 1 &&
+           v8.default_encoding == 0 && v8.default_eol == 0);
+    v8.open_last_project = 0; v8.default_encoding = 1;
+    v8.default_eol = 1; v8.show_line_numbers = 0;
+    assert(ui_save_settings(path, v8));
+    assert(ui_load_settings(path, &s));
+    assert(!s.open_last_project && s.default_encoding == 1 &&
+           s.default_eol == 1 && !s.show_line_numbers);
+    /* A v7 file upgrades with editor defaults intact. */
+    write_bytes(path, "fangcun-ui-v7\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n\n\n\n\n\n\n\n\n/work/alpha\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.open_last_project == 1 && s.default_encoding == 0 &&
+           s.default_eol == 0 && s.show_line_numbers == 1 &&
+           s.recent_count == 1 && !strcmp(s.recent_folders[0], "/work/alpha"));
+    /* An out-of-range editor value is refused. */
+    write_bytes(path, "fangcun-ui-v8\n0 0 0\nc\nc++\n\n\n\n0 5 0 0\n");
+    assert(!ui_load_settings(path, &s));
+    puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, invalid fallback");
     return 0;
 }

@@ -21,6 +21,11 @@ typedef struct {
     /* welcome page: recently opened folders, most recent first */
     char recent_folders[FC_RECENT_MAX][FC_PATH_CAP];
     int recent_count;
+    /* v8: editor behavior */
+    int open_last_project;    /* reserved: startup always shows the welcome page */
+    int default_encoding;     /* fc_encoding: 0 UTF-8, 1 GBK */
+    int default_eol;          /* fc_eol: 0 LF, 1 CRLF */
+    int show_line_numbers;    /* 1: editor gutter (default) */
 } ui_settings;
 
 typedef enum {
@@ -75,6 +80,10 @@ typedef enum {
     UI_HIDE_LOG_PANEL, UI_REFRESH_LOG, UI_HIDE_GIT_PANEL,
     UI_GIT_SECTION_STAGED, UI_GIT_SECTION_UNTRACKED,
     UI_GIT_STAGE, UI_GIT_UNSTAGE, UI_GIT_UNSTAGE_ALL,
+    UI_EDITOR_PAGE, UI_OPEN_LAST_PROJECT, UI_DEFAULT_ENCODING,
+    UI_UTF8_LABEL, UI_GBK_LABEL, UI_DEFAULT_EOL, UI_LF_LABEL, UI_CRLF_LABEL,
+    UI_SHOW_LINE_NUMBERS, UI_CURSOR_POS,
+    UI_CLOSE_FOLDER, UI_CLOSE_FOLDER_TITLE, UI_CLOSE_FOLDER_DESC,
     UI_TEXT_COUNT
 } ui_text_key;
 

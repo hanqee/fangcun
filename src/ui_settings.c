@@ -80,7 +80,10 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "请输入仓库地址", "请先选择目标文件夹", "未检测到 Git；请先在 工具 → 选项 配置", "克隆失败",
     "目标文件夹已存在",
     "隐藏提交记录", "刷新提交记录", "隐藏提交面板",
-    "暂存的更改", "未追踪的文件", "暂存", "取消暂存", "全部取消暂存"
+    "暂存的更改", "未追踪的文件", "暂存", "取消暂存", "全部取消暂存",
+    "编辑器", "启动时打开上次项目", "默认编码", "UTF-8", "GBK",
+    "默认换行符", "LF (Unix)", "CRLF (Windows)", "显示行号", "行 %d, 列 %d",
+    "关闭文件夹", "关闭当前文件夹？", "关闭文件夹会一并关闭其中的标签页，未保存的修改将丢失。"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -147,7 +150,11 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Enter a repository URL first", "Choose a destination folder first", "Git not detected; configure it in Tools > Options first", "Clone failed",
     "The destination folder already exists",
     "Hide commit log", "Refresh commit log", "Hide commit panel",
-    "Staged Changes", "Untracked Files", "Stage Changes", "Unstage Changes", "Unstage All Changes"
+    "Staged Changes", "Untracked Files", "Stage Changes", "Unstage Changes", "Unstage All Changes",
+    "Editor", "Open last project on startup", "Default Encoding", "UTF-8", "GBK",
+    "Default Line Ending", "LF (Unix)", "CRLF (Windows)", "Show Line Numbers", "Ln %d, Col %d",
+    "Close Folder", "Close the current folder?",
+    "Closing the folder also closes its tabs; unsaved changes will be lost."
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -168,6 +175,8 @@ ui_settings ui_default_settings(void) {
     memset(&s, 0, sizeof s);
     s.language = UI_ZH_CN;
     s.theme = UI_THEME_SYSTEM;
+    s.open_last_project = 1;
+    s.show_line_numbers = 1;
     return s;
 }
 
@@ -227,7 +236,7 @@ int ui_load_settings(const char *path, ui_settings *out) {
     data[n] = 0;
 
     /* v4: values..generator. v5: + toolchain dirs. v6: + git line and dirs.
-       v7: + trailing recent-folder lines. */
+       v7: + trailing recent-folder lines. v8: + editor behavior line. */
     char *cursor = data;
     char *header = next_line(&cursor);
     int ver = 0;
@@ -235,6 +244,7 @@ int ui_load_settings(const char *path, ui_settings *out) {
     else if (header && !strcmp(header, "fangcun-ui-v5")) ver = 5;
     else if (header && (!strcmp(header, "fangcun-ui-v6") || !strcmp(header, "fangcun-ui-v7")))
         ver = 6;
+    else if (header && !strcmp(header, "fangcun-ui-v8")) ver = 7;
     if (ver) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
@@ -263,6 +273,18 @@ int ui_load_settings(const char *path, ui_settings *out) {
         snprintf(out->cmake_path, sizeof out->cmake_path, "%s", cmake);
         snprintf(out->git_path, sizeof out->git_path, "%s", git);
         snprintf(out->generator, sizeof out->generator, "%s", generator);
+        if (ver >= 7) {
+            char *editor = next_line(&cursor);
+            int open_last, enc, eol, linen;
+            if (!editor) return 0;
+            if (sscanf(editor, "%d %d %d %d", &open_last, &enc, &eol, &linen) != 4 ||
+                open_last < 0 || open_last > 1 || enc < 0 || enc > 1 ||
+                eol < 0 || eol > 1 || linen < 0 || linen > 1) return 0;
+            out->open_last_project = open_last;
+            out->default_encoding = enc;
+            out->default_eol = eol;
+            out->show_line_numbers = linen;
+        }
         if (ver >= 5) {
             for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++) {
                 char *folder = next_line(&cursor);
@@ -338,9 +360,12 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v7\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n", settings.language,
+    int ok = fprintf(f, "fangcun-ui-v8\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d\n",
+                     settings.language,
                      settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
-                     settings.cmake_path, settings.git_path, settings.generator) > 0;
+                     settings.cmake_path, settings.git_path, settings.generator,
+                     settings.open_last_project, settings.default_encoding,
+                     settings.default_eol, settings.show_line_numbers) > 0;
     for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
         ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
     for (int i = 0; ok && i < settings.recent_count; i++)
