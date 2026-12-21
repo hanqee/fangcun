@@ -17,6 +17,7 @@ LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lol
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
 LDFLAGS += -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework OpenGL
+LDLIBS += -liconv
 else ifeq ($(OS),Windows_NT)
 CUIFLAGS =
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32

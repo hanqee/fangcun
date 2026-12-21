@@ -39,7 +39,25 @@ static fc_result win_read_source(const char *path, char *text, size_t cap, uint6
     return FC_OK;
 }
 
-static fc_result win_save_source(const fc_document *doc, const char *path, size_t n) {
+/* gbk_to_utf8: CP936 → CP_UTF8, otherwise the reverse. Strict: unmappable
+   input fails instead of producing '?' placeholders. */
+static int fc_transcode(const char *in, size_t in_n, char *out, size_t out_cap,
+                        size_t *out_n, int gbk_to_utf8) {
+    wchar_t *w = malloc((in_n + 1) * sizeof(wchar_t));
+    if (!w) return 0;
+    int wn = MultiByteToWideChar(gbk_to_utf8 ? 936 : CP_UTF8, MB_ERR_INVALID_CHARS,
+                                 in, (int)in_n, w, (int)in_n);
+    if (wn <= 0) { free(w); return 0; }
+    int rn = WideCharToMultiByte(gbk_to_utf8 ? CP_UTF8 : 936, WC_NO_BEST_FIT_CHARS,
+                                 w, wn, out, (int)out_cap, NULL, NULL);
+    free(w);
+    if (rn <= 0) return 0;
+    *out_n = (size_t)rn;
+    return 1;
+}
+
+static fc_result win_save_source(const fc_document *doc, const char *path,
+                                 const char *bytes, size_t n) {
     wchar_t *w = fc_wide(path);
     if (!w) return FC_INVALID;
     /* For an existing file, deny other writers/deleters until the check and write finish.
@@ -76,7 +94,7 @@ static fc_result win_save_source(const fc_document *doc, const char *path, size_
     }
     if (result == FC_OK) {
         DWORD wrote = 0;
-        if (n && (!WriteFile(h, doc->text, (DWORD)n, &wrote, NULL) || wrote != (DWORD)n)) result = FC_IO;
+        if (n && (!WriteFile(h, bytes, (DWORD)n, &wrote, NULL) || wrote != (DWORD)n)) result = FC_IO;
     }
     if (!CloseHandle(h)) result = FC_IO;
     return result;

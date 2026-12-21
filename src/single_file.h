@@ -8,16 +8,20 @@
 #define FC_OUTPUT_CAP 32768
 #define FC_PATH_CAP 4096
 
-typedef enum { FC_C, FC_CPP } fc_language;
+typedef enum { FC_C, FC_CPP, FC_HEADER, FC_TEXT } fc_language;
+typedef enum { FC_ENC_UTF8 = 0, FC_ENC_GBK = 1 } fc_encoding;
+typedef enum { FC_EOL_LF = 0, FC_EOL_CRLF = 1 } fc_eol;
 typedef enum { FC_OK, FC_INVALID, FC_IO, FC_CONFLICT, FC_TOO_LARGE,
                FC_TOOL_MISSING, FC_COMPILE_FAILED, FC_RUN_FAILED,
                FC_TIMED_OUT, FC_CMAKE_MISSING, FC_UNSUPPORTED } fc_result;
 
 typedef struct {
     char path[FC_PATH_CAP];
-    char text[FC_TEXT_CAP];
-    uint64_t disk_hash;
+    char text[FC_TEXT_CAP];   /* always UTF-8, LF newlines in memory */
+    uint64_t disk_hash;       /* hash of the bytes last read from / written to disk */
     fc_language language;
+    fc_encoding encoding;     /* on-disk encoding of the last read/write */
+    fc_eol eol;               /* on-disk newline style of the last read/write */
     int has_path;
     int dirty;
 } fc_document;
@@ -32,8 +36,18 @@ typedef struct {
 } fc_execution;
 
 const char *fc_template_text(fc_language language);
+/* Editor language key for cui_code_editor: "c", "cpp" or "text". */
+const char *fc_editor_lang(fc_language language);
+/* Only C/C++ sources can be compiled or run. */
+int fc_lang_buildable(fc_language language);
+/* Map a path to its language by extension; unknown extensions are FC_TEXT. */
+fc_language fc_lang_of(const char *path);
 void fc_new(fc_document *doc, fc_language language);
-fc_result fc_open(fc_document *doc, const char *path);
+/* Open any text file (binary content is rejected). default_encoding applies
+   when the bytes are not valid UTF-8; the document keeps its detected
+   encoding and newline style for saving. */
+fc_result fc_open(fc_document *doc, const char *path, fc_encoding default_encoding);
+/* Save with the document's on-disk encoding and newline style. */
 fc_result fc_save(fc_document *doc, const char *path);
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out);
 fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx, fc_execution *out);

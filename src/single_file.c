@@ -18,12 +18,30 @@ static uint64_t hash_bytes(const char *s, size_t n) {
     return h;
 }
 
-static int language_for(const char *path, fc_language *lang) {
+static int language_ext_eq(const char *dot, const char *ext) { return !strcmp(dot, ext); }
+
+fc_language fc_lang_of(const char *path) {
     const char *dot = strrchr(path, '.');
-    if (!dot) return 0;
-    if (!strcmp(dot, ".c")) { *lang = FC_C; return 1; }
-    if (!strcmp(dot, ".cpp")) { *lang = FC_CPP; return 1; }
-    return 0;
+    if (dot) {
+        if (language_ext_eq(dot, ".c")) return FC_C;
+        if (language_ext_eq(dot, ".cpp") || language_ext_eq(dot, ".cc") ||
+            language_ext_eq(dot, ".cxx") || language_ext_eq(dot, ".c++")) return FC_CPP;
+        if (language_ext_eq(dot, ".h") || language_ext_eq(dot, ".hpp") ||
+            language_ext_eq(dot, ".hh") || language_ext_eq(dot, ".hxx")) return FC_HEADER;
+    }
+    return FC_TEXT;
+}
+
+const char *fc_editor_lang(fc_language language) {
+    switch (language) {
+    case FC_C: return "c";
+    case FC_CPP: case FC_HEADER: return "cpp";
+    default: return "text";
+    }
+}
+
+int fc_lang_buildable(fc_language language) {
+    return language == FC_C || language == FC_CPP;
 }
 
 const char *fc_template_text(fc_language language) {
@@ -35,6 +53,8 @@ const char *fc_template_text(fc_language language) {
 void fc_new(fc_document *doc, fc_language language) {
     memset(doc, 0, sizeof *doc);
     doc->language = language;
+    doc->encoding = FC_ENC_UTF8;
+    doc->eol = FC_EOL_LF;
     strcpy(doc->text, fc_template_text(language));
     doc->dirty = 1;
 }
@@ -58,81 +78,178 @@ static fc_result read_source(const char *path, char *text, size_t cap, uint64_t 
 }
 #else
 static fc_result win_read_source(const char *path, char *text, size_t cap, uint64_t *hash);
-static fc_result win_save_source(const fc_document *doc, const char *path, size_t n);
+static fc_result win_save_source(const fc_document *doc, const char *path,
+                                 const char *bytes, size_t n);
 static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_execution *out, int do_run);
+static int fc_transcode(const char *in, size_t in_n, char *out, size_t out_cap,
+                        size_t *out_n, int gbk_to_utf8);
 #define read_source win_read_source
 #endif
 
-fc_result fc_open(fc_document *doc, const char *path) {
-    fc_language lang;
-    if (!path || !*path || strlen(path) >= FC_PATH_CAP || !language_for(path, &lang)) return FC_INVALID;
-    /* Do not change the current document on a failed open. */
-    char *text = malloc(FC_TEXT_CAP);
-    if (!text) return FC_IO;
-    uint64_t hash = 0;
-    fc_result r = read_source(path, text, FC_TEXT_CAP, &hash);
-    if (r == FC_OK) {
-        memset(doc, 0, sizeof *doc);
-        strcpy(doc->path, path);
-        strcpy(doc->text, text);
-        doc->disk_hash = hash;
-        doc->language = lang;
-        doc->has_path = 1;
+/* Strict UTF-8 validation (no surrogates, no overlong forms). */
+static int utf8_valid(const char *s, size_t n) {
+    for (size_t i = 0; i < n;) {
+        unsigned char c = (unsigned char)s[i];
+        size_t len;
+        unsigned cp;
+        if (c < 0x80) { i++; continue; }
+        if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1Fu; }
+        else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0Fu; }
+        else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07u; }
+        else return 0;
+        if (i + len > n) return 0;
+        for (size_t k = 1; k < len; k++) {
+            unsigned char cc = (unsigned char)s[i + k];
+            if ((cc & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        if (len == 2 && cp < 0x80) return 0;
+        if (len == 3 && cp < 0x800) return 0;
+        if (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) return 0;
+        if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
+        i += len;
     }
+    return 1;
+}
+
+#ifndef _WIN32
+#include <iconv.h>
+static int fc_transcode(const char *in, size_t in_n, char *out, size_t out_cap,
+                        size_t *out_n, int gbk_to_utf8) {
+    iconv_t cd = iconv_open(gbk_to_utf8 ? "UTF-8" : "GBK", gbk_to_utf8 ? "GBK" : "UTF-8");
+    if (cd == (iconv_t)-1) return 0;
+    char *inp = (char *)in;
+    char *outp = out;
+    size_t isl = in_n, osl = out_cap;
+    size_t r = iconv(cd, &inp, &isl, &outp, &osl);
+    iconv_close(cd);
+    if (r == (size_t)-1) return 0;
+    *out_n = out_cap - osl;
+    return 1;
+}
+#endif
+
+fc_result fc_open(fc_document *doc, const char *path, fc_encoding default_encoding) {
+    if (!path || !*path || strlen(path) >= FC_PATH_CAP) return FC_INVALID;
+    /* Do not change the current document on a failed open. */
+    char *raw = malloc(FC_TEXT_CAP);
+    if (!raw) return FC_IO;
+    uint64_t hash = 0;
+    fc_result r = read_source(path, raw, FC_TEXT_CAP, &hash);
+    if (r != FC_OK) { free(raw); return r; }
+    size_t off = 0;
+    if (strlen(raw) >= 3 && (unsigned char)raw[0] == 0xEF &&
+        (unsigned char)raw[1] == 0xBB && (unsigned char)raw[2] == 0xBF) off = 3;
+    char *body = raw + off;
+    size_t n = strlen(body);
+    fc_eol eol = strstr(body, "\r\n") ? FC_EOL_CRLF : FC_EOL_LF;
+    fc_encoding enc = FC_ENC_UTF8;
+    char *text = malloc(FC_TEXT_CAP);
+    size_t tlen = 0;
+    if (!text) { free(raw); return FC_IO; }
+    if (default_encoding == FC_ENC_GBK && !utf8_valid(body, n)) {
+        size_t conv_n = 0;
+        if (!fc_transcode(body, n, text, FC_TEXT_CAP, &conv_n, 1)) {
+            free(text); free(raw); return FC_INVALID;
+        }
+        tlen = conv_n;
+        enc = FC_ENC_GBK;
+    } else {
+        memcpy(text, body, n);
+        tlen = n;
+    }
+    /* Normalize CRLF to LF so the editor sees one newline style. */
+    size_t o = 0;
+    for (size_t i = 0; i < tlen;) {
+        if (text[i] == '\r' && i + 1 < tlen && text[i + 1] == '\n') i++;
+        text[o++] = text[i++];
+    }
+    free(raw);
+    memset(doc, 0, sizeof *doc);
+    strcpy(doc->path, path);
+    memcpy(doc->text, text, o);
+    doc->text[o] = 0;
     free(text);
-    return r;
+    doc->disk_hash = hash;
+    doc->language = fc_lang_of(path);
+    doc->encoding = enc;
+    doc->eol = eol;
+    doc->has_path = 1;
+    return FC_OK;
 }
 
 fc_result fc_save(fc_document *doc, const char *path) {
-    fc_language lang;
-    if (!path || !*path || strlen(path) >= FC_PATH_CAP || !language_for(path, &lang)) return FC_INVALID;
+    if (!path || !*path || strlen(path) >= FC_PATH_CAP) return FC_INVALID;
+    fc_language lang = fc_lang_of(path);
     if (lang != doc->language) return FC_INVALID;
     if (doc->has_path && strcmp(doc->path, path)) return FC_CONFLICT; /* Save As not supported. */
     size_t n = strnlen(doc->text, FC_TEXT_CAP);
     if (n == FC_TEXT_CAP) return FC_TOO_LARGE;
+    /* On-disk bytes: LF → CRLF when the document uses CRLF, then GBK if asked. */
+    char *buf = malloc(FC_TEXT_CAP);
+    if (!buf) return FC_IO;
+    size_t len = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (len + 8 > FC_TEXT_CAP) { free(buf); return FC_TOO_LARGE; }
+        if (doc->eol == FC_EOL_CRLF && doc->text[i] == '\n' &&
+            (i == 0 || doc->text[i - 1] != '\r')) buf[len++] = '\r';
+        buf[len++] = doc->text[i];
+    }
+    if (doc->encoding == FC_ENC_GBK) {
+        char *gbk = malloc(FC_TEXT_CAP);
+        size_t gbk_n = 0;
+        if (!gbk) { free(buf); return FC_IO; }
+        if (!fc_transcode(buf, len, gbk, FC_TEXT_CAP, &gbk_n, 0)) {
+            free(gbk); free(buf); return FC_INVALID;
+        }
+        free(buf);
+        buf = gbk;
+        len = gbk_n;
+    }
 #ifndef _WIN32
     struct stat st;
     if (lstat(path, &st) == 0) {
-        if (!doc->has_path || !S_ISREG(st.st_mode)) return FC_CONFLICT;
+        if (!doc->has_path || !S_ISREG(st.st_mode)) { free(buf); return FC_CONFLICT; }
         char *disk = malloc(FC_TEXT_CAP);
-        if (!disk) return FC_IO;
+        if (!disk) { free(buf); return FC_IO; }
         uint64_t current = 0;
         fc_result r = read_source(path, disk, FC_TEXT_CAP, &current);
         free(disk);
-        if (r != FC_OK || current != doc->disk_hash) return FC_CONFLICT;
-    } else if (errno != ENOENT || doc->has_path) return FC_CONFLICT;
+        if (r != FC_OK || current != doc->disk_hash) { free(buf); return FC_CONFLICT; }
+    } else if (errno != ENOENT || doc->has_path) { free(buf); return FC_CONFLICT; }
     /* New files are created exclusively. Existing files are rechecked immediately
        before overwrite; a fully race-free replacement is left for a later revision. */
     int fd = open(path, O_WRONLY | O_CREAT | (doc->has_path ? 0 : O_EXCL) | O_NOFOLLOW, 0666);
-    if (fd < 0) return errno == EEXIST || errno == ELOOP ? FC_CONFLICT : FC_IO;
-    if (doc->has_path && (fstat(fd, &st) || !S_ISREG(st.st_mode))) { close(fd); return FC_CONFLICT; }
+    if (fd < 0) { free(buf); return errno == EEXIST || errno == ELOOP ? FC_CONFLICT : FC_IO; }
+    if (doc->has_path && (fstat(fd, &st) || !S_ISREG(st.st_mode))) { close(fd); free(buf); return FC_CONFLICT; }
     /* For existing files, verify bytes again through this descriptor before truncation. */
     if (doc->has_path) {
         close(fd);
         fd = open(path, O_RDWR | O_NOFOLLOW);
-        if (fd < 0) return FC_IO;
+        if (fd < 0) { free(buf); return FC_IO; }
         char *disk = malloc(FC_TEXT_CAP);
-        if (!disk) { close(fd); return FC_IO; }
+        if (!disk) { close(fd); free(buf); return FC_IO; }
         ssize_t got = read(fd, disk, FC_TEXT_CAP);
         int matches = got >= 0 && got < FC_TEXT_CAP && hash_bytes(disk, (size_t)got) == doc->disk_hash;
         free(disk);
-        if (!matches || ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) < 0) { close(fd); return FC_CONFLICT; }
+        if (!matches || ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) < 0) { close(fd); free(buf); return FC_CONFLICT; }
     }
     size_t done = 0;
-    while (done < n) {
-        ssize_t wrote = write(fd, doc->text + done, n - done);
-        if (wrote <= 0) { close(fd); return FC_IO; }
+    while (done < len) {
+        ssize_t wrote = write(fd, buf + done, len - done);
+        if (wrote <= 0) { close(fd); free(buf); return FC_IO; }
         done += (size_t)wrote;
     }
-    if (close(fd)) return FC_IO;
+    if (close(fd)) { free(buf); return FC_IO; }
 #else
-    fc_result win_result = win_save_source(doc, path, n);
-    if (win_result != FC_OK) return win_result;
+    fc_result win_result = win_save_source(doc, path, buf, len);
+    if (win_result != FC_OK) { free(buf); return win_result; }
 #endif
     strcpy(doc->path, path);
     doc->has_path = 1;
     doc->language = lang;
-    doc->disk_hash = hash_bytes(doc->text, n);
+    doc->disk_hash = hash_bytes(buf, len);
+    free(buf);
     doc->dirty = 0;
     return FC_OK;
 }
@@ -146,8 +263,8 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     memset(out, 0, sizeof *out);
     out->compile_exit = out->run_exit = -1;
     if (!doc->has_path || doc->dirty) return out->result = FC_INVALID;
-    fc_language lang;
-    if (!language_for(doc->path, &lang) || lang != doc->language) return out->result = FC_INVALID;
+    if (fc_lang_of(doc->path) != doc->language || !fc_lang_buildable(doc->language))
+        return out->result = FC_UNSUPPORTED;
     char *disk = malloc(FC_TEXT_CAP);
     if (!disk) return out->result = FC_IO;
     uint64_t current = 0;

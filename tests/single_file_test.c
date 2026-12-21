@@ -56,13 +56,13 @@ int main(int argc, char **argv) {
         assert(e->compile_exit == 0 && e->run_exit == 7);
         expect(fc_build_run(d, lang == 0 ? "no-such-fc-compiler" : "cc", lang == 1 ? "no-such-fc-compiler" : "c++", e), FC_TOOL_MISSING, "missing compiler");
         assert(e->run_exit == -1);
-        expect(fc_open(d, path), FC_OK, "open existing");
+        expect(fc_open(d, path, FC_ENC_UTF8), FC_OK, "open existing");
         assert(!d->dirty && strstr(d->text, "return 7"));
         strcpy(d->text, "int main(void){ return 0; }\n"); d->dirty = 1;
         file_write(path, "external edit\n");
         expect(fc_save(d, path), FC_CONFLICT, "external modification");
         expect(fc_build_run(d, "cc", "c++", e), FC_INVALID, "dirty no run");
-        expect(fc_open(d, path), FC_OK, "reopen external");
+        expect(fc_open(d, path, FC_ENC_UTF8), FC_OK, "reopen external");
         /* fc_compile builds without executing: a runnable program stays unrun. */
         strcpy(d->text, "int main(void){ return 9; }\n"); d->dirty = 1;
         expect(fc_save(d, path), FC_OK, "save for compile-only");
@@ -73,17 +73,91 @@ int main(int argc, char **argv) {
         expect(fc_save(d, path), FC_OK, "save broken for compile-only");
         expect(fc_compile(d, "cc", "c++", e), FC_COMPILE_FAILED, "compile-only syntax error");
         assert(e->compile_exit != 0 && e->run_exit == -1);
-        expect(fc_open(d, path), FC_OK, "reopen after compile-only");
+        expect(fc_open(d, path, FC_ENC_UTF8), FC_OK, "reopen after compile-only");
     }
     fc_new(d, FC_C);
     path_to(other, sizeof other, argv[1], "空 格/existing.c");
     file_write(other, "keep\n");
     expect(fc_save(d, other), FC_CONFLICT, "no overwrite of existing path");
-    expect(fc_open(d, "/not-a-real-file.c"), FC_IO, "bad open");
+    expect(fc_open(d, "/not-a-real-file.c", FC_ENC_UTF8), FC_IO, "bad open");
     assert(d->dirty && !d->has_path);
-    expect(fc_open(d, other), FC_OK, "open existing c");
+    expect(fc_open(d, other, FC_ENC_UTF8), FC_OK, "open existing c");
     expect(fc_save(d, other), FC_OK, "save unchanged");
-    puts("PASS: C/C++ create, open, save, run, syntax/link errors, stale binary, missing compiler, nonzero exit, conflicts, UTF-8/space paths");
+
+    /* --- 0035: language detection, arbitrary text files, encoding, EOL --- */
+    assert(fc_lang_of("a/main.c") == FC_C && fc_lang_of("a/main.cpp") == FC_CPP &&
+           fc_lang_of("a/main.cc") == FC_CPP && fc_lang_of("a/util.h") == FC_HEADER &&
+           fc_lang_of("a/util.hpp") == FC_HEADER && fc_lang_of("a/notes.txt") == FC_TEXT &&
+           fc_lang_of("a/Makefile") == FC_TEXT);
+    assert(!strcmp(fc_editor_lang(FC_C), "c") && !strcmp(fc_editor_lang(FC_HEADER), "cpp") &&
+           !strcmp(fc_editor_lang(FC_TEXT), "text"));
+    assert(fc_lang_buildable(FC_C) && fc_lang_buildable(FC_CPP) &&
+           !fc_lang_buildable(FC_HEADER) && !fc_lang_buildable(FC_TEXT));
+
+    /* Header opens with cpp highlighting language and refuses to build. */
+    char header[FC_PATH_CAP];
+    path_to(header, sizeof header, argv[1], "空 格/stale.h");
+    file_write(header, "#pragma once\nint add(int a, int b);\n");
+    expect(fc_open(d, header, FC_ENC_UTF8), FC_OK, "open header");
+    assert(d->language == FC_HEADER && !d->dirty && strstr(d->text, "#pragma once"));
+    expect(fc_build_run(d, "cc", "c++", e), FC_UNSUPPORTED, "header not buildable");
+    expect(fc_save(d, header), FC_OK, "save unchanged header");
+
+    /* Plain text file opens and saves. */
+    char note[FC_PATH_CAP];
+    path_to(note, sizeof note, argv[1], "空 格/README.txt");
+    file_write(note, "hello 方寸\n");
+    expect(fc_open(d, note, FC_ENC_UTF8), FC_OK, "open text");
+    assert(d->language == FC_TEXT && !strcmp(d->text, "hello 方寸\n") && d->encoding == FC_ENC_UTF8);
+    expect(fc_build_run(d, "cc", "c++", e), FC_UNSUPPORTED, "text not buildable");
+
+    /* Binary content is rejected and leaves no half-open document. */
+    char bin[FC_PATH_CAP];
+    path_to(bin, sizeof bin, argv[1], "空 格/blob.bin");
+    FILE *bf = fopen(bin, "wb"); assert(bf);
+    const char raw[4] = { 'a', 0, 'b', 'c' };
+    assert(fwrite(raw, 1, 4, bf) == 4 && !fclose(bf));
+    expect(fc_open(d, bin, FC_ENC_UTF8), FC_INVALID, "binary rejected");
+
+    /* CRLF round-trip: in-memory LF, on-disk CRLF preserved. */
+    char crlf[FC_PATH_CAP];
+    path_to(crlf, sizeof crlf, argv[1], "空 格/win.c");
+    file_write(crlf, "int main(void){\r\n  return 0;\r\n}\r\n");
+    expect(fc_open(d, crlf, FC_ENC_UTF8), FC_OK, "open crlf");
+    assert(d->eol == FC_EOL_CRLF && !strstr(d->text, "\r"));
+    d->dirty = 1; strcpy(d->text, "int main(void){\n  return 1;\n}\n");
+    expect(fc_save(d, crlf), FC_OK, "save crlf");
+    char disk[128];
+    FILE *rf = fopen(crlf, "rb"); assert(rf);
+    size_t rn = fread(disk, 1, sizeof disk - 1, rf); fclose(rf); disk[rn] = 0;
+    assert(!strcmp(disk, "int main(void){\r\n  return 1;\r\n}\r\n"));
+
+    /* UTF-8 BOM is stripped on open. */
+    char bom[FC_PATH_CAP];
+    path_to(bom, sizeof bom, argv[1], "空 格/bom.h");
+    file_write(bom, "﻿#pragma once\n");
+    expect(fc_open(d, bom, FC_ENC_UTF8), FC_OK, "open bom");
+    assert(!strncmp(d->text, "#pragma once", 12));
+
+    /* GBK round-trip (valid UTF-8 wins; GBK only when UTF-8 fails). */
+    char gbk[FC_PATH_CAP];
+    path_to(gbk, sizeof gbk, argv[1], "空 格/gbk.txt");
+    const char gbk_bytes[] = { (char)0xC4, (char)0xE3, (char)0xBA, (char)0xC3, '\n', 0 };
+    file_write(gbk, gbk_bytes);
+    expect(fc_open(d, gbk, FC_ENC_GBK), FC_OK, "open gbk");
+    assert(d->encoding == FC_ENC_GBK && !strcmp(d->text, "你好\n"));
+    d->dirty = 1; strcpy(d->text, "你好世界\n");
+    expect(fc_save(d, gbk), FC_OK, "save gbk");
+    rf = fopen(gbk, "rb"); assert(rf);
+    rn = fread(disk, 1, sizeof disk - 1, rf); fclose(rf);
+    const char want_gbk[] = { (char)0xC4, (char)0xE3, (char)0xBA, (char)0xC3,
+                              (char)0xCA, (char)0xC0, (char)0xBD, (char)0xE7, '\n' };
+    assert(rn == sizeof want_gbk && !memcmp(disk, want_gbk, rn));
+    /* Re-reading as GBK with strict UTF-8 detection: the saved GBK is not valid UTF-8. */
+    expect(fc_open(d, gbk, FC_ENC_GBK), FC_OK, "reopen gbk");
+    assert(d->encoding == FC_ENC_GBK && !strcmp(d->text, "你好世界\n"));
+
+    puts("PASS: C/C++ create, open, save, run, syntax/link errors, stale binary, missing compiler, nonzero exit, conflicts, UTF-8/space paths; header/text open, lang detect, binary reject, CRLF+BOM+GBK round-trips");
     free(d); free(e);
     return 0;
 }
