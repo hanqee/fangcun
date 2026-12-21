@@ -94,3 +94,4 @@
   - `d7dc578` feat(single_file): 支持打开任意文本文件并实现编码与换行符转码（`src/single_file.h/c`、`src/single_file_win.inc`、`Makefile`、`tests/single_file_test.c`）
   - `25636bc` feat(settings): 设置文件升级 v8，新增编辑器行为字段与关闭文件夹文案（`src/ui_settings.h/c`、`tests/ui_settings_test.c`）
   - `efde435` feat(ide): 编辑器功能接线、启动必进欢迎页与关闭文件夹，修复欢迎页点击归属（`src/main.c`、`tests/panel_close_id_test.c`，含任务 0036 改动，同文件交叠无法拆分）
+- 2026-12-22 推送 `main`（3f4ea55..ac7e559，均快进成功）：origin→GitHub hanqee/fangcun、gitee→azureroots/fangcun、gitcode→azureroots/fangcun；最终提交哈希 `ac7e559`。

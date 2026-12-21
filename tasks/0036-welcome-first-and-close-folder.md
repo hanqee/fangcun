@@ -53,3 +53,4 @@
 ## 提交记录
 
 - 2026-12-22：改动随任务 0035 一并分组提交（`src/main.c`＋`tests/panel_close_id_test.c` 在 `efde435`；`ui_settings` 文案在 `25636bc`）。
+- 2026-12-22 推送 `main`（3f4ea55..ac7e559，均快进成功）：origin→GitHub hanqee/fangcun、gitee→azureroots/fangcun、gitcode→azureroots/fangcun；最终提交哈希 `ac7e559`。
