@@ -1,6 +1,15 @@
-/* Layout bounds: dialog bodies scroll and clip instead of overflowing the
-   window (round 3, screenshot 4). At max zoom every interactive node's visible
-   area stays inside the viewport and the footer stays fully visible. */
+/* Layout bounds of the two big dialogs (new page, options). Round 3 taught two
+   lessons: a fixed-height body column merely CLIPS the overflow away (the
+   elements still exist beyond the boundary), and the dialog panel must never
+   exceed CUI's vh-48 cap (a clamped panel does not clip; content spills past
+   it). So the rules under test are:
+   1. The body column sizes itself to its content; only when the window cannot
+      hold it does it cap (max_height) and scroll — at the default window and
+      zoom NOTHING may be clipped (content_h <= view_h).
+   2. Footer buttons exist and stay inside the viewport at every zoom.
+   3. Every interactive node's visible (clip-intersected) rect is on screen.
+   4. On a small window (1024x600) the same invariants hold, with scrolling
+      carrying whatever genuinely does not fit. */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 /* main.c only reaches these through fangcun_app_main, which this test never
@@ -21,8 +30,6 @@ cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
 #include <stdio.h>
 #include <string.h>
 
-static const float VW = 1200, VH = 780;
-
 /* Effective visible rect: the node itself intersected with every clipping
    ancestor. Empty means hidden (scrolled/clip-folded); a nonempty result may
    still lie outside the viewport, which is what the caller checks. */
@@ -41,12 +48,12 @@ static int effective_rect(cui_ctx *ui, cui_node *n, cui_rect *out) {
     return r.w > 0 && r.h > 0;
 }
 
-static int run_page(int kind, int zoom) {
+static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip) {
     cui_ctx_desc desc;
     memset(&desc, 0, sizeof desc);
     cui_ctx *ui = cui_create(&desc);
     assert(ui);
-    cui_set_viewport(ui, VW, VH, 1.0f);
+    cui_set_viewport(ui, vw, vh, 1.0f);
     memset(&state, 0, sizeof state);
     state.active = -1;
     state.pending_close = -1;
@@ -74,6 +81,7 @@ static int run_page(int kind, int zoom) {
     /* The new page footer offers 创建, the options pages offer 应用. */
     const char *confirm = ui_text(state.preferences.language, kind >= 0 ? UI_CREATE : UI_COMPILER_APPLY);
     float cancel_bottom = 0, confirm_bottom = 0;
+    float clip_excess = 0;
     for (int frame = 0; frame < 6; frame++) {
         cui_begin_frame(ui, 1.0f / 60);
         apply_text_scale(&state, ui);
@@ -85,15 +93,20 @@ static int run_page(int kind, int zoom) {
         cui_rect vis;
         if (n->flags & CUI_NF_SCROLL_Y) {
             /* The tab bar scrolls without clipping; the dialog body column
-               (scroll_y + clip) is the one the fix added. */
+               (scroll_y + clip) is the adaptive one under test. */
             assert(n->rect.y >= -0.5f && n->rect.x >= -0.5f &&
-                   n->rect.x + n->rect.w <= VW + 0.5f && n->rect.y + n->rect.h <= VH + 0.5f);
-            if (n->flags & CUI_NF_CLIP) body_scrolls++;
+                   n->rect.x + n->rect.w <= vw + 0.5f && n->rect.y + n->rect.h <= vh + 0.5f);
+            if (n->flags & CUI_NF_CLIP) {
+                body_scrolls++;
+                cui_scroll_state *ss = cui_state(ui, n->id, sizeof *ss);
+                if (ss->content_h > ss->view_h + 0.5f)
+                    clip_excess = ss->content_h - ss->view_h;
+            }
         }
         if (n->flags & CUI_NF_INTERACTIVE) {
             int visible = effective_rect(ui, n, &vis);
             if (visible && (vis.x < -0.5f || vis.y < -0.5f ||
-                            vis.x + vis.w > VW + 0.5f || vis.y + vis.h > VH + 0.5f))
+                            vis.x + vis.w > vw + 0.5f || vis.y + vis.h > vh + 0.5f))
                 interactive_bad++;
         }
         if (n->text && !strcmp(n->text, cancel)) { cancel_bottom = n->rect.y + n->rect.h; footer_ok |= 1; }
@@ -101,27 +114,40 @@ static int run_page(int kind, int zoom) {
     }
     /* The footer must exist and sit fully inside the viewport. */
     if (footer_ok != 3) interactive_bad++;
-    else if (cancel_bottom > VH + 0.5f || confirm_bottom > VH + 0.5f) interactive_bad++;
-    assert(body_scrolls == 1);       /* the dialog body's clip+scroll column */
+    else if (cancel_bottom > vh + 0.5f || confirm_bottom > vh + 0.5f) interactive_bad++;
+    assert(body_scrolls == 1);       /* exactly one adaptive body column */
+    if (require_no_clip && clip_excess > 0) {
+        printf("kind=%d zoom=%d window %.0fx%.0f: %.0fpt of dialog body clipped "
+               "though the window could hold it\n", kind, zoom, vw, vh, clip_excess);
+        interactive_bad++;
+    }
     cui_destroy(ui);
     return interactive_bad;
 }
 
 int main(void) {
     int failures = 0;
-    for (int zoom = 0; zoom <= 5; zoom += 5)
-        for (int kind = 0; kind < 4; kind++) {
-            int bad = run_page(kind, zoom);
-            if (bad) printf("new page kind %d zoom %d: %d node(s) escape the viewport\n", kind, zoom, bad);
-            failures += bad;
-        }
-    for (int zoom = 0; zoom <= 5; zoom += 5)
-        for (int page = 0; page < 2; page++) {
-            int bad = run_page(page ? -2 : -1, zoom);
-            if (bad) printf("options page %d zoom %d: %d node(s) escape the viewport\n", page, zoom, bad);
-            failures += bad;
-        }
-    if (failures) { printf("FAIL: %d layout escape(s)\n", failures); return 1; }
-    puts("PASS: dialog bodies clip+scroll; interactive nodes and footers stay inside the viewport at default and max zoom");
+    const float windows[2][2] = { { 1200, 780 }, { 1024, 600 } };
+    for (int w = 0; w < 2; w++)
+        for (int zoom = 0; zoom <= 5; zoom += 5)
+            for (int kind = 0; kind < 4; kind++) {
+                /* Default window at 100% text must show everything unclipped. */
+                int bad = run_page(kind, zoom, windows[w][0], windows[w][1],
+                                   w == 0 && zoom == 0);
+                if (bad) printf("new page kind %d zoom %d window %dx%d: %d problem(s)\n",
+                                kind, zoom, (int)windows[w][0], (int)windows[w][1], bad);
+                failures += bad;
+            }
+    for (int w = 0; w < 2; w++)
+        for (int zoom = 0; zoom <= 5; zoom += 5)
+            for (int page = 0; page < 2; page++) {
+                int bad = run_page(page ? -2 : -1, zoom, windows[w][0], windows[w][1],
+                                   w == 0 && zoom == 0);
+                if (bad) printf("options page %d zoom %d window %dx%d: %d problem(s)\n",
+                                page, zoom, (int)windows[w][0], (int)windows[w][1], bad);
+                failures += bad;
+            }
+    if (failures) { printf("FAIL: %d layout problem(s)\n", failures); return 1; }
+    puts("PASS: dialog bodies fit their content (no clipping at defaults), cap+scroll only when the window is out of room; footers and controls stay visible at both zooms and both window sizes");
     return 0;
 }

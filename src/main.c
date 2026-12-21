@@ -1030,12 +1030,14 @@ static void draw_frame(cui_ctx *ui, void *user) {
             if (state.dialog_cmake_choice >= cmake_count) state.dialog_cmake_choice = cmake_count - 1;
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.options_dialog_open,
                        .width = 680, .persistent = true) {
-                /* 右页内容可能超过对话框的视口高度：正文限高滚动，页脚常驻。
-                   标题和页脚随字号增长，正文余量同步按字号缩放。 */
+                /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
+                   (max_height) 才限高滚动，页脚常驻滚动区外。上限需覆盖标题+
+                   页脚+内边距（约 110×字号），余量保证对话框整体不超 CUI 的
+                   vh−48 面板上限——面板被钳制时内容会溢出面板且不裁剪。 */
                 float scale = cui_theme_get(ui)->font_scale;
-                float page_height = cui_viewport_size(ui).y - 250 * scale;
-                if (page_height < 300 * scale) page_height = 300 * scale;
-                cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .height = CUI_PX(page_height),
+                float page_height = cui_viewport_size(ui).y - 200 * scale;
+                if (page_height < 160 * scale) page_height = 160 * scale;
+                cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .max_height = page_height,
                            .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
@@ -1255,13 +1257,14 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (fc_project_preview(&desc, files, sizeof files) == FC_OK)
                     snprintf(preview, sizeof preview, "%s\n%s", root, files);
             }
-            /* 右栏在大字号或库项目页会超出视口高度：正文限高滚动，页脚常驻。
-               余量按字号缩放，保证最大字号时页脚仍在视口内。 */
+            /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
+               (max_height) 才限高滚动，页脚常驻滚动区外；上限同时保证对话框
+               整体不超 CUI 的 vh−48 面板上限（同选项页注释）。 */
             float scale = cui_theme_get(ui)->font_scale;
-            float page_height = cui_viewport_size(ui).y - 250 * scale;
-            if (page_height < 300 * scale) page_height = 300 * scale;
-            cui_column(ui, .id = "new-scroll", .width = CUI_FILL,
-                       .height = CUI_PX(page_height), .scroll_y = true, .clip = true) {
+            float page_height = cui_viewport_size(ui).y - 200 * scale;
+            if (page_height < 160 * scale) page_height = 160 * scale;
+            cui_column(ui, .id = "new-scroll", .width = CUI_FILL, .max_height = page_height,
+                       .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "new-page-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(180)) {
