@@ -67,3 +67,5 @@ dkms.conf
 
 # Local release archives
 /fangcun-*.zip
+
+references/

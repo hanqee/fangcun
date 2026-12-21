@@ -1115,10 +1115,10 @@ static void draw_git_log_panel(cui_ctx *ui, app_state *a) {
             cui_spacer(ui);
             cui_label(ui, T(a, UI_GIT_LOG_PANEL));
             cui_spacer(ui);
-            if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_RESCAN)))
+            if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_LOG)))
                 refresh_git(a);
             cui_spacer(ui);
-            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_HIDE_PROJECT_PANEL)))
+            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_HIDE_LOG_PANEL)))
                 a->git_log_visible = false;
         }
         cui_separator(ui);

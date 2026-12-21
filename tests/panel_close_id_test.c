@@ -1,0 +1,94 @@
+/* CUI derives an icon button's id from its tooltip (cui_icon_button_ex), so
+   two buttons sharing icon+tooltip in the same frame are ONE control: a click
+   on the commit-log X also fired the project-panel X. This test renders the
+   full workspace with both git panels open and asserts every X icon button
+   keeps a distinct id. */
+#define CUI_NO_APP
+#include "../third_party/cui/cui.c"
+cui_app *cui_app_create(const cui_app_desc *d) { (void)d; return NULL; }
+void cui_app_destroy(cui_app *a) { (void)a; }
+bool cui_app_file_dialog(cui_app *a, const cui_file_dialog_opts *o, char *p, size_t c) { (void)a; (void)o; (void)p; (void)c; return false; }
+void cui_app_follow_system_theme(cui_app *a, bool f) { (void)a; (void)f; }
+bool cui_app_frame(cui_app *a) { (void)a; return true; }
+void cui_app_quit(cui_app *a) { (void)a; }
+void cui_app_set_frame_callback(cui_app *a, void (*fn)(cui_ctx *, void *), void *d) { (void)a; (void)fn; (void)d; }
+void cui_app_set_title(cui_app *a, const char *t) { (void)a; (void)t; }
+cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
+#define main fangcun_app_main
+#include "../src/main.c"
+#undef main
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static cui_ctx *ui;
+static void frame(void) {
+    cui_begin_frame(ui, 1.0f / 60);
+    apply_text_scale(&state, ui);
+    draw_frame(ui, NULL);
+    cui_end_frame(ui);
+}
+
+int main(void) {
+    cui_ctx_desc d = {0};
+    ui = cui_create(&d);
+    assert(ui);
+    memset(&state, 0, sizeof state);
+    state.active = state.pending_close = -1;
+    state.preferences = ui_default_settings();
+    state.last_message_key = UI_TEXT_COUNT;
+    state.sidebar_ratio = 0.22f;
+    state.editor_ratio = 0.72f;
+    state.right_ratio = 0.26f;
+    state.bottom_ratio = 0.32f;
+    state.project_panel_visible = true;
+    state.git_panel_visible = true;
+    state.git_log_visible = true;
+    state.git_state.is_repo = true;
+    state.git_state.git_available = true;
+    snprintf(state.git_state.branch, sizeof state.git_state.branch, "main");
+    state.git_state.file_count = 1;
+    snprintf(state.git_state.files[0].status, 8, "M ");
+    snprintf(state.git_state.files[0].path, FC_PATH_CAP, "src/main.c");
+    state.git_state.commit_count = 1;
+    snprintf(state.git_state.commits[0].hash, FC_GIT_HASH_MAX, "a1b2c3d");
+    snprintf(state.git_state.commits[0].subject, 256, "test commit");
+    snprintf(state.git_state.commits[0].author, 128, "tester");
+    cui_set_viewport(ui, 1200, 780, 1.0f);
+    for (int i = 0; i < 3; i++) frame();
+
+    /* Each X glyph node belongs to an icon button (its parent). Collect the
+       button ids and require them pairwise distinct. */
+    cui_id ids[16];
+    int n_ids = 0;
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, CUI_ICON_X)) continue;
+        int p = n->parent;
+        assert(p >= 0);
+        assert(n_ids < (int)(sizeof ids / sizeof ids[0]));
+        ids[n_ids++] = ui->nodes[p].id;
+    }
+    assert(n_ids >= 2); /* project panel X and log panel X both present */
+    for (int a = 0; a < n_ids; a++)
+        for (int b = a + 1; b < n_ids; b++)
+            assert(ids[a] != ids[b]);
+
+    /* Same rule for the two refresh buttons (changes panel vs log panel). */
+    int refresh = 0;
+    cui_id refresh_ids[4];
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, CUI_ICON_REFRESH_CW)) continue;
+        assert(refresh < (int)(sizeof refresh_ids / sizeof refresh_ids[0]));
+        refresh_ids[refresh++] = ui->nodes[n->parent].id;
+    }
+    assert(refresh >= 2);
+    for (int a = 0; a < refresh; a++)
+        for (int b = a + 1; b < refresh; b++)
+            assert(refresh_ids[a] != refresh_ids[b]);
+
+    cui_destroy(ui);
+    puts("PASS: panel close/refresh icon buttons keep distinct CUI ids");
+    return 0;
+}

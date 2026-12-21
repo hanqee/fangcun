@@ -80738,6 +80738,7 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
 @property (nonatomic, assign) NSRect normal;      /* content rectangle, screen coordinates */
 @property (nonatomic, assign) BOOL holdNormal;    /* zooming: the frames on the way are not normal */
 @property (nonatomic, assign) BOOL wasZoomed;     /* the state before a miniaturize */
+@property (nonatomic, strong) id keyMonitor;      /* Fangcun patch: local keyDown monitor, removed at shutdown */
 - (void)noteNormal;
 @end
 
@@ -80831,7 +80832,9 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
     [super updateTrackingAreas];
 }
 
+/* Fangcun patch: queued events may reach the view after its app was freed; guard every self.app use. */
 - (void)mouseAt:(NSEvent *)e {
+    if (!self.app) return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     cui_input_mouse_move(self.app->ui, (float)p.x, (float)p.y);
 }
@@ -80839,13 +80842,15 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 
 /* files dragged from Finder */
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    if (!self.app) return NSDragOperationNone;
     NSPoint p = [self convertPoint:[info draggingLocation] fromView:nil];
     cui_input_file_hover(self.app->ui, true, (float)p.x, (float)p.y);
     return NSDragOperationCopy;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return [self draggingUpdated:info]; }
-- (void)draggingExited:(id<NSDraggingInfo>)info { (void)info; cui_input_file_hover(self.app->ui, false, 0, 0); }
+- (void)draggingExited:(id<NSDraggingInfo>)info { (void)info; if (self.app) cui_input_file_hover(self.app->ui, false, 0, 0); }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    if (!self.app) return NO;
     NSPoint p = [self convertPoint:[info draggingLocation] fromView:nil];
     NSArray<NSURL *> *urls = [[info draggingPasteboard] readObjectsForClasses:@[ [NSURL class] ]
                                                                       options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
@@ -80862,15 +80867,16 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 - (void)rightMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
 - (void)otherMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
 - (void)mouseEntered:(NSEvent *)e { [self mouseAt:e]; }
-- (void)mouseExited:(NSEvent *)e { (void)e; if (!cui_mouse_down(self.app->ui, CUI_MOUSE_LEFT)) cui_input_mouse_leave(self.app->ui); }
-- (void)mouseDown:(NSEvent *)e { [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, true); }
-- (void)mouseUp:(NSEvent *)e { [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, false); }
-- (void)rightMouseDown:(NSEvent *)e { [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_RIGHT, true); }
-- (void)rightMouseUp:(NSEvent *)e { [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_RIGHT, false); }
-- (void)otherMouseDown:(NSEvent *)e { [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_MIDDLE, true); }
-- (void)otherMouseUp:(NSEvent *)e { [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_MIDDLE, false); }
+- (void)mouseExited:(NSEvent *)e { (void)e; if (self.app && !cui_mouse_down(self.app->ui, CUI_MOUSE_LEFT)) cui_input_mouse_leave(self.app->ui); }
+- (void)mouseDown:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, true); }
+- (void)mouseUp:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, false); }
+- (void)rightMouseDown:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_RIGHT, true); }
+- (void)rightMouseUp:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_RIGHT, false); }
+- (void)otherMouseDown:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_MIDDLE, true); }
+- (void)otherMouseUp:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_MIDDLE, false); }
 
 - (void)scrollWheel:(NSEvent *)e {
+    if (!self.app) return;
     float dx = (float)e.scrollingDeltaX, dy = (float)e.scrollingDeltaY;
     if (e.hasPreciseScrollingDeltas) { dx /= 44.0f; dy /= 44.0f; }
     cui_input_scroll(self.app->ui, dx, dy);
@@ -80879,6 +80885,7 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 - (void)cursorUpdate:(NSEvent *)e { (void)e; }
 
 - (void)keyDown:(NSEvent *)e {
+    if (!self.app) return;
     cui_key k = cui__mac_key(e);
     int mods = cui__mac_mods(e.modifierFlags);
     if (k) {
@@ -80889,6 +80896,7 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
     if (!(mods & (CUI_MOD_SUPER | CUI_MOD_CTRL))) [self interpretKeyEvents:@[ e ]];
 }
 - (void)keyUp:(NSEvent *)e {
+    if (!self.app) return;
     cui_key k = cui__mac_key(e);
     if (k) {
         cui__mac_keys_down[k] = false;
@@ -80897,6 +80905,7 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 }
 - (void)flagsChanged:(NSEvent *)e {
     /* modifiers alone: forward state with no key */
+    if (!self.app) return;
     cui_input_key(self.app->ui, CUI_KEY_NONE, false, cui__mac_mods(e.modifierFlags));
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
@@ -80915,7 +80924,7 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
     (void)r;
     NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
     const char *utf8 = s.UTF8String;
-    if (utf8) cui_input_text(self.app->ui, utf8);
+    if (utf8 && self.app) cui_input_text(self.app->ui, utf8);
 }
 - (void)doCommandBySelector:(SEL)sel { (void)sel; }
 - (void)setMarkedText:(id)s selectedRange:(NSRange)a replacementRange:(NSRange)b { (void)s; (void)a; (void)b; }
@@ -81110,7 +81119,7 @@ bool cui__plat_init(cui_app *app) {
          * this view (their keyUp is still delivered), so bindings on those combos never
          * fire. A local monitor sees every keyDown before window dispatch; deliver
          * exactly those combos to CUI here instead. */
-        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventTypeKeyDown handler:^NSEvent *(NSEvent *e) {
+        p.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventTypeKeyDown handler:^NSEvent *(NSEvent *e) {
             NSEventModifierFlags m = e.modifierFlags;
             if ((m & NSEventModifierFlagControl) && !(m & NSEventModifierFlagCommand) && !e.isARepeat) {
                 cui_key k = cui__mac_key(e);
@@ -81138,6 +81147,13 @@ void cui__plat_shutdown(cui_app *app) {
     CUIPlat *p = (__bridge_transfer CUIPlat *)app->plat;
     app->plat = NULL;
     if (p.gl) { [NSOpenGLContext clearCurrentContext]; p.gl = nil; }
+    /* Fangcun patch: the monitor and tracking-area events can outlive the freed
+     * app; unregister both and clear the view's raw app pointer before close. */
+    if (p.keyMonitor) { [NSEvent removeMonitor:p.keyMonitor]; p.keyMonitor = nil; }
+    if (p.view) {
+        if (p.view.tracking) [p.view removeTrackingArea:p.view.tracking];
+        p.view.app = NULL;
+    }
     p.window.delegate = nil;
     if (NSApp.delegate == p) NSApp.delegate = nil;
     [p.window close];
