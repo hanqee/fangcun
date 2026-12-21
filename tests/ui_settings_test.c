@@ -98,6 +98,34 @@ int main(int argc, char **argv) {
     ui_settings evil = ui_default_settings();
     snprintf(evil.generator, sizeof evil.generator, "Ninja\n0 0");
     assert(!ui_save_settings(path, evil));
-    puts("PASS: zh/en text catalog, results, defaults, v4 persistence with zoom, v3/v2 upgrades, invalid fallback");
+    /* v5 roundtrip carries the toolchain search folders (save writes 8 lines). */
+    ui_settings v5 = ui_default_settings();
+    v5.language = UI_EN; v5.theme = UI_THEME_LIGHT; v5.text_zoom = 1;
+    snprintf(v5.cc_path, sizeof v5.cc_path, "/tools/llvm-mingw/bin/clang");
+    snprintf(v5.toolchain_dirs[0], sizeof v5.toolchain_dirs[0], "/Users/x/toolchain");
+    snprintf(v5.toolchain_dirs[1], sizeof v5.toolchain_dirs[1], "/opt cross/tools");
+    assert(ui_save_settings(path, v5));
+    assert(ui_load_settings(path, &s));
+    assert(s.language == UI_EN && s.theme == UI_THEME_LIGHT && s.text_zoom == 1);
+    assert(!strcmp(s.cc_path, v5.cc_path));
+    assert(!strcmp(s.toolchain_dirs[0], "/Users/x/toolchain"));
+    assert(!strcmp(s.toolchain_dirs[1], "/opt cross/tools"));
+    assert(!s.toolchain_dirs[2][0] && !s.toolchain_dirs[7][0]);
+    /* A v4 file upgrades with empty folders; a v5 file picks up partial lines. */
+    write_bytes(path, "fangcun-ui-v4\n0 1 0\nc\nc++\ncmake\nNinja\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT && s.text_zoom == 0);
+    assert(!s.toolchain_dirs[0][0] && !s.toolchain_dirs[7][0]);
+    write_bytes(path, "fangcun-ui-v5\n0 1 0\nc\nc++\ncmake\nNinja\nd1\nd2\n");
+    assert(ui_load_settings(path, &s));
+    assert(!strcmp(s.toolchain_dirs[0], "d1") && !strcmp(s.toolchain_dirs[1], "d2"));
+    assert(!s.toolchain_dirs[2][0]);
+    write_bytes(path, "fangcun-ui-v5\n0 1\nc\n\n\n\n\n\n\n\n\n\n");
+    assert(!ui_load_settings(path, &s));
+    /* A newline inside a folder path is refused at save time. */
+    ui_settings evil_dir = ui_default_settings();
+    snprintf(evil_dir.toolchain_dirs[3], sizeof evil_dir.toolchain_dirs[3], "a\nb");
+    assert(!ui_save_settings(path, evil_dir));
+    puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, invalid fallback");
     return 0;
 }

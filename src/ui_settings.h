@@ -2,6 +2,7 @@
 #define FANGCUN_UI_SETTINGS_H
 
 #include "single_file.h"
+#include "toolchain.h"
 
 typedef enum { UI_ZH_CN = 0, UI_EN = 1 } ui_language;
 typedef enum { UI_THEME_SYSTEM = 0, UI_THEME_LIGHT = 1, UI_THEME_DARK = 2 } ui_theme;
@@ -12,6 +13,9 @@ typedef struct {
     char cc_path[FC_PATH_CAP], cxx_path[FC_PATH_CAP];
     char cmake_path[FC_PATH_CAP];      /* empty = env FC_CMAKE / PATH "cmake" */
     char generator[UI_GENERATOR_MAX];  /* empty = platform default */
+    /* v5: extra toolchain search roots; each is also scanned one level deep
+       (its bin/ and every subdirectory + that subdirectory's bin/). */
+    char toolchain_dirs[FC_TOOLCHAIN_DIRS_MAX][FC_PATH_CAP];
 } ui_settings;
 
 typedef enum {
@@ -47,6 +51,8 @@ typedef enum {
     UI_NEW, UI_NEW_PAGE_TITLE, UI_SECTION_PROJECT, UI_C_FILE_DESC, UI_CPP_FILE_DESC,
     UI_TEMPLATE_PREVIEW, UI_APPEARANCE, UI_TOOLCHAIN_PAGE, UI_DEFAULT_TEXT_SIZE,
     UI_LIB_KIND_LABEL,
+    UI_TOOLCHAIN_HINT, UI_SEARCH_DIRS, UI_SEARCH_DIRS_HINT, UI_ADD_DIR, UI_REMOVE,
+    UI_PICK_CC, UI_PICK_CXX, UI_PICK_CMAKE,
     UI_TEXT_COUNT
 } ui_text_key;
 

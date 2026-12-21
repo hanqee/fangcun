@@ -59,7 +59,11 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "创建未命名的 main.cpp 标签页，适合小规模 C++ 练习；保存时再选择位置。",
     "模板内容",
     "外观", "工具链", "默认文字大小",
-    "库类型"
+    "库类型",
+    "方寸用这些工具编译和构建项目。平时保持「自动」即可；检测不到时再选择套件、手动输入，或添加搜索目录。",
+    "搜索目录", "自动检测会额外扫描这些目录及其子目录（含各自的 bin）。",
+    "添加目录…", "移除",
+    "选择 C 编译器", "选择 C++ 编译器", "选择 CMake"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -105,7 +109,11 @@ static const char *const en[UI_TEXT_COUNT] = {
     "An untitled main.cpp tab for small C++ exercises; pick a location when saving.",
     "Template",
     "Appearance", "Toolchain", "Default Text Size",
-    "Library Type"
+    "Library Type",
+    "Fangcun builds with these tools. Keep Automatic normally; pick a suite, type a path, or add a search folder when nothing is found.",
+    "Search Folders", "Detection also scans these folders and their subfolders (each one's bin).",
+    "Add Folder...", "Remove",
+    "Choose the C compiler", "Choose the C++ compiler", "Choose CMake"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -122,7 +130,10 @@ const char *ui_result_text(ui_language language, fc_result result) {
 }
 
 ui_settings ui_default_settings(void) {
-    ui_settings s = { UI_ZH_CN, UI_THEME_SYSTEM, 0, "", "", "", "" };
+    ui_settings s;
+    memset(&s, 0, sizeof s);
+    s.language = UI_ZH_CN;
+    s.theme = UI_THEME_SYSTEM;
     return s;
 }
 
@@ -181,11 +192,13 @@ int ui_load_settings(const char *path, ui_settings *out) {
     if (bad) return 0;
     data[n] = 0;
 
-    /* v4 is line-based so paths and generator names may contain spaces:
-       header / "language theme zoom" / cc / cxx / cmake / generator. */
+    /* v5 adds 8 toolchain-search-folder lines after the generator; v4 is the
+       same file without them (folders upgrade to empty). */
+    const char *v5_dirs = NULL;
     char *cursor = data;
     char *header = next_line(&cursor);
-    if (header && !strcmp(header, "fangcun-ui-v4")) {
+    if (header && !strcmp(header, "fangcun-ui-v5")) v5_dirs = header;
+    if ((header && !strcmp(header, "fangcun-ui-v4")) || v5_dirs) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
         char *cxx = next_line(&cursor);
@@ -206,6 +219,14 @@ int ui_load_settings(const char *path, ui_settings *out) {
         snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
         snprintf(out->cmake_path, sizeof out->cmake_path, "%s", cmake);
         snprintf(out->generator, sizeof out->generator, "%s", generator);
+        if (v5_dirs) {
+            for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++) {
+                char *folder = next_line(&cursor);
+                if (!folder) break;
+                if (strlen(folder) >= FC_PATH_CAP) return 0;
+                snprintf(out->toolchain_dirs[i], sizeof out->toolchain_dirs[i], "%s", folder);
+            }
+        }
         return 1;
     }
 
@@ -253,6 +274,8 @@ int ui_save_settings(const char *path, ui_settings settings) {
         settings.text_zoom < -3 || settings.text_zoom > 5) return 0;
     if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
         strchr(settings.cmake_path, '\n') || strchr(settings.generator, '\n')) return 0;
+    for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
+        if (strchr(settings.toolchain_dirs[i], '\n')) return 0;
     size_t length = strlen(path);
     if (length > FC_PATH_CAP - 5) return 0;
     char temp[FC_PATH_CAP];
@@ -260,9 +283,11 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v4\n%d %d %d\n%s\n%s\n%s\n%s\n", settings.language,
+    int ok = fprintf(f, "fangcun-ui-v5\n%d %d %d\n%s\n%s\n%s\n%s\n", settings.language,
                      settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
                      settings.cmake_path, settings.generator) > 0;
+    for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
+        ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
     if (fclose(f)) ok = 0;
     if (!ok) { remove_settings_file(temp); return 0; }
     if (!rename_settings_file(temp, path)) { remove_settings_file(temp); return 0; }
