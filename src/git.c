@@ -211,3 +211,43 @@ fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap
     char *argv[] = { (char *)git, (char *)"pull", NULL };
     return run_git(git, argv, dir, output, cap, 30000);
 }
+
+fc_result fc_git_clone(const char *git, const char *url, const char *dir,
+                       char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"clone", (char *)"--",
+                     (char *)url, (char *)dir, NULL };
+    return run_git(git, argv, NULL, output, cap, 300000);
+}
+
+int fc_git_branch_of(const char *dir, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!dir || !*dir) return 0;
+    char path[FC_PATH_CAP];
+    if (snprintf(path, sizeof path, "%s/.git/HEAD", dir) >= (int)sizeof path) return 0;
+#ifdef _WIN32
+    wchar_t *wide = fc_wide(path);
+    FILE *f = wide ? _wfopen(wide, L"rb") : NULL;
+    free(wide);
+#else
+    FILE *f = fopen(path, "rb");
+#endif
+    if (!f) return 0;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    char *nl = strpbrk(buf, "\r\n");
+    if (nl) *nl = '\0';
+    const char *ref = NULL;
+    if (!strncmp(buf, "ref: refs/heads/", 16)) ref = buf + 16;
+    else if (!strncmp(buf, "ref: ", 5)) ref = buf + 5;
+    if (ref && *ref) {
+        snprintf(out, cap, "%s", ref);
+        return 1;
+    }
+    if (n >= 7) { /* detached HEAD: short hash */
+        snprintf(out, cap, "%.7s", buf);
+        return 1;
+    }
+    return 0;
+}

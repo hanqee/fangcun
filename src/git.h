@@ -65,4 +65,14 @@ fc_result fc_git_push(const char *git, const char *dir, char *output, size_t cap
 /* git pull */
 fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap);
 
+/* git clone -- url into dir (dir must not exist). Synchronous; may take
+   minutes for large repositories. */
+fc_result fc_git_clone(const char *git, const char *url, const char *dir,
+                       char *output, size_t cap);
+
+/* Cheap branch label for a folder: reads <dir>/.git/HEAD directly (no process).
+   Returns 1 with the branch name, or a short hash for detached HEAD; 0 when the
+   folder is not a plain git repository. */
+int fc_git_branch_of(const char *dir, char *out, size_t cap);
+
 #endif
