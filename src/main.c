@@ -702,10 +702,10 @@ static void compute_window_geometry(cui_window_placement *pl) {
 
 #if defined(_WIN32)
     pl->x = (int)((screen_w - win_w * scale) / 2.0f);
-    pl->y = (int)(screen_h * 0.35f);
+    pl->y = (int)(screen_h * 0.20f);
 #else
     pl->x = (screen_w - win_w) / 2;
-    pl->y = (int)(screen_h * 0.35f);
+    pl->y = (int)(screen_h * 0.20f);
 #endif
 }
 
