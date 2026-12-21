@@ -1031,11 +1031,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.options_dialog_open,
                        .width = 680, .persistent = true) {
                 /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
-                   (max_height) 才限高滚动，页脚常驻滚动区外。上限需覆盖标题+
-                   页脚+内边距（约 110×字号），余量保证对话框整体不超 CUI 的
-                   vh−48 面板上限——面板被钳制时内容会溢出面板且不裁剪。 */
+                   (max_height) 才限高滚动，页脚常驻滚动区外。上限 = 视口−48
+                   (CUI 面板钳制线) − 170×字号（实测标题+页脚+内边距≈154–157pt，
+                   余量防面板被钳制后页脚溢出面板底边）。 */
                 float scale = cui_theme_get(ui)->font_scale;
-                float page_height = cui_viewport_size(ui).y - 200 * scale;
+                float page_height = cui_viewport_size(ui).y - 48 - 170 * scale;
                 if (page_height < 160 * scale) page_height = 160 * scale;
                 cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .max_height = page_height,
                            .scroll_y = true, .clip = true) {
@@ -1258,10 +1258,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     snprintf(preview, sizeof preview, "%s\n%s", root, files);
             }
             /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
-               (max_height) 才限高滚动，页脚常驻滚动区外；上限同时保证对话框
-               整体不超 CUI 的 vh−48 面板上限（同选项页注释）。 */
+               (max_height) 才限高滚动，页脚常驻滚动区外；上限 = 视口−48
+               (CUI 面板钳制线) − 170×字号（同选项页，防面板钳制后页脚溢出）。 */
             float scale = cui_theme_get(ui)->font_scale;
-            float page_height = cui_viewport_size(ui).y - 200 * scale;
+            float page_height = cui_viewport_size(ui).y - 48 - 170 * scale;
             if (page_height < 160 * scale) page_height = 160 * scale;
             cui_column(ui, .id = "new-scroll", .width = CUI_FILL, .max_height = page_height,
                        .scroll_y = true, .clip = true) {

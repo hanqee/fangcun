@@ -2,14 +2,19 @@
    lessons: a fixed-height body column merely CLIPS the overflow away (the
    elements still exist beyond the boundary), and the dialog panel must never
    exceed CUI's vh-48 cap (a clamped panel does not clip; content spills past
-   it). So the rules under test are:
+   it). Round 5 taught a third: the body cap must leave room for the panel's
+   own chrome (title + footer + pads, measured ~154-157pt), or a clamped panel
+   pushes the footer past the dialog edge on small windows. So the rules under
+   test are:
    1. The body column sizes itself to its content; only when the window cannot
       hold it does it cap (max_height) and scroll — at the default window and
       zoom NOTHING may be clipped (content_h <= view_h).
-   2. Footer buttons exist and stay inside the viewport at every zoom.
-   3. Every interactive node's visible (clip-intersected) rect is on screen.
-   4. On a small window (1024x600) the same invariants hold, with scrolling
-      carrying whatever genuinely does not fit. */
+   2. The panel itself never exceeds the vh-48 cap, at any window/zoom.
+   3. Footer buttons exist, stay inside the viewport AND inside the panel.
+   4. Every visible (clip-intersected, non-column-clipped) node stays inside
+      the panel at every zoom and window — including small windows
+      (932x581, 678x540) where scrolling carries whatever genuinely does not
+      fit. */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 /* main.c only reaches these through fangcun_app_main, which this test never
@@ -82,15 +87,18 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     const char *confirm = ui_text(state.preferences.language, kind >= 0 ? UI_CREATE : UI_COMPILER_APPLY);
     float cancel_bottom = 0, confirm_bottom = 0;
     float clip_excess = 0;
+    int panel = -1, scroll_col = -1;
     for (int frame = 0; frame < 6; frame++) {
         cui_begin_frame(ui, 1.0f / 60);
         apply_text_scale(&state, ui);
         draw_frame(ui, NULL);
         cui_end_frame(ui);
     }
+    /* The dialog panel is the scroll column's parent; nothing visible may
+       leave it, and it must never be clamped by CUI's vh−48 cap (a clamped
+       panel does not clip: its footer spills past the dialog edge). */
     for (int i = 0; i < ui->node_count; i++) {
         cui_node *n = &ui->nodes[i];
-        cui_rect vis;
         if (n->flags & CUI_NF_SCROLL_Y) {
             /* The tab bar scrolls without clipping; the dialog body column
                (scroll_y + clip) is the adaptive one under test. */
@@ -98,12 +106,15 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
                    n->rect.x + n->rect.w <= vw + 0.5f && n->rect.y + n->rect.h <= vh + 0.5f);
             if (n->flags & CUI_NF_CLIP) {
                 body_scrolls++;
+                panel = n->parent;
+                scroll_col = i;
                 cui_scroll_state *ss = cui_state(ui, n->id, sizeof *ss);
                 if (ss->content_h > ss->view_h + 0.5f)
                     clip_excess = ss->content_h - ss->view_h;
             }
         }
         if (n->flags & CUI_NF_INTERACTIVE) {
+            cui_rect vis;
             int visible = effective_rect(ui, n, &vis);
             if (visible && (vis.x < -0.5f || vis.y < -0.5f ||
                             vis.x + vis.w > vw + 0.5f || vis.y + vis.h > vh + 0.5f))
@@ -116,6 +127,41 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     if (footer_ok != 3) interactive_bad++;
     else if (cancel_bottom > vh + 0.5f || confirm_bottom > vh + 0.5f) interactive_bad++;
     assert(body_scrolls == 1);       /* exactly one adaptive body column */
+    if (panel >= 0) {
+        cui_node *pn = &ui->nodes[panel];
+        if (pn->rect.h > vh - 48 + 0.5f) {
+            printf("kind=%d zoom=%d window %.0fx%.0f: panel height %.0f exceeds CUI cap %.0f\n",
+                   kind, zoom, vw, vh, pn->rect.h, vh - 48);
+            interactive_bad++;
+        }
+        if (footer_ok == 3 && (cancel_bottom > pn->rect.y + pn->rect.h + 0.5f ||
+                               confirm_bottom > pn->rect.y + pn->rect.h + 0.5f)) {
+            printf("kind=%d zoom=%d window %.0fx%.0f: footer past panel edge\n", kind, zoom, vw, vh);
+            interactive_bad++;
+        }
+        /* Visible (not column-clipped) nodes must stay inside the panel. */
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            int p = n->parent, in_panel = 0, clipped = 0;
+            while (p >= 0) {
+                if (p == panel) { in_panel = 1; break; }
+                if (p == scroll_col) { clipped = 1; break; }
+                p = ui->nodes[p].parent;
+            }
+            if (!in_panel || clipped) continue;
+            cui_rect vis;
+            if (!effective_rect(ui, n, &vis)) continue;
+            if (vis.x < pn->rect.x - 0.5f || vis.y < pn->rect.y - 0.5f ||
+                vis.x + vis.w > pn->rect.x + pn->rect.w + 0.5f ||
+                vis.y + vis.h > pn->rect.y + pn->rect.h + 0.5f) {
+                printf("kind=%d zoom=%d window %.0fx%.0f: node id=%u visible outside panel "
+                       "(%.0f,%.0f %.0fx%.0f vs panel %.0f,%.0f %.0fx%.0f)\n",
+                       kind, zoom, vw, vh, n->id, vis.x, vis.y, vis.w, vis.h,
+                       pn->rect.x, pn->rect.y, pn->rect.w, pn->rect.h);
+                interactive_bad++;
+            }
+        }
+    }
     if (require_no_clip && clip_excess > 0) {
         printf("kind=%d zoom=%d window %.0fx%.0f: %.0fpt of dialog body clipped "
                "though the window could hold it\n", kind, zoom, vw, vh, clip_excess);
@@ -127,8 +173,8 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
 
 int main(void) {
     int failures = 0;
-    const float windows[2][2] = { { 1200, 780 }, { 1024, 600 } };
-    for (int w = 0; w < 2; w++)
+    const float windows[4][2] = { { 1200, 780 }, { 1024, 600 }, { 932, 581 }, { 678, 540 } };
+    for (int w = 0; w < 4; w++)
         for (int zoom = 0; zoom <= 5; zoom += 5)
             for (int kind = 0; kind < 4; kind++) {
                 /* Default window at 100% text must show everything unclipped. */
@@ -138,7 +184,7 @@ int main(void) {
                                 kind, zoom, (int)windows[w][0], (int)windows[w][1], bad);
                 failures += bad;
             }
-    for (int w = 0; w < 2; w++)
+    for (int w = 0; w < 4; w++)
         for (int zoom = 0; zoom <= 5; zoom += 5)
             for (int page = 0; page < 2; page++) {
                 int bad = run_page(page ? -2 : -1, zoom, windows[w][0], windows[w][1],
