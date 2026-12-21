@@ -52583,6 +52583,10 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (is_open && !st->was_open) {
         st->opened = ui->frame; st->z = 1000 + ++ui->layer_seq;
         st->dx = st->dy = st->w = st->h = 0; st->grab = 0;   /* a dialog opens centred at its own size */
+        /* Fangcun local fix: a dialog taking over dismisses open menus/popups
+           (upstream only closes them on a menu item click, not when a shortcut
+           or other code path opens a dialog while a menu is up). */
+        cui__close_all_popups(ui);
     }
     st->was_open = is_open;
     float target = is_open ? 1.0f : 0.0f;
