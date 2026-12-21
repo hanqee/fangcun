@@ -2,8 +2,10 @@
 #include "cui.h"
 #include "single_file.h"
 #include "ui_settings.h"
+#include "project.h"
 #include "font_support.h"
 #include "shortcuts.h"
+#include "toolchain.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,8 +45,18 @@ typedef struct {
     ui_text_key last_message_key;
     fc_result last_result;
     fc_shortcut_state shortcuts;
-    bool compiler_dialog_open;
+    bool options_dialog_open;
     char dialog_cc[FC_PATH_CAP], dialog_cxx[FC_PATH_CAP];
+    char dialog_cmake[FC_PATH_CAP], dialog_generator[UI_GENERATOR_MAX];
+    int dialog_suite, dialog_cmake_choice; /* dropdown indices inside 选项 */
+    fc_toolchains toolchains;
+    bool confirm_close_all;
+    bool project_mode;             /* workspace root has a CMakeLists.txt */
+    fc_project_execution project_exec;
+    bool wizard_open;
+    char wizard_name[FC_PROJECT_NAME_MAX];
+    char wizard_dir[FC_PATH_CAP];
+    int wizard_type, wizard_lang, wizard_shared;
 } app_state;
 
 #define T(a, key) ui_text((a)->preferences.language, (key))
@@ -188,6 +200,11 @@ static void open_file(app_state *a) {
         }, path, sizeof path)) open_path(a, path);
 }
 
+static void reset_project_exec(app_state *a) {
+    memset(&a->project_exec, 0, sizeof a->project_exec);
+    a->project_exec.configure_exit = a->project_exec.build_exit = a->project_exec.run_exit = -1;
+}
+
 static void open_folder(app_state *a) {
     char path[FC_PATH_CAP];
     if (!cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
@@ -198,6 +215,8 @@ static void open_folder(app_state *a) {
            !(length == 3 && path[1] == ':')) path[--length] = 0;
     snprintf(a->workspace, sizeof a->workspace, "%s", path);
     a->folder_count = 0;
+    a->project_mode = fc_project_is_valid(path);
+    reset_project_exec(a);
     a->message[0] = 0;
     a->has_result_message = false;
     a->last_message_key = UI_TEXT_COUNT;
@@ -219,20 +238,49 @@ static bool save_file(app_state *a) {
     return result == FC_OK;
 }
 
+/* Compiler resolution order: saved setting, then the FC_CC/FC_CXX escape
+   hatch, then the first detected suite, else NULL (plain "configure one"). */
+static const char *compiler_cc(const app_state *a) {
+    if (a->preferences.cc_path[0]) return a->preferences.cc_path;
+    const char *env = getenv("FC_CC");
+    if (env && *env) return env;
+    if (a->toolchains.count > 0 && a->toolchains.suites[0].cc[0]) return a->toolchains.suites[0].cc;
+    return NULL;
+}
+
+static const char *compiler_cxx(const app_state *a) {
+    if (a->preferences.cxx_path[0]) return a->preferences.cxx_path;
+    const char *env = getenv("FC_CXX");
+    if (env && *env) return env;
+    if (a->toolchains.count > 0 && a->toolchains.suites[0].cxx[0]) return a->toolchains.suites[0].cxx;
+    return NULL;
+}
+
 static void run_file(app_state *a) {
     editor_tab *tab = current(a);
     if (!tab) return;
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
-    const char *env_cc = getenv("FC_CC"), *env_cxx = getenv("FC_CXX");
-    const char *cc = a->preferences.cc_path[0] ? a->preferences.cc_path :
-                     (env_cc && *env_cc ? env_cc : "cc");
-    const char *cxx = a->preferences.cxx_path[0] ? a->preferences.cxx_path :
-                      (env_cxx && *env_cxx ? env_cxx : "c++");
-    fc_result result = fc_build_run(&tab->doc, cc, cxx, &tab->execution);
+    const char *cc = compiler_cc(a), *cxx = compiler_cxx(a);
+    fc_result result = fc_build_run(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
+                                    &tab->execution);
     status(a, result);
     a->output_visible = true;
     a->output_tab = tab->execution.compile_exit == 0 ? 1 : 0;
+}
+
+/* F9 in single-file mode: compile and link, but never execute. */
+static void compile_file(app_state *a) {
+    editor_tab *tab = current(a);
+    if (!tab) return;
+    if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
+    reset_execution(tab);
+    const char *cc = compiler_cc(a), *cxx = compiler_cxx(a);
+    fc_result result = fc_compile(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
+                                  &tab->execution);
+    status(a, result);
+    a->output_visible = true;
+    a->output_tab = 0;
 }
 
 static void remove_tab(app_state *a, int index) {
@@ -259,6 +307,16 @@ static int dirty_tabs(const app_state *a) {
     return count;
 }
 
+static void close_all_tabs(app_state *a) {
+    while (a->count) remove_tab(a, a->count - 1);
+}
+
+static void request_close_all(app_state *a) {
+    if (!a->count) return;
+    if (dirty_tabs(a)) a->confirm_close_all = true;
+    else close_all_tabs(a);
+}
+
 /* A close event ends the CUI loop immediately. The caller can start a new
    frame to ask what to do, then quit explicitly only after the choice. */
 static bool handle_window_close(app_state *a) {
@@ -283,6 +341,117 @@ static bool save_all(app_state *a) {
     }
     a->active = previously_active;
     return true;
+}
+
+static const char *cmake_tool(const app_state *a) {
+    if (a->preferences.cmake_path[0]) return a->preferences.cmake_path;
+    const char *env = getenv("FC_CMAKE");
+    if (env && *env) return env;
+    if (a->toolchains.cmake[0]) return a->toolchains.cmake;
+    return "cmake";
+}
+
+/* Project build stage shared by F9 (compile/build only) and F5. */
+static fc_result build_project(app_state *a) {
+    if (dirty_tabs(a) && !save_all(a)) return FC_INVALID;
+    reset_project_exec(a);
+    const char *generator = a->preferences.generator[0] ? a->preferences.generator : NULL;
+    fc_result result = fc_project_build(a->workspace, cmake_tool(a), generator,
+                                        compiler_cc(a), compiler_cxx(a),
+                                        &a->project_exec, 60000);
+    a->output_visible = true;
+    a->output_tab = 0;
+    status(a, result);
+    return result;
+}
+
+/* Project-mode F5: save everything, configure+build, then run the executable
+   when one was produced. Library projects build only (decision 0002). */
+static void run_project(app_state *a) {
+    fc_result result = build_project(a);
+    if (result != FC_OK) return;
+    const char *name = base_name(a->workspace);
+    if (fc_project_name_valid(name) != FC_OK) {
+        message_text(a, UI_PROJECT_NOT_TARGET);
+        return;
+    }
+    if (!fc_project_binary_exists(a->workspace, name)) {
+        message_text(a, UI_PROJECT_LIB_ONLY);
+        return;
+    }
+    result = fc_project_run(a->workspace, name, &a->project_exec, 10000);
+    status(a, result);
+    a->output_tab = 1;
+}
+
+/* F5 semantics (decision 0002): a project workspace always runs the project
+   flow; a plain folder or no workspace keeps the single-file behaviour. */
+static void build_run_action(app_state *a) {
+    if (a->project_mode) run_project(a);
+    else run_file(a);
+}
+
+static void compile_action(app_state *a) {
+    if (a->project_mode) build_project(a);
+    else compile_file(a);
+}
+
+static void open_wizard(app_state *a) {
+    a->wizard_open = true;
+    a->wizard_name[0] = 0;
+    snprintf(a->wizard_dir, sizeof a->wizard_dir, "%s", a->workspace);
+    a->wizard_type = FC_PROJECT_APP;
+    a->wizard_lang = FC_C;
+    a->wizard_shared = 0;
+}
+
+/* Joins dir/name the way project.c's join_path does, for display paths. */
+static void project_root(char *out, size_t cap, const char *dir, const char *name) {
+    size_t length = strlen(dir);
+    snprintf(out, cap, "%s%s%s", dir,
+             (length && (dir[length - 1] == '/' || dir[length - 1] == '\\')) ? "" : "/",
+             name);
+}
+
+/* Create from the wizard, switch the workspace to the new project and open
+   its entry files (decision 0002 section 2). */
+static void create_from_wizard(app_state *a) {
+    fc_project_desc desc;
+    memset(&desc, 0, sizeof desc);
+    snprintf(desc.dir, sizeof desc.dir, "%s", a->wizard_dir);
+    snprintf(desc.name, sizeof desc.name, "%s", a->wizard_name);
+    desc.type = (fc_project_type)a->wizard_type;
+    desc.language = (fc_language)a->wizard_lang;
+    desc.shared_lib = a->wizard_shared;
+    char report[8192];
+    fc_result result = fc_project_create(&desc, report, sizeof report);
+    if (result != FC_OK) { status(a, result); return; }
+    char root[FC_PATH_CAP];
+    project_root(root, sizeof root, a->wizard_dir, desc.name);
+    snprintf(a->workspace, sizeof a->workspace, "%s", root);
+    a->folder_count = 0;
+    a->project_mode = true;
+    a->wizard_open = false;
+    reset_project_exec(a);
+    if (desc.type == FC_PROJECT_APP) {
+        char entry[FC_PATH_CAP];
+        snprintf(entry, sizeof entry, "%s/src/main.%s", root,
+                 desc.language == FC_C ? "c" : "cpp");
+        open_path(a, entry);
+    } else {
+        /* The editor takes .c/.cpp only (headers stay reachable through the
+           workspace tree), so the implementation and the example open instead. */
+        char entry[FC_PATH_CAP];
+        snprintf(entry, sizeof entry, "%s/src/%s.%s", root, desc.name,
+                 desc.language == FC_C ? "c" : "cpp");
+        open_path(a, entry);
+        snprintf(entry, sizeof entry, "%s/examples/usage.%s", root,
+                 desc.language == FC_C ? "c" : "cpp");
+        open_path(a, entry);
+    }
+    a->has_result_message = false;
+    a->last_message_key = UI_PROJECT_CREATED;
+    snprintf(a->message, sizeof a->message, T(a, UI_PROJECT_CREATED), desc.name);
 }
 
 static bool source_file(const char *name) {
@@ -357,8 +526,41 @@ static void switch_tab(app_state *a, int step) {
     a->last_message_key = UI_TEXT_COUNT;
 }
 
-static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {
-    switch (action) {
+/* Dropdown indices inside 选项: 0 = 自动, 1..count = detected suites,
+   count+1 = 手动输入. The CMake dropdown uses the same layout with the
+   detected entry present only when the scan found one. */
+static int suite_index_for(const app_state *a) {
+    for (int i = 0; i < a->toolchains.count; i++) {
+        const fc_suite *s = &a->toolchains.suites[i];
+        if (!strcmp(s->cc, a->preferences.cc_path) && !strcmp(s->cxx, a->preferences.cxx_path))
+            return i + 1;
+    }
+    return -1;
+}
+
+static void sync_dialog_choices(app_state *a) {
+    if (a->preferences.cc_path[0] || a->preferences.cxx_path[0]) a->dialog_suite = suite_index_for(a);
+    else a->dialog_suite = 0;
+    if (a->preferences.cmake_path[0]) {
+        if (a->toolchains.cmake[0] && !strcmp(a->preferences.cmake_path, a->toolchains.cmake))
+            a->dialog_cmake_choice = 1;
+        else a->dialog_cmake_choice = a->toolchains.cmake[0] ? 2 : 1;
+    } else a->dialog_cmake_choice = 0;
+}
+
+static void open_options(app_state *a) {
+    /* First open on a machine where the startup scan never ran still needs
+       dropdown contents; a rescan is one 重新检测 away. */
+    if (!a->toolchains.count && !a->toolchains.cmake[0]) fc_toolchain_detect(&a->toolchains);
+    snprintf(a->dialog_cc, sizeof a->dialog_cc, "%s", a->preferences.cc_path);
+    snprintf(a->dialog_cxx, sizeof a->dialog_cxx, "%s", a->preferences.cxx_path);
+    snprintf(a->dialog_cmake, sizeof a->dialog_cmake, "%s", a->preferences.cmake_path);
+    snprintf(a->dialog_generator, sizeof a->dialog_generator, "%s", a->preferences.generator);
+    sync_dialog_choices(a);
+    a->options_dialog_open = true;
+}
+
+static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    switch (action) {
     case FC_ACTION_NEW_C: new_file(a, FC_C); break;
     case FC_ACTION_NEW_CPP: new_file(a, FC_CPP); break;
     case FC_ACTION_OPEN_FILE: open_file(a); break;
@@ -368,7 +570,8 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {
         else message_text(a, UI_NO_FILE);
         break;
     case FC_ACTION_CLOSE_TAB: request_close(a, a->active); break;
-    case FC_ACTION_BUILD_RUN: run_file(a); break;
+    case FC_ACTION_COMPILE: compile_action(a); break;
+    case FC_ACTION_BUILD_RUN: build_run_action(a); break;
     case FC_ACTION_TOGGLE_OUTPUT: a->output_visible = !a->output_visible; break;
     case FC_ACTION_ZOOM_IN: set_text_zoom(a, ui, a->text_zoom_step + 1); break;
     case FC_ACTION_ZOOM_OUT: set_text_zoom(a, ui, a->text_zoom_step - 1); break;
@@ -400,6 +603,12 @@ int main(void) {
     state.preferences = ui_default_settings();
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
     if (state.preferences_ready) ui_load_settings(state.preferences_path, &state.preferences);
+    /* Fresh settings keep the default 自动 paths; scan once so the first build
+       works without a trip through 工具 → 选项. Partially configured settings
+       defer scanning to the 选项 dialog or its 重新检测 button. */
+    if (!state.preferences.cc_path[0] && !state.preferences.cxx_path[0] &&
+        !state.preferences.cmake_path[0])
+        fc_toolchain_detect(&state.toolchains);
     new_file(&state, FC_C);
 
     app = cui_app_create(&(cui_app_desc){
@@ -476,22 +685,38 @@ static void draw_frame(cui_ctx *ui, void *user) {
         snprintf(hint_zoom_out, sizeof hint_zoom_out, "%s -", primary);
         snprintf(hint_zoom_reset, sizeof hint_zoom_reset, "%s 0", primary);
         fc_action shortcut = fc_shortcut_poll(&state.shortcuts,
-                                               state.confirm_close || state.confirm_exit);
+                                               state.confirm_close || state.confirm_exit ||
+                                               state.confirm_close_all ||
+                                               state.wizard_open || state.options_dialog_open);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
         cui_menu_bar(ui, "menubar") {
             cui_menu_bar_menu(ui, T(&state, UI_FILE)) {
                 if (cui_menu_item(ui, T(&state, UI_NEW_C), .shortcut = hint_new)) new_file(&state, FC_C);
                 if (cui_menu_item(ui, T(&state, UI_NEW_CPP), .shortcut = hint_new_cpp)) new_file(&state, FC_CPP);
+                if (cui_menu_item(ui, T(&state, UI_NEW_PROJECT))) open_wizard(&state);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_OPEN_FILE), .shortcut = hint_open)) open_file(&state);
                 if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER), .shortcut = hint_open_folder)) open_folder(&state);
+                cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = hint_save)) save_file(&state);
+                if (cui_menu_item(ui, T(&state, UI_SAVE_ALL_MENU)))
+                    if (save_all(&state)) message_text(&state, UI_ALL_SAVED);
+                cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.active);
-                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) switch_tab(&state, 1);
-                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl PageUp")) switch_tab(&state, -1);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) request_close_all(&state);
+                cui_menu_separator(ui);
+                if (cui_menu_item(ui, T(&state, UI_EXIT))) {
+                    if (dirty_tabs(&state)) state.confirm_exit = true;
+                    else cui_app_quit(app);
+                }
             }
-            cui_menu_bar_menu(ui, T(&state, UI_BUILD_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_BUILD_RUN), .shortcut = "F5")) run_file(&state);
+            cui_menu_bar_menu(ui, T(&state, UI_EXECUTE_MENU)) {
+                if (cui_menu_item(ui, T(&state, UI_COMPILE), .shortcut = "F9",
+                                  .disabled = !state.project_mode && !current(&state)))
+                    compile_action(&state);
+                if (cui_menu_item(ui, T(&state, state.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
+                                  .shortcut = "F5")) build_run_action(&state);
+                cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) state.output_visible = true;
                 if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) state.output_visible = false;
             }
@@ -505,26 +730,15 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = hint_zoom_reset))
                     set_text_zoom(&state, ui, 0);
             }
-            cui_menu_bar_menu(ui, T(&state, UI_SETTINGS)) {
-                cui_menu_label(ui, T(&state, UI_LANGUAGE));
-                if (cui_menu_item(ui, T(&state, UI_ZH_LABEL), .checked = state.preferences.language == UI_ZH_CN))
-                    change_language(&state, UI_ZH_CN);
-                if (cui_menu_item(ui, T(&state, UI_EN_LABEL), .checked = state.preferences.language == UI_EN))
-                    change_language(&state, UI_EN);
+            cui_menu_bar_menu(ui, T(&state, UI_WINDOW_MENU)) {
+                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) switch_tab(&state, 1);
+                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl PageUp")) switch_tab(&state, -1);
                 cui_menu_separator(ui);
-                cui_menu_label(ui, T(&state, UI_THEME));
-                if (cui_menu_item(ui, T(&state, UI_SYSTEM), .checked = state.preferences.theme == UI_THEME_SYSTEM))
-                    change_theme(&state, app, ui, UI_THEME_SYSTEM);
-                if (cui_menu_item(ui, T(&state, UI_LIGHT), .checked = state.preferences.theme == UI_THEME_LIGHT))
-                    change_theme(&state, app, ui, UI_THEME_LIGHT);
-                if (cui_menu_item(ui, T(&state, UI_DARK), .checked = state.preferences.theme == UI_THEME_DARK))
-                    change_theme(&state, app, ui, UI_THEME_DARK);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_COMPILER_SETTINGS))) {
-                    snprintf(state.dialog_cc, sizeof state.dialog_cc, "%s", state.preferences.cc_path);
-                    snprintf(state.dialog_cxx, sizeof state.dialog_cxx, "%s", state.preferences.cxx_path);
-                    state.compiler_dialog_open = true;
-                }
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.active);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) request_close_all(&state);
+            }
+            cui_menu_bar_menu(ui, T(&state, UI_TOOLS_MENU)) {
+                if (cui_menu_item(ui, T(&state, UI_OPTIONS))) open_options(&state);
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
                 if (cui_menu_item(ui, T(&state, UI_ABOUT))) message_text(&state, UI_ABOUT_MESSAGE);
@@ -540,8 +754,15 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                        .disabled = !current(&state))) save_file(&state);
             }
             cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_PLAY, .tooltip = T(&state, UI_BUILD_RUN), .shortcut = "F5",
-                                       .disabled = !current(&state))) run_file(&state);
+                if (cui_toolbar_button(ui, CUI_ICON_CHECK,
+                                       .tooltip = T(&state, UI_COMPILE), .shortcut = "F9",
+                                       .disabled = !state.project_mode && !current(&state)))
+                    compile_action(&state);
+                if (cui_toolbar_button(ui, CUI_ICON_PLAY,
+                                       .tooltip = T(&state, state.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
+                                       .shortcut = "F5",
+                                       .disabled = !state.project_mode && !current(&state)))
+                    build_run_action(&state);
                 cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = hint_output,
                                    .toggle = &state.output_visible);
             }
@@ -625,11 +846,21 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(&state, UI_HIDE_OUTPUT)))
                                     state.output_visible = false;
                             }
-                            if (tab) {
+                            /* Project output belongs to the workspace; single-file
+                               output belongs to the active tab (decision 0002). */
+                            const char *build_text = NULL, *run_text = NULL;
+                            if (state.project_mode) {
+                                build_text = state.project_exec.output;
+                                run_text = state.project_exec.run_output;
+                            } else if (tab) {
+                                build_text = tab->execution.build_output;
+                                run_text = tab->execution.run_output;
+                            }
+                            if (build_text)
                                 cui_textarea(ui, state.output_tab == 0 ? "build-output" : "run-output",
-                                    state.output_tab == 0 ? tab->execution.build_output : tab->execution.run_output,
+                                    (char *)(state.output_tab == 0 ? build_text : run_text),
                                     FC_OUTPUT_CAP, .read_only = true, .height = -1);
-                            } else cui_muted(ui, T(&state, UI_NO_ACTIVE_FILE));
+                            else cui_muted(ui, T(&state, UI_NO_ACTIVE_FILE));
                         }
                     }
                 } else {
@@ -649,9 +880,28 @@ static void draw_frame(cui_ctx *ui, void *user) {
         }
         cui_status_bar(ui, "statusbar") {
             editor_tab *tab = current(&state);
-            cui_status_bar_text(ui, tab ? tab_name(&state, tab) : T(&state, UI_NO_FILE));
-            cui_status_bar_spacer(ui);
-            if (tab) {
+            if (state.project_mode) {
+                cui_status_bar_text(ui, base_name(state.workspace));
+                if (state.project_exec.configure_exit >= 0) {
+                    char buf[64];
+                    snprintf(buf, sizeof buf, T(&state, UI_CONFIGURE_STATUS),
+                             state.project_exec.configure_exit);
+                    cui_status_bar_text(ui, buf);
+                }
+                if (state.project_exec.build_exit >= 0) {
+                    char buf[64];
+                    snprintf(buf, sizeof buf, T(&state, UI_BUILD_STATUS),
+                             state.project_exec.build_exit);
+                    cui_status_bar_text(ui, buf);
+                }
+                if (state.project_exec.run_exit >= 0) {
+                    char buf[64];
+                    snprintf(buf, sizeof buf, T(&state, UI_RUN_STATUS),
+                             state.project_exec.run_exit);
+                    cui_status_bar_text(ui, buf);
+                }
+            } else if (tab) {
+                cui_status_bar_text(ui, tab_name(&state, tab));
                 cui_status_bar_text(ui, tab->doc.language == FC_C ? "C" : "C++");
                 if (tab->execution.compile_exit >= 0) {
                     char buf[64];
@@ -663,7 +913,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     snprintf(buf, sizeof buf, T(&state, UI_RUN_STATUS), tab->execution.run_exit);
                     cui_status_bar_text(ui, buf);
                 }
-            }
+            } else cui_status_bar_text(ui, T(&state, UI_NO_FILE));
+            cui_status_bar_spacer(ui);
             if (state.message[0]) cui_status_bar_text(ui, state.message);
         }
         if (state.confirm_exit) {
@@ -708,22 +959,250 @@ static void draw_frame(cui_ctx *ui, void *user) {
             }
         }
         if (!state.confirm_close) state.pending_close = -1;
-        if (state.compiler_dialog_open) {
-            cui_dialog(ui, T(&state, UI_COMPILER_SETTINGS), &state.compiler_dialog_open, .description = T(&state, UI_C_COMPILER)) {
+        if (state.confirm_close_all) {
+            cui_dialog(ui, T(&state, UI_CLOSE_ALL_TITLE), &state.confirm_close_all,
+                       .description = T(&state, UI_CLOSE_ALL_DESC)) {
+                cui_dialog_footer(ui) {
+                    if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_close_all = false;
+                    if (cui_button(ui, T(&state, UI_DISCARD_ALL_CLOSE), .variant = CUI_BUTTON_DANGER)) {
+                        close_all_tabs(&state);
+                        state.confirm_close_all = false;
+                    }
+                    if (cui_button(ui, T(&state, UI_SAVE_ALL_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
+                        if (save_all(&state)) {
+                            close_all_tabs(&state);
+                            state.confirm_close_all = false;
+                        }
+                    }
+                }
+            }
+        }
+        if (state.options_dialog_open) {
+            char suite_labels[FC_SUITES_MAX + 2][FC_TOOL_VERSION_MAX + 8];
+            const char *suite_items[FC_SUITES_MAX + 2];
+            int suite_count = 0;
+            suite_items[suite_count++] = T(&state, UI_SUITE_AUTO);
+            for (int i = 0; i < state.toolchains.count; i++) {
+                snprintf(suite_labels[suite_count], sizeof suite_labels[suite_count], "%s",
+                         state.toolchains.suites[i].version);
+                suite_items[suite_count] = suite_labels[suite_count];
+                suite_count++;
+            }
+            suite_items[suite_count++] = T(&state, UI_SUITE_MANUAL);
+            if (state.dialog_suite < 0) state.dialog_suite = suite_count - 1;
+            if (state.dialog_suite >= suite_count) state.dialog_suite = suite_count - 1;
+            char cmake_label[FC_TOOL_VERSION_MAX + 8];
+            const char *cmake_items[3];
+            int cmake_count = 0;
+            cmake_items[cmake_count++] = T(&state, UI_SUITE_AUTO);
+            if (state.toolchains.cmake[0]) {
+                snprintf(cmake_label, sizeof cmake_label, "%s", state.toolchains.cmake_version);
+                cmake_items[cmake_count++] = cmake_label;
+            }
+            cmake_items[cmake_count++] = T(&state, UI_SUITE_MANUAL);
+            if (state.dialog_cmake_choice < 0) state.dialog_cmake_choice = cmake_count - 1;
+            if (state.dialog_cmake_choice >= cmake_count) state.dialog_cmake_choice = cmake_count - 1;
+            cui_dialog(ui, T(&state, UI_OPTIONS), &state.options_dialog_open,
+                       .width = 560, .persistent = true) {
                 cui_column(ui, .gap = 8, .width = CUI_FILL) {
-                    cui_label(ui, T(&state, UI_C_COMPILER));
-                    cui_input(ui, "dialog-cc", state.dialog_cc, sizeof state.dialog_cc, .size = 13.0f);
-                    cui_label(ui, T(&state, UI_CXX_COMPILER));
-                    cui_input(ui, "dialog-cxx", state.dialog_cxx, sizeof state.dialog_cxx, .size = 13.0f);
+                    cui_row(ui, .id = "opt-language", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                        cui_label(ui, T(&state, UI_LANGUAGE));
+                        cui_spacer(ui);
+                        int lang = state.preferences.language;
+                        const char *languages[] = { T(&state, UI_ZH_LABEL), T(&state, UI_EN_LABEL) };
+                        if (cui_segmented(ui, "options-language", languages, 2, &lang))
+                            change_language(&state, (ui_language)lang);
+                    }
+                    cui_row(ui, .id = "opt-theme", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                        cui_label(ui, T(&state, UI_THEME));
+                        cui_spacer(ui);
+                        int theme = state.preferences.theme;
+                        const char *themes[] = { T(&state, UI_SYSTEM), T(&state, UI_LIGHT), T(&state, UI_DARK) };
+                        if (cui_segmented(ui, "options-theme", themes, 3, &theme))
+                            change_theme(&state, app, ui, (ui_theme)theme);
+                    }
+                    cui_separator(ui);
+                    cui_row(ui, .id = "opt-suite", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                        cui_label(ui, T(&state, UI_SUITE));
+                        cui_spacer(ui);
+                        if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM)) {
+                            fc_toolchain_detect(&state.toolchains);
+                            sync_dialog_choices(&state);
+                        }
+                    }
+                    cui_select(ui, "options-suite", suite_items, suite_count, &state.dialog_suite,
+                               .width = CUI_FILL);
+                    if (state.dialog_suite == suite_count - 1) {
+                        cui_column(ui, .gap = 6, .width = CUI_FILL) {
+                            cui_input(ui, "dialog-cc", state.dialog_cc, sizeof state.dialog_cc,
+                                      .size = 13.0f, .placeholder = T(&state, UI_C_COMPILER));
+                            cui_input(ui, "dialog-cxx", state.dialog_cxx, sizeof state.dialog_cxx,
+                                      .size = 13.0f, .placeholder = T(&state, UI_CXX_COMPILER));
+                        }
+                    } else if (state.dialog_suite > 0) {
+                        const fc_suite *s = &state.toolchains.suites[state.dialog_suite - 1];
+                        char cc_line[FC_PATH_CAP + 8], cxx_line[FC_PATH_CAP + 8];
+                        snprintf(cc_line, sizeof cc_line, "C: %s", s->cc);
+                        snprintf(cxx_line, sizeof cxx_line, "C++: %s",
+                                 s->cxx[0] ? s->cxx : "-");
+                        cui_muted(ui, cc_line);
+                        cui_muted(ui, cxx_line);
+                    }
+                    cui_separator(ui);
+                    cui_row(ui, .id = "opt-cmake", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                        cui_label(ui, T(&state, UI_CMAKE_TOOL_LABEL));
+                        cui_spacer(ui);
+                        if (state.toolchains.cmake[0]) {
+                            char found[FC_PATH_CAP + 32];
+                            snprintf(found, sizeof found, "%s", state.toolchains.cmake);
+                            cui_muted(ui, found);
+                        }
+                    }
+                    cui_select(ui, "options-cmake", cmake_items, cmake_count,
+                               &state.dialog_cmake_choice, .width = CUI_FILL);
+                    if (state.dialog_cmake_choice == cmake_count - 1)
+                        cui_input(ui, "dialog-cmake", state.dialog_cmake, sizeof state.dialog_cmake,
+                                  .size = 13.0f, .placeholder = "cmake");
+                    cui_label(ui, T(&state, UI_GENERATOR));
+                    cui_input(ui, "dialog-generator", state.dialog_generator,
+                              sizeof state.dialog_generator, .size = 13.0f);
                 }
                 cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.compiler_dialog_open = false;
+                    if (cui_button(ui, T(&state, UI_CANCEL))) state.options_dialog_open = false;
                     if (cui_button(ui, T(&state, UI_COMPILER_APPLY), .variant = CUI_BUTTON_PRIMARY)) {
-                        snprintf(state.preferences.cc_path, sizeof state.preferences.cc_path, "%s", state.dialog_cc);
-                        snprintf(state.preferences.cxx_path, sizeof state.preferences.cxx_path, "%s", state.dialog_cxx);
+                        char cc[FC_PATH_CAP], cxx[FC_PATH_CAP], cmake[FC_PATH_CAP];
+                        if (state.dialog_suite == suite_count - 1) {
+                            snprintf(cc, sizeof cc, "%s", state.dialog_cc);
+                            snprintf(cxx, sizeof cxx, "%s", state.dialog_cxx);
+                        } else if (state.dialog_suite == 0) {
+                            cc[0] = cxx[0] = 0;
+                        } else {
+                            const fc_suite *s = &state.toolchains.suites[state.dialog_suite - 1];
+                            snprintf(cc, sizeof cc, "%s", s->cc);
+                            snprintf(cxx, sizeof cxx, "%s", s->cxx);
+                        }
+                        if (state.dialog_cmake_choice == cmake_count - 1)
+                            snprintf(cmake, sizeof cmake, "%s", state.dialog_cmake);
+                        else if (state.dialog_cmake_choice == 0) cmake[0] = 0;
+                        else snprintf(cmake, sizeof cmake, "%s", state.toolchains.cmake);
+                        snprintf(state.preferences.cc_path, sizeof state.preferences.cc_path, "%s", cc);
+                        snprintf(state.preferences.cxx_path, sizeof state.preferences.cxx_path, "%s", cxx);
+                        snprintf(state.preferences.cmake_path, sizeof state.preferences.cmake_path, "%s", cmake);
+                        snprintf(state.preferences.generator, sizeof state.preferences.generator,
+                                 "%s", state.dialog_generator);
                         persist_preferences(&state);
-                        state.compiler_dialog_open = false;
+                        state.options_dialog_open = false;
                     }
+                }
+            }
+        }
+        if (state.wizard_open) {
+            bool name_ok = fc_project_name_valid(state.wizard_name) == FC_OK;
+            bool dir_ok = state.wizard_dir[0] != 0;
+            bool exists = name_ok && dir_ok &&
+                fc_project_target_exists(state.wizard_dir, state.wizard_name);
+            bool can_create = name_ok && dir_ok && !exists;
+            const char *name_error = NULL;
+            if (state.wizard_name[0] && !name_ok) name_error = T(&state, UI_PROJECT_NAME_RULE);
+            else if (exists) name_error = T(&state, UI_PROJECT_EXISTS);
+            char preview[FC_PATH_CAP + 1024];
+            preview[0] = 0;
+            if (name_ok && dir_ok) {
+                fc_project_desc desc;
+                memset(&desc, 0, sizeof desc);
+                snprintf(desc.dir, sizeof desc.dir, "%s", state.wizard_dir);
+                snprintf(desc.name, sizeof desc.name, "%s", state.wizard_name);
+                desc.type = (fc_project_type)state.wizard_type;
+                desc.language = (fc_language)state.wizard_lang;
+                desc.shared_lib = state.wizard_shared;
+                char files[1024];
+                char root[FC_PATH_CAP];
+                project_root(root, sizeof root, state.wizard_dir, state.wizard_name);
+                if (fc_project_preview(&desc, files, sizeof files) == FC_OK)
+                    snprintf(preview, sizeof preview, "%s\n%s", root, files);
+            }
+            cui_dialog(ui, T(&state, UI_NEW_PROJECT), &state.wizard_open, .width = 660,
+                       .persistent = true) {
+                cui_column(ui, .gap = 14, .width = CUI_FILL) {
+                    /* Type: two cards side by side, each with icon, title and
+                       a one-line description; the selected card is accented. */
+                    cui_row(ui, .id = "wizard-type", .gap = 10, .width = CUI_FILL) {
+                        for (int t = 0; t < 2; ++t) {
+                            if (cui_card_begin(ui, &(cui_card_opts){
+                                    .id = t ? "lib" : "app",
+                                    .width = CUI_FILL, .pad = 14, .gap = 8,
+                                    .selected = state.wizard_type == t, .hoverable = true})) {
+                                state.wizard_type = t;
+                                if (t == FC_PROJECT_APP) state.wizard_shared = 0;
+                            }
+                            cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                                cui_icon(ui, t ? CUI_ICON_LAYERS : CUI_ICON_ROCKET, 18.0f,
+                                         state.wizard_type == t ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_MUTED);
+                                cui_label(ui, T(&state, t ? UI_LIB_TYPE_TITLE : UI_APP_TYPE_TITLE));
+                            }
+                            cui_muted(ui, T(&state, t ? UI_LIB_TYPE_DESC : UI_APP_TYPE_DESC));
+                            cui_card_end(ui);
+                        }
+                    }
+                    cui_row(ui, .id = "wizard-header", .gap = 10, .width = CUI_FILL,
+                            .align = CUI_ALIGN_CENTER) {
+                        cui_label(ui, T(&state, UI_LANGUAGE));
+                        const char *project_langs[] = { "C", "C++" };
+                        cui_segmented(ui, "wizard-lang", project_langs, 2, &state.wizard_lang);
+                        cui_spacer(ui);
+                        cui_muted(ui, T(&state, UI_WIZARD_HINT));
+                    }
+                    if (state.wizard_type == FC_PROJECT_LIB) {
+                        cui_row(ui, .id = "wizard-kind", .gap = 10, .width = CUI_FILL) {
+                            for (int k = 0; k < 2; ++k) {
+                                if (cui_card_begin(ui, &(cui_card_opts){
+                                        .id = k ? "shared" : "static",
+                                        .width = CUI_FILL, .pad = 12, .gap = 6,
+                                        .selected = state.wizard_shared == k, .hoverable = true}))
+                                    state.wizard_shared = k;
+                                cui_label(ui, T(&state, k ? UI_LIB_SHARED : UI_LIB_STATIC));
+                                cui_muted(ui, T(&state, k ? UI_SHARED_DESC : UI_STATIC_DESC));
+                                cui_card_end(ui);
+                            }
+                        }
+                    }
+                    cui_column(ui, .gap = 6, .width = CUI_FILL) {
+                        cui_label(ui, T(&state, UI_PROJECT_NAME_LABEL));
+                        cui_input(ui, "wizard-name", state.wizard_name, sizeof state.wizard_name,
+                                  .size = 13.0f, .error = name_error,
+                                  .hint = T(&state, UI_PROJECT_NAME_RULE));
+                    }
+                    cui_column(ui, .gap = 6, .width = CUI_FILL) {
+                        cui_label(ui, T(&state, UI_PROJECT_LOCATION));
+                        cui_row(ui, .id = "wizard-location", .gap = 6, .width = CUI_FILL) {
+                            cui_input(ui, "wizard-dir", state.wizard_dir, sizeof state.wizard_dir,
+                                      .size = 13.0f, .width = CUI_FILL);
+                            if (cui_button(ui, T(&state, UI_BROWSE))) {
+                                char path[FC_PATH_CAP];
+                                if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                        .kind = CUI_FILE_FOLDER, .title = T(&state, UI_OPEN_FOLDER_TITLE)
+                                    }, path, sizeof path)) {
+                                    size_t length = strlen(path);
+                                    while (length > 1 && (path[length - 1] == '/' || path[length - 1] == '\\') &&
+                                           !(length == 3 && path[1] == ':')) path[--length] = 0;
+                                    snprintf(state.wizard_dir, sizeof state.wizard_dir, "%s", path);
+                                }
+                            }
+                        }
+                        if (!dir_ok) cui_muted(ui, T(&state, UI_PROJECT_NO_DIR));
+                    }
+                    cui_card(ui, .id = "preview", .width = CUI_FILL, .pad = 12, .muted = true) {
+                        cui_column(ui, .gap = 6, .width = CUI_FILL) {
+                            cui_muted(ui, T(&state, UI_PROJECT_PREVIEW));
+                            cui_code(ui, preview[0] ? preview : "—");
+                        }
+                    }
+                }
+                cui_dialog_footer(ui) {
+                    if (cui_button(ui, T(&state, UI_CANCEL))) state.wizard_open = false;
+                    if (cui_button(ui, T(&state, UI_CREATE),
+                                   .disabled = !can_create, .variant = CUI_BUTTON_PRIMARY))
+                        create_from_wizard(&state);
                 }
             }
         }

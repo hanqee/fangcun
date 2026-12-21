@@ -18,7 +18,7 @@
 
 /* Enum order is shared with ui_settings.h; keep both catalogs complete. */
 static const char *const zh[UI_TEXT_COUNT] = {
-    "文件", "构建", "帮助", "设置", "新建 C", "新建 C++",
+    "文件", "执行", "帮助", "工具", "新建 C", "新建 C++",
     "打开文件…", "打开文件夹…", "保存", "关闭标签页", "构建并运行",
     "显示输出", "隐藏输出", "输出", "关于方寸", "方寸：C/C++ 单文件原型",
     "语言", "简体中文", "English", "主题", "跟随系统", "浅色", "深色",
@@ -33,14 +33,32 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "关闭未保存的标签页？", "关闭前保存对此文件的修改？", "放弃修改", "保存并关闭",
     "已完成", "运行前请先保存当前 C/C++ 源文件", "文件或进程 I/O 失败",
     "文件已存在或在磁盘上发生变化，未覆盖", "源文件超出编辑器容量",
-    "未找到编译器，请配置 FC_CC 或 FC_CXX", "编译或链接失败，未运行程序",
-    "程序以非零状态退出", "超过 10 秒，操作超时", "此系统尚未实现构建/运行后端", "未知结果",
+    "未检测到可用编译器；请在 工具 → 选项 中配置", "编译或链接失败，未运行程序",
+    "程序以非零状态退出", "操作超时", "未找到 CMake；请在 工具 → 选项 中配置路径",
+    "此系统尚未实现构建/运行后端", "未知结果",
     "视图", "放大文字", "缩小文字", "恢复文字大小",
     "下一个标签页", "上一个标签页",
-    "编译器设置", "C 编译器", "C++ 编译器", "应用"
+    "选项", "C 编译器", "C++ 编译器", "应用",
+    "新建项目…", "项目类型", "可执行项目", "库项目",
+    "静态库", "动态库", "项目名称",
+    "名称以字母或下划线开头，仅含 ASCII 字母、数字、_、-，长度不超过 63，且不得为 Windows 保留名",
+    "位置", "浏览…", "将创建的文件", "目标目录已存在",
+    "请先选择位置", "创建", "已创建项目 %s", "构建项目",
+    "库项目已构建；示例程序在 build/ 目录下", "项目目录名不是可运行的目标名，已仅构建",
+    "CMake 路径（留空使用 FC_CMAKE 或 PATH）", "CMake 生成器（留空使用平台默认）",
+    "配置：%d", "构建：%d",
+    "可执行程序", "生成 main 与 CMake 配置，构建出一个可直接运行的程序，适合应用与练习",
+    "代码库", "区分公开头文件与内部实现，构建为静态或动态库，供其他项目复用",
+    "编译进使用它的程序，单文件即完整，部署最简单",
+    "运行时单独加载，可被多个程序共享，便于独立升级",
+    "C 与 C++ 模板均遵循 CMake 3.16 基线（C11 / C++17）",
+    "窗口", "全部保存", "关闭全部标签页", "退出", "编译",
+    "关闭全部标签页？", "关闭的某些标签页尚未保存，是否保存修改？",
+    "放弃并关闭", "全部保存并关闭", "已保存全部文件",
+    "编译器套件", "自动", "手动输入", "重新检测", "CMake"
 };
 static const char *const en[UI_TEXT_COUNT] = {
-    "File", "Build", "Help", "Settings", "New C", "New C++",
+    "File", "Execute", "Help", "Tools", "New C", "New C++",
     "Open File...", "Open Folder...", "Save", "Close Tab", "Build & Run",
     "Show Output", "Hide Output", "Output", "About Fangcun", "Fangcun: C/C++ single-file prototype",
     "Language", "简体中文", "English", "Theme", "Follow System", "Light", "Dark",
@@ -55,11 +73,30 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Close unsaved tab?", "Save changes before closing this file?", "Discard", "Save & Close",
     "Completed", "Save the current C/C++ source before running", "File or process I/O failed",
     "File exists or changed on disk; no overwrite", "Source exceeds the editor capacity",
-    "Compiler missing; configure FC_CC or FC_CXX", "Compilation or linking failed; program not run",
-    "Program exited with nonzero status", "Timed out after 10 seconds", "This build/run backend is not implemented on this OS", "Unknown result",
+    "No usable compiler detected; configure one in Tools > Options", "Compilation or linking failed; program not run",
+    "Program exited with nonzero status", "Timed out", "CMake missing; configure its path in Tools > Options",
+    "This build/run backend is not implemented on this OS", "Unknown result",
     "View", "Increase Text Size", "Decrease Text Size", "Reset Text Size",
     "Next Tab", "Previous Tab",
-    "Compiler Settings", "C Compiler", "C++ Compiler", "Apply"
+    "Options", "C Compiler", "C++ Compiler", "Apply",
+    "New Project...", "Project type", "Executable", "Library",
+    "Static library", "Shared library", "Project name",
+    "Starts with a letter or underscore; ASCII letters, digits, _ and - only; at most 63 chars; not a Windows reserved name",
+    "Location", "Browse...", "Files to be created", "Target directory already exists",
+    "Choose a location first", "Create", "Project %s created", "Build Project",
+    "Library project built; the example binary is under build/",
+    "Directory name is not a runnable target; built only",
+    "CMake path (empty = FC_CMAKE or PATH)", "CMake generator (empty = platform default)",
+    "Configure: %d", "Build: %d",
+    "Executable program", "Generates main and a CMake setup that builds one runnable program; suited to apps and exercises",
+    "Code library", "Splits public headers from internal code and builds a static or shared library for reuse",
+    "Compiled into the programs that use it; one file, simplest to deploy",
+    "Loaded at runtime; shared across programs and upgradable independently",
+    "Both templates target CMake 3.16 (C11 / C++17)",
+    "Window", "Save All", "Close All Tabs", "Exit", "Compile",
+    "Close all tabs?", "Some tabs to close are unsaved; save their changes?",
+    "Discard & Close", "Save All & Close", "All files saved",
+    "Compiler suite", "Automatic", "Manual input", "Rescan", "CMake"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -70,13 +107,13 @@ const char *ui_text(ui_language language, ui_text_key key) {
 const char *ui_result_text(ui_language language, fc_result result) {
     const ui_text_key keys[] = { UI_RESULT_OK, UI_RESULT_INVALID, UI_RESULT_IO, UI_RESULT_CONFLICT,
         UI_RESULT_TOO_LARGE, UI_RESULT_TOOL_MISSING, UI_RESULT_COMPILE_FAILED,
-        UI_RESULT_RUN_FAILED, UI_RESULT_TIMED_OUT, UI_RESULT_UNSUPPORTED };
+        UI_RESULT_RUN_FAILED, UI_RESULT_TIMED_OUT, UI_RESULT_CMAKE_MISSING, UI_RESULT_UNSUPPORTED };
     return (unsigned)result < sizeof keys / sizeof keys[0] ?
         ui_text(language, keys[result]) : ui_text(language, UI_RESULT_UNKNOWN);
 }
 
 ui_settings ui_default_settings(void) {
-    ui_settings s = { UI_ZH_CN, UI_THEME_SYSTEM, "", "" };
+    ui_settings s = { UI_ZH_CN, UI_THEME_SYSTEM, "", "", "", "" };
     return s;
 }
 
@@ -111,22 +148,63 @@ static void remove_settings_file(const char *path) { remove(path); }
 #define UI_WRITE_MODE "wb"
 #endif
 
+/* Line-based cursor for the v3 file format; strips a trailing CR. */
+static char *next_line(char **cursor) {
+    char *start = *cursor;
+    if (!start || !*start) return NULL;
+    char *nl = strchr(start, '\n');
+    if (nl) { *nl = 0; *cursor = nl + 1; }
+    else *cursor = start + strlen(start);
+    size_t len = strlen(start);
+    if (len && start[len - 1] == '\r') start[len - 1] = 0;
+    return start;
+}
+
 int ui_load_settings(const char *path, ui_settings *out) {
     if (!path || !out) return 0;
     *out = ui_default_settings();
     FILE *f = open_settings_file(path, UI_READ_MODE);
     if (!f) return 0;
-    char data[FC_PATH_CAP * 2 + 64];
+    char data[FC_PATH_CAP * 4 + 128];
     size_t n = fread(data, 1, sizeof data - 1, f);
     int bad = ferror(f) || n >= sizeof data - 1;
     if (fclose(f)) bad = 1;
     if (bad) return 0;
     data[n] = 0;
+
+    /* v3 is line-based so paths and generator names may contain spaces:
+       header / "language theme" / cc / cxx / cmake / generator. */
+    char *cursor = data;
+    char *header = next_line(&cursor);
+    if (header && !strcmp(header, "fangcun-ui-v3")) {
+        char *values = next_line(&cursor);
+        char *cc = next_line(&cursor);
+        char *cxx = next_line(&cursor);
+        char *cmake = next_line(&cursor);
+        char *generator = next_line(&cursor);
+        if (!header || !values || !cc || !cxx || !cmake || !generator) return 0;
+        int language, theme;
+        if (sscanf(values, "%d %d", &language, &theme) != 2 ||
+            (language != UI_ZH_CN && language != UI_EN) ||
+            (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK)) return 0;
+        if (strlen(cc) >= FC_PATH_CAP || strlen(cxx) >= FC_PATH_CAP ||
+            strlen(cmake) >= FC_PATH_CAP || strlen(generator) >= UI_GENERATOR_MAX) return 0;
+        out->language = (ui_language)language;
+        out->theme = (ui_theme)theme;
+        snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
+        snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
+        snprintf(out->cmake_path, sizeof out->cmake_path, "%s", cmake);
+        snprintf(out->generator, sizeof out->generator, "%s", generator);
+        return 1;
+    }
+
+    /* v2 (single line, no cmake/generator) upgrades with empty new fields. */
     int language, theme, used = 0;
     char cc[FC_PATH_CAP], cxx[FC_PATH_CAP];
     cc[0] = cxx[0] = 0;
     if (sscanf(data, "fangcun-ui-v2 %d %d %4095s %4095s%n", &language, &theme, cc, cxx, &used) != 4 ||
-        !used || data[used] || (language != UI_ZH_CN && language != UI_EN) ||
+        !used || data[used] ||
+        (language != UI_ZH_CN && language != UI_EN) ||
         (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK)) return 0;
     out->language = (ui_language)language;
     out->theme = (ui_theme)theme;
@@ -138,6 +216,8 @@ int ui_load_settings(const char *path, ui_settings *out) {
 int ui_save_settings(const char *path, ui_settings settings) {
     if (!path || (settings.language != UI_ZH_CN && settings.language != UI_EN) ||
         settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK) return 0;
+    if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
+        strchr(settings.cmake_path, '\n') || strchr(settings.generator, '\n')) return 0;
     size_t length = strlen(path);
     if (length > FC_PATH_CAP - 5) return 0;
     char temp[FC_PATH_CAP];
@@ -145,8 +225,9 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v2 %d %d %s %s\n", settings.language, settings.theme,
-                     settings.cc_path, settings.cxx_path) > 0;
+    int ok = fprintf(f, "fangcun-ui-v3\n%d %d\n%s\n%s\n%s\n%s\n", settings.language,
+                     settings.theme, settings.cc_path, settings.cxx_path,
+                     settings.cmake_path, settings.generator) > 0;
     if (fclose(f)) ok = 0;
     if (!ok) { remove_settings_file(temp); return 0; }
     if (!rename_settings_file(temp, path)) { remove_settings_file(temp); return 0; }

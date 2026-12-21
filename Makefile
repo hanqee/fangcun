@@ -41,11 +41,17 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/font_support.h src/shortcuts.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/main.c -o $@
 
-$(BUILD)/single_file.o: src/single_file.c src/single_file.h src/single_file_win.inc | $(BUILD)
+$(BUILD)/single_file.o: src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/single_file.c -o $@
+
+$(BUILD)/project.o: src/project.c src/project.h src/process.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/project.c -o $@
+
+$(BUILD)/process.o: src/process.c src/process.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/process.c -o $@
 
 $(BUILD)/ui_settings.o: src/ui_settings.c src/ui_settings.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/ui_settings.c -o $@
@@ -56,7 +62,10 @@ $(BUILD)/font_support.o: src/font_support.c src/font_support.h src/single_file.h
 $(BUILD)/shortcuts.o: src/shortcuts.c src/shortcuts.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/shortcuts.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/cui.o
+$(BUILD)/toolchain.o: src/toolchain.c src/toolchain.h src/process.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/toolchain.c -o $@
+
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:

@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
     assert(snprintf(path, sizeof path, "%s/ui-settings.txt", argv[1]) < (int)sizeof path);
     ui_settings s = ui_default_settings();
     assert(s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
+    assert(!s.cc_path[0] && !s.cxx_path[0] && !s.cmake_path[0] && !s.generator[0]);
     assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN);
     for (int key = 0; key < UI_TEXT_COUNT; key++) {
         assert(*ui_text(UI_ZH_CN, (ui_text_key)key));
@@ -29,21 +30,59 @@ int main(int argc, char **argv) {
     assert(!strcmp(ui_text(UI_EN, UI_FILE), "File"));
     assert(!strcmp(ui_result_text(UI_ZH_CN, FC_COMPILE_FAILED), "编译或链接失败，未运行程序"));
     assert(!strcmp(ui_result_text(UI_EN, FC_COMPILE_FAILED), "Compilation or linking failed; program not run"));
-    assert(ui_save_settings(path, (ui_settings){ UI_EN, UI_THEME_DARK }));
-    assert(ui_load_settings(path, &s) && s.language == UI_EN && s.theme == UI_THEME_DARK);
-    assert(ui_save_settings(path, (ui_settings){ UI_ZH_CN, UI_THEME_LIGHT }));
-    assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT);
+    assert(!strcmp(ui_result_text(UI_ZH_CN, FC_CMAKE_MISSING), "未找到 CMake；请在 工具 → 选项 中配置路径"));
+    assert(!strcmp(ui_result_text(UI_EN, FC_CMAKE_MISSING), "CMake missing; configure its path in Tools > Options"));
+    assert(!strcmp(ui_text(UI_ZH_CN, UI_EXECUTE_MENU), "执行"));
+    assert(!strcmp(ui_text(UI_EN, UI_TOOLS_MENU), "Tools"));
+    assert(!strcmp(ui_text(UI_ZH_CN, UI_COMPILE), "编译"));
+    assert(!strcmp(ui_text(UI_EN, UI_CLOSE_ALL_MENU), "Close All Tabs"));
+
+    /* v3 roundtrip with spaces in every tool field. */
+    ui_settings saved = { .language = UI_EN, .theme = UI_THEME_DARK,
+        .cc_path = "/opt/my tools/clang", .cxx_path = "/opt/my tools/clang++",
+        .cmake_path = "/Program Files/CMake/bin/cmake", .generator = "MinGW Makefiles" };
+    assert(ui_save_settings(path, saved));
+    assert(ui_load_settings(path, &s));
+    assert(s.language == UI_EN && s.theme == UI_THEME_DARK);
+    assert(!strcmp(s.cc_path, saved.cc_path) && !strcmp(s.cxx_path, saved.cxx_path));
+    assert(!strcmp(s.cmake_path, saved.cmake_path));
+    assert(!strcmp(s.generator, saved.generator));
     assert(ui_save_settings(path, ui_default_settings()));
     assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
-    write_bytes(path, "fangcun-ui-v1 2 2\n");
-    assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
-    write_bytes(path, "fangcun-ui-v1 1 2 trailing\n");
+    assert(!s.generator[0]);
+
+    /* v2 (single line) still upgrades with empty cmake/generator. */
+    write_bytes(path, "fangcun-ui-v2 1 2 /usr/local/bin/gcc /usr/local/bin/g++\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.language == UI_EN && s.theme == UI_THEME_DARK);
+    assert(!strcmp(s.cc_path, "/usr/local/bin/gcc") && !strcmp(s.cxx_path, "/usr/local/bin/g++"));
+    assert(!s.cmake_path[0] && !s.generator[0]);
+
+    /* v3 line format: header, values, cc, cxx, cmake, generator. */
+    write_bytes(path, "fangcun-ui-v3\n0 1\nc\nc++\ncmake\nNinja\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT);
+    assert(!strcmp(s.cc_path, "c") && !strcmp(s.cxx_path, "c++"));
+    assert(!strcmp(s.cmake_path, "cmake") && !strcmp(s.generator, "Ninja"));
+    /* Empty lines are valid values (use the default tool discovery). */
+    write_bytes(path, "fangcun-ui-v3\n0 0\n\n\n\n\n");
+    assert(ui_load_settings(path, &s) && !s.cc_path[0] && !s.generator[0]);
+    /* Truncated files fall back to defaults. */
+    write_bytes(path, "fangcun-ui-v3\n0 0\ncc\n");
     assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN);
-    write_bytes(path, "fangcun-ui-v1 1 2");
-    assert(ui_load_settings(path, &s) && s.language == UI_EN && s.theme == UI_THEME_DARK);
-    write_bytes(path, "fangcun-ui-v1 1 2 extra");
+    write_bytes(path, "fangcun-ui-v3\n9 0\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
-    assert(!ui_save_settings(path, (ui_settings){ (ui_language)2, UI_THEME_DARK }));
-    puts("PASS: complete zh/en text catalog, results, defaults, theme modes, persistence and invalid fallback");
+
+    /* v1 and unknown versions are rejected. */
+    write_bytes(path, "fangcun-ui-v1 1 2");
+    assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
+    write_bytes(path, "fangcun-ui-v4 0 0\n\n\n\n\n");
+    assert(!ui_load_settings(path, &s));
+    assert(!ui_save_settings(path, (ui_settings){ .language = (ui_language)2, .theme = UI_THEME_DARK }));
+    /* Newlines cannot be smuggled into a field. */
+    ui_settings evil = ui_default_settings();
+    snprintf(evil.generator, sizeof evil.generator, "Ninja\n0 0");
+    assert(!ui_save_settings(path, evil));
+    puts("PASS: zh/en text catalog, results, defaults, v3 persistence with spaces, v2 upgrade, invalid fallback");
     return 0;
 }

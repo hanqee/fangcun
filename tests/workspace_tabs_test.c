@@ -2,6 +2,8 @@
 #include "../src/main.c"
 #undef main
 #include <assert.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -119,6 +121,153 @@ int main(int argc, char **argv) {
     assert(a->count == MAX_TABS && strstr(a->message, "最多"));
     while (a->count) remove_tab(a, a->count - 1);
     free(a);
-    puts("PASS: new/switch/reopen/close tabs, unsaved close request, active selection, folder and tab limits");
+
+    /* Project wizard, workspace switch and project-mode F5 (decision 0002). */
+    app_state *p = calloc(1, sizeof *p);
+    assert(p);
+    p->active = -1;
+    p->pending_close = -1;
+    p->preferences = ui_default_settings();
+    p->last_message_key = UI_TEXT_COUNT;
+    open_wizard(p);
+    assert(p->wizard_open && !p->wizard_name[0] && p->wizard_type == FC_PROJECT_APP);
+    snprintf(p->wizard_dir, sizeof p->wizard_dir, "%s", argv[1]);
+    snprintf(p->wizard_name, sizeof p->wizard_name, "projapp");
+    p->wizard_lang = FC_CPP;
+    create_from_wizard(p);
+    assert(!p->wizard_open && p->project_mode && fc_project_is_valid(p->workspace));
+    assert(p->count == 1 && p->tabs[0]->doc.has_path);
+    assert(strstr(p->tabs[0]->doc.path, "src/main.cpp"));
+    assert(p->last_message_key == UI_PROJECT_CREATED);
+    /* Re-creating the same name conflicts and keeps the dialog open. */
+    open_wizard(p);
+    snprintf(p->wizard_dir, sizeof p->wizard_dir, "%s", argv[1]);
+    snprintf(p->wizard_name, sizeof p->wizard_name, "projapp");
+    create_from_wizard(p);
+    assert(p->wizard_open && p->last_result == FC_CONFLICT);
+    p->wizard_open = false;
+
+    int cmake_available;
+    {
+        char probe[FC_PATH_CAP];
+        assert(snprintf(probe, sizeof probe, "%s/probe", argv[1]) < (int)sizeof probe);
+        assert(!mkdir(probe, 0777) || errno == EEXIST);
+        fc_project_execution probe_exec;
+        fc_result r = fc_project_build(probe, "cmake", NULL, NULL, NULL, &probe_exec, 2000);
+        cmake_available = r == FC_COMPILE_FAILED || r == FC_OK;
+        assert(cmake_available || r == FC_CMAKE_MISSING);
+    }
+    build_run_action(p); /* project workspace: app flow = configure+build+run */
+    if (cmake_available) {
+        assert(p->output_visible && p->output_tab == 1);
+        assert(p->project_exec.configure_exit == 0 && p->project_exec.build_exit == 0);
+        assert(p->project_exec.run_exit == 0);
+        assert(strstr(p->project_exec.run_output, "Hello, Fangcun!"));
+    }
+    /* A non-project workspace keeps the single-file F5 semantics. */
+    p->project_mode = false;
+    p->output_visible = false;
+    build_run_action(p);
+    assert(p->output_visible && p->tabs[p->active]->execution.compile_exit == 0);
+    /* F9 compiles without running: a fresh compile, no run stage. */
+    p->output_visible = false;
+    perform_action(p, NULL, FC_ACTION_COMPILE);
+    assert(p->output_visible && p->output_tab == 0);
+    assert(p->tabs[p->active]->execution.compile_exit == 0);
+    assert(p->tabs[p->active]->execution.run_exit == -1);
+    remove_tab(p, p->active);
+
+    /* Library project wizard: two entry tabs, build-only F5. */
+    open_wizard(p);
+    snprintf(p->wizard_dir, sizeof p->wizard_dir, "%s", argv[1]);
+    snprintf(p->wizard_name, sizeof p->wizard_name, "projlib");
+    p->wizard_type = FC_PROJECT_LIB;
+    p->wizard_lang = FC_C;
+    p->wizard_shared = 1;
+    create_from_wizard(p);
+    assert(!p->wizard_open && p->project_mode && fc_project_is_valid(p->workspace));
+    assert(p->count == 2);
+    assert(strstr(p->tabs[0]->doc.path, "src/projlib.c"));
+    assert(strstr(p->tabs[1]->doc.path, "examples/usage.c"));
+    build_run_action(p);
+    if (cmake_available) {
+        assert(p->project_exec.build_exit == 0 && p->project_exec.run_exit == -1);
+        assert(p->last_message_key == UI_PROJECT_LIB_ONLY);
+    }
+    /* F9 in project mode is configure+build with no run stage. */
+    p->project_exec.build_exit = -1;
+    p->output_tab = 1;
+    perform_action(p, NULL, FC_ACTION_COMPILE);
+    if (cmake_available) {
+        assert(p->project_exec.build_exit == 0 && p->project_exec.run_exit == -1);
+        assert(p->output_tab == 0 && p->output_visible);
+    }
+    while (p->count) remove_tab(p, p->count - 1);
+    free(p);
+
+    /* 选项: current settings map onto the dropdown selections (auto / suite / manual). */
+    app_state *o = calloc(1, sizeof *o);
+    assert(o);
+    o->active = -1;
+    o->pending_close = -1;
+    o->preferences = ui_default_settings();
+    o->last_message_key = UI_TEXT_COUNT;
+    strcpy(o->toolchains.suites[0].cc, "/usr/bin/clang");
+    strcpy(o->toolchains.suites[0].cxx, "/usr/bin/clang++");
+    strcpy(o->toolchains.cmake, "/opt/homebrew/bin/cmake");
+    o->toolchains.count = 1;
+    sync_dialog_choices(o);
+    assert(o->dialog_suite == 0 && o->dialog_cmake_choice == 0); /* 未配置 = 自动 */
+    strcpy(o->preferences.cc_path, "/usr/bin/clang");
+    strcpy(o->preferences.cxx_path, "/usr/bin/clang++");
+    sync_dialog_choices(o);
+    assert(o->dialog_suite == 1); /* matches the detected suite */
+    strcpy(o->preferences.cc_path, "/custom/cc");
+    sync_dialog_choices(o);
+    assert(o->dialog_suite == -1); /* no match = manual */
+    strcpy(o->preferences.cmake_path, "/usr/local/bin/cmake");
+    sync_dialog_choices(o);
+    assert(o->dialog_cmake_choice == 2); /* manual is the last item */
+    strcpy(o->preferences.cmake_path, "/opt/homebrew/bin/cmake");
+    sync_dialog_choices(o);
+    assert(o->dialog_cmake_choice == 1); /* the detected entry */
+    /* 全部保存消息走 save_all 的既有路径；关闭全部走 dirty 确认门。 */
+    new_file(o, FC_C);
+    request_close_all(o);
+    assert(o->confirm_close_all && o->count == 1);
+    o->confirm_close_all = false;
+    close_all_tabs(o);
+    assert(o->count == 0 && o->active == -1);
+    free(o);
+
+    /* Render smoke: the 选项 dialog and close-all dialogs must draw without
+       crashing across selection ranges, using the global state draw_frame reads. */
+    memset(&state, 0, sizeof state);
+    state.active = -1;
+    state.pending_close = -1;
+    state.last_message_key = UI_TEXT_COUNT;
+    state.preferences = ui_default_settings();
+    strcpy(state.toolchains.suites[0].cc, "/usr/bin/clang");
+    strcpy(state.toolchains.suites[0].cxx, "/usr/bin/clang++");
+    strcpy(state.toolchains.suites[0].version, "Apple clang version 17 (test)");
+    strcpy(state.toolchains.cmake, "/opt/homebrew/bin/cmake");
+    strcpy(state.toolchains.cmake_version, "cmake version 4.0 (test)");
+    state.toolchains.count = 1;
+    sync_dialog_choices(&state);
+    new_file(&state, FC_C);
+    app = cui_app_create(&(cui_app_desc){ .title = "Render smoke", .hidden = true });
+    assert(app);
+    for (int pass = 0; pass < 3; pass++) {
+        state.dialog_suite = pass; /* 自动, detected suite, clamped manual */
+        state.dialog_cmake_choice = pass;
+        state.confirm_close_all = pass == 2;
+        for (int frame = 0; frame < 3; frame++) {
+            cui_app_frame(app);
+            draw_frame(cui_app_ui(app), NULL);
+        }
+    }
+    cui_app_destroy(app);
+    app = NULL;
+    puts("PASS: new/switch/reopen/close tabs, unsaved close request, active selection, folder and tab limits, project wizard and project-mode F5");
     return 0;
 }
