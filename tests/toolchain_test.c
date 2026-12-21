@@ -1,9 +1,13 @@
 #include "../src/toolchain.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 int main(void) {
     /* Task 0023 acceptance: this machine has clang and cmake installed, so a
@@ -57,6 +61,43 @@ int main(void) {
         printf("PASS: extra root %s contributed %d suite(s), %d distinct target(s)\n",
                root, under_root, distinct_targets);
     } else puts("SKIP: FC_TOOLCHAIN_TEST_ROOT not set (extra-root scan untested)");
+#ifndef _WIN32
+    /* Bundled convention: the directory next to the running executable resolves
+       as <exe dir>/compilers, and a toolchain placed in an extra root is
+       reported ahead of anything already on PATH or in the common locations. */
+    {
+        char bundled[FC_PATH_CAP];
+        assert(fc_toolchain_bundled_root(bundled, sizeof bundled));
+        const char *slash = strrchr(bundled, '/');
+        assert(slash && !strcmp(slash + 1, "compilers"));
+        char root[FC_PATH_CAP], bin[FC_PATH_CAP], cc[FC_PATH_CAP];
+        snprintf(root, sizeof root, "%s/compilers-test-%d", P_tmpdir, (int)getpid());
+        snprintf(bin, sizeof bin, "%s/bin", root);
+        snprintf(cc, sizeof cc, "%s/gcc", bin);
+        if (mkdir(root, 0755) && errno != EEXIST) assert(0);
+        if (mkdir(bin, 0755) && errno != EEXIST) assert(0);
+        FILE *f = fopen(cc, "w");
+        assert(f);
+        fputs("#!/bin/sh\n"
+              "echo 'clang version 99.0.0-fake (fake-toolchain)'\n"
+              "printf 'Target: x86_64-pc-linux-gnu-fake\\n'\n", f);
+        fclose(f);
+        assert(!chmod(cc, 0755));
+        const char *saved = getenv("PATH");
+        setenv("PATH", "", 1);
+        const char *roots[] = { root };
+        fc_toolchains prio;
+        fc_toolchain_detect_ex(&prio, roots, 1);
+        setenv("PATH", saved ? saved : "", 1);
+        assert(prio.count >= 1);
+        assert(!strncmp(prio.suites[0].cc, root, strlen(root)));
+        assert(!strcmp(prio.suites[0].family, "Clang"));
+        printf("PASS: extra root beats PATH and common locations: %s\n", prio.suites[0].cc);
+        remove(cc);
+        rmdir(bin);
+        rmdir(root);
+    }
+#endif
     puts("PASS: toolchain detection finds verified suites and cmake, rescans cleanly");
     return 0;
 }

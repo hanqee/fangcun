@@ -33,7 +33,13 @@ void fc_toolchain_detect(fc_toolchains *out);
    subdirectory and that subdirectory's bin/ (an unpacked llvm-mingw layout is
    found by pointing the root at its parent). Cross compilers with a target
    prefix (x86_64-w64-mingw32-clang …) are reported as separate suites so any
-   machine's toolchains can be discovered without hardcoding paths. */
+   machine's toolchains can be discovered without hardcoding paths. Extra roots
+   are scanned before PATH, so a toolchain placed there wins over one already
+   on PATH. */
 void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, int extra_count);
+
+/* The bundled convention directory: <directory of the running executable>/compilers.
+   Returns 1 and fills out when the executable directory could be resolved. */
+int fc_toolchain_bundled_root(char *out, size_t cap);
 
 #endif

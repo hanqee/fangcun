@@ -9,6 +9,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <dirent.h>
+#include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #else
@@ -16,6 +17,31 @@
 #endif
 
 #define FC_DIRS_MAX 256
+
+/* The bundled convention: <directory of the running executable>/compilers.
+   Packagers and users drop unpacked toolchains here so they are discovered
+   without configuration. */
+int fc_toolchain_bundled_root(char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t wide[FC_PATH_CAP];
+    DWORD n = GetModuleFileNameW(NULL, wide, FC_PATH_CAP);
+    if (!n || n >= FC_PATH_CAP) return 0;
+    int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)cap, NULL, NULL);
+    if (!size) return 0;
+#else
+    char path[FC_PATH_CAP];
+    uint32_t n = sizeof path;
+    if (_NSGetExecutablePath(path, &n) || strlen(path) >= cap) return 0;
+    memcpy(out, path, strlen(path) + 1);
+#endif
+    char *slash = strrchr(out, '/'), *back = strrchr(out, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    if (!slash) return 0;
+    size_t used = (size_t)(slash + 1 - out);
+    if (used + sizeof "compilers" > cap) return 0;
+    memcpy(slash + 1, "compilers", sizeof "compilers");
+    return 1;
+}
 
 #ifdef _WIN32
 #define EXE_SUFFIX ".exe"
@@ -71,7 +97,8 @@ static void add_dir(const char *dirs[], int *count, const char *dir, size_t len)
 }
 
 static void collect_dirs(const char *dirs[], int *count) {
-    *count = 0;
+    /* Callers seed the list (extra roots first) before adding PATH and the
+       common install locations; add_dir de-duplicates. */
     const char *path = getenv("PATH");
     if (path) {
         const char *sep = strchr(path, ';') ? ";" : ":"; /* Windows-style PATH */
@@ -410,9 +437,12 @@ void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, 
     memset(out, 0, sizeof *out);
     const char *dirs[FC_DIRS_MAX];
     int dir_count = 0;
-    collect_dirs(dirs, &dir_count);
+    /* Extra roots (the bundled compilers/ convention and the user's configured
+       folders) are scanned before PATH and the common install locations, so a
+       toolchain placed next to the IDE wins over one already on PATH. */
     for (int i = 0; i < extra_count && dir_count < FC_DIRS_MAX; i++)
         if (extra_roots[i] && extra_roots[i][0]) add_root_dirs(dirs, &dir_count, extra_roots[i]);
+    collect_dirs(dirs, &dir_count);
     for (int d = 0; d < dir_count && out->count < FC_SUITES_MAX; d++)
         scan_dir(dirs[d], out);
     for (int d = 0; d < dir_count; d++) {

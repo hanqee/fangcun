@@ -558,10 +558,14 @@ static void sync_dialog_choices(app_state *a) {
     } else a->dialog_cmake_choice = 0;
 }
 
-/* Detection with the user's extra search folders (settings v5). */
+/* Detection with the user's extra search folders (settings v5) plus the
+   bundled compilers/ convention directory, which wins over PATH. */
 static void rescan_toolchains(app_state *a) {
-    const char *roots[FC_TOOLCHAIN_DIRS_MAX];
+    char bundled[FC_PATH_CAP];
+    const char *roots[FC_TOOLCHAIN_DIRS_MAX + 1];
     int count = 0;
+    if (fc_toolchain_bundled_root(bundled, sizeof bundled))
+        roots[count++] = bundled;
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX && a->preferences.toolchain_dirs[i][0]; i++)
         roots[count++] = a->preferences.toolchain_dirs[i];
     fc_toolchain_detect_ex(&a->toolchains, roots, count);
