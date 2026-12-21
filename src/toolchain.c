@@ -453,6 +453,14 @@ void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, 
             break;
         }
     }
+    /* Git: probe on PATH first, then common install dirs. */
+    for (int d = 0; d < dir_count && !out->git[0]; d++) {
+        char git_path[FC_PATH_CAP];
+        if (!join_tool_path(git_path, sizeof git_path, dirs[d], "git") || !tool_exists(git_path)) continue;
+        if (probe_version(git_path, out->git_version, sizeof out->git_version, NULL, 0)) {
+            snprintf(out->git, sizeof out->git, "%s", git_path);
+        }
+    }
     free_dirs(dirs, dir_count);
 }
 

@@ -1,0 +1,213 @@
+#define _POSIX_C_SOURCE 200809L
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include "git.h"
+#include "process.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static fc_result run_git(const char *git, char *const argv[], const char *cwd,
+                        char *output, size_t cap, int timeout_ms) {
+    int exit_code = -1, tool_missing = 0;
+    fc_result r = fc_process_run(git, argv, cwd, output, cap, timeout_ms,
+                                 &exit_code, &tool_missing);
+    if (r != FC_OK) return r;
+    if (tool_missing) return FC_TOOL_MISSING;
+    return exit_code ? FC_IO : FC_OK;
+}
+
+int fc_git_detect(const char *configured_path, char *git_path, size_t cap) {
+    if (configured_path && *configured_path) {
+        if (snprintf(git_path, cap, "%s", configured_path) < (int)cap) return 1;
+    }
+    const char *env = getenv("FC_GIT");
+    if (env && *env) {
+        if (snprintf(git_path, cap, "%s", env) < (int)cap) return 1;
+    }
+    /* Probe "git" on PATH via --version */
+    char output[256];
+    char *args[] = { (char *)"git", (char *)"--version", NULL };
+    int code = -1, missing = 0;
+    if (fc_process_run("git", args, NULL, output, sizeof output, 3000,
+                       &code, &missing) == FC_OK && !missing && code == 0) {
+        snprintf(git_path, cap, "%s", "git");
+        return 1;
+    }
+    return 0;
+}
+
+/* Parse "## branch" or "# branch" line from git status --porcelain -b */
+static void parse_branch(const char *line, char *branch, size_t cap) {
+    /* Skip past "# branch " or "## branch " */
+    const char *p = strstr(line, "branch ");
+    if (p) {
+        p += 7;
+        /* Skip "HEAD—" prefix for detached HEAD */
+        if (!strncmp(p, "(HEAD detached at ", 19)) p += 19;
+        else if (!strncmp(p, "(no branch)", 11)) { snprintf(branch, cap, "(no branch)"); return; }
+        size_t n = strcspn(p, "\n\r");
+        if (n >= cap) n = cap - 1;
+        memcpy(branch, p, n);
+        branch[n] = 0;
+    }
+}
+
+/* Parse one porcelain line: XY <path> */
+static void parse_porcelain_line(const char *line, fc_git_file *out) {
+    if (!line || strlen(line) < 4) return;
+    memcpy(out->status, line, 2);
+    out->status[2] = 0;
+    /* Skip "XY " prefix */
+    const char *path = line + 3;
+    /* Handle rename: "XY oldpath -> newpath" */
+    const char *arrow = strstr(path, " -> ");
+    if (arrow) {
+        size_t n = (size_t)(arrow - path);
+        if (n >= FC_PATH_CAP) n = FC_PATH_CAP - 1;
+        memcpy(out->path, path, n);
+        out->path[n] = 0;
+    } else {
+        size_t n = strcspn(path, "\n\r");
+        if (n >= FC_PATH_CAP) n = FC_PATH_CAP - 1;
+        memcpy(out->path, path, n);
+        out->path[n] = 0;
+    }
+}
+
+/* Parse "hash subject" from --oneline format */
+static void parse_oneline(const char *line, fc_git_commit_info *out) {
+    if (!line || strlen(line) < 8) return;
+    size_t h = strcspn(line, " ");
+    if (h >= FC_GIT_HASH_MAX) h = FC_GIT_HASH_MAX - 1;
+    memcpy(out->hash, line, h);
+    out->hash[h] = 0;
+    const char *subj = line + h;
+    while (*subj == ' ') subj++;
+    size_t n = strcspn(subj, "\n\r");
+    if (n >= sizeof out->subject) n = sizeof out->subject - 1;
+    memcpy(out->subject, subj, n);
+    out->subject[n] = 0;
+}
+
+fc_result fc_git_refresh(const char *git, const char *dir, fc_git_state *out) {
+    memset(out, 0, sizeof *out);
+    if (!git || !*git || !dir || !*dir) return FC_INVALID;
+
+    /* Find repo root first */
+    char *root_argv[] = { (char *)git, (char *)"rev-parse", (char *)"--show-toplevel", NULL };
+    char root_buf[FC_PATH_CAP];
+    int root_code = -1, root_missing = 0;
+    fc_result r = fc_process_run(git, root_argv, dir, root_buf, sizeof root_buf,
+                                 5000, &root_code, &root_missing);
+    if (r != FC_OK || root_missing || root_code != 0) return FC_IO;
+    /* Strip trailing newline from root path */
+    size_t rlen = strlen(root_buf);
+    while (rlen > 0 && (root_buf[rlen - 1] == '\n' || root_buf[rlen - 1] == '\r')) root_buf[--rlen] = 0;
+    out->is_repo = true;
+    snprintf(out->root, sizeof out->root, "%s", root_buf);
+
+    /* Current branch */
+    char *branch_argv[] = { (char *)git, (char *)"rev-parse", (char *)"--abbrev-ref", (char *)"HEAD", NULL };
+    char branch_buf[FC_GIT_BRANCH_MAX];
+    int branch_code = -1, b_missing = 0;
+    if (fc_process_run(git, branch_argv, root_buf, branch_buf, sizeof branch_buf,
+                       5000, &branch_code, &b_missing) == FC_OK && !b_missing && branch_code == 0) {
+        size_t blen = strlen(branch_buf);
+        while (blen > 0 && (branch_buf[blen - 1] == '\n' || branch_buf[blen - 1] == '\r')) branch_buf[--blen] = 0;
+        snprintf(out->branch, sizeof out->branch, "%s", branch_buf);
+    }
+
+    /* Status --porcelain -b */
+    char *status_argv[] = { (char *)git, (char *)"status", (char *)"--porcelain", (char *)"-b", NULL };
+    char status_buf[FC_OUTPUT_CAP];
+    int status_code = -1, s_missing = 0;
+    r = fc_process_run(git, status_argv, root_buf, status_buf, sizeof status_buf,
+                       10000, &status_code, &s_missing);
+    char *cursor, *line, *nl;
+    if (r == FC_OK && !s_missing && status_code == 0) {
+
+    /* Parse branch line (## main or # Not currently on any branch) */
+    cursor = status_buf;
+    line = cursor;
+    nl = strchr(cursor, '\n');
+    if (nl) { *nl = 0; cursor = nl + 1; } else cursor += strlen(cursor);
+    if (!strncmp(line, "## ", 3)) {
+        parse_branch(line, out->branch, sizeof out->branch);
+    } else if (!strncmp(line, "# ", 2)) {
+        parse_branch(line, out->branch, sizeof out->branch);
+    }
+
+    /* Parse file changes */
+    while (*cursor && out->file_count < FC_GIT_FILES_MAX) {
+        nl = strchr(cursor, '\n');
+        if (nl) { *nl = 0; cursor = nl + 1; } else { line = cursor; cursor += strlen(cursor); }
+        if (line[0] == '#' || !*line) continue;
+        if (!strncmp(line, "## ", 3)) continue;
+        parse_porcelain_line(line, &out->files[out->file_count++]);
+    }
+    }
+
+    /* Recent commits --oneline -20 */
+    char *log_argv[] = { (char *)git, (char *)"log", (char *)"--oneline", (char *)"-20", NULL };
+    char log_buf[FC_OUTPUT_CAP];
+    int log_code = -1, l_missing = 0;
+    if (fc_process_run(git, log_argv, root_buf, log_buf, sizeof log_buf,
+                       10000, &log_code, &l_missing) == FC_OK && !l_missing && log_code == 0) {
+        cursor = log_buf;
+        while (*cursor && out->commit_count < FC_GIT_COMMITS_MAX) {
+            line = cursor;
+            nl = strchr(cursor, '\n');
+            if (nl) { *nl = 0; cursor = nl + 1; } else cursor += strlen(cursor);
+            if (*line) parse_oneline(line, &out->commits[out->commit_count++]);
+        }
+    }
+
+    out->git_available = true;
+    return FC_OK;
+}
+
+fc_result fc_git_init(const char *git, const char *dir, char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"init", NULL };
+    return run_git(git, argv, dir, output, cap, 10000);
+}
+
+fc_result fc_git_add_all(const char *git, const char *dir, char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"add", (char *)"-A", NULL };
+    return run_git(git, argv, dir, output, cap, 10000);
+}
+
+fc_result fc_git_commit(const char *git, const char *dir, const char *msg,
+                        char *output, size_t cap) {
+    char msg_buf[FC_GIT_MSG_MAX];
+    snprintf(msg_buf, sizeof msg_buf, "-m%s%s", *msg ? " " : "", msg);
+    char *argv[] = { (char *)git, (char *)"commit", msg_buf, NULL };
+    return run_git(git, argv, dir, output, cap, 10000);
+}
+
+fc_result fc_git_diff(const char *git, const char *dir, const char *path,
+                      char *out, size_t cap) {
+    if (path && *path) {
+        char *argv[] = { (char *)git, (char *)"diff", (char *)path, NULL };
+        return run_git(git, argv, dir, out, cap, 10000);
+    }
+    char *argv[] = { (char *)git, (char *)"diff", NULL };
+    return run_git(git, argv, dir, out, cap, 10000);
+}
+
+fc_result fc_git_diff_cached(const char *git, const char *dir,
+                             char *out, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"diff", (char *)"--cached", NULL };
+    return run_git(git, argv, dir, out, cap, 10000);
+}
+
+fc_result fc_git_push(const char *git, const char *dir, char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"push", NULL };
+    return run_git(git, argv, dir, output, cap, 30000);
+}
+
+fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap) {
+    char *argv[] = { (char *)git, (char *)"pull", NULL };
+    return run_git(git, argv, dir, output, cap, 30000);
+}

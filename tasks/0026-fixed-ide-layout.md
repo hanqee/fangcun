@@ -50,3 +50,33 @@
 ## 外部参考
 
 - IDEA 截图仅作信息架构参考；不复制品牌、图标、主题或源码。
+
+## 第二阶段：IDEA 式三栏 + 底部工具窗口（2026-12-21 续写）
+
+- 目标：按用户确认的 IDEA 布局改造主界面——左侧项目面板、中间编辑区、右侧工具面板（Git 更改），底部状态栏上方为全宽工具窗口（Git 提交记录）；三块面板相互独立、可分别开关。
+- 关键变更（`src/main.c`）：
+  - `app_state` 新增 `right_ratio`、`bottom_ratio` 两个会话级分栏比例；`main()` 初始化为 0.26 / 0.32。
+  - 内容列改为「纵向 split（content-v）包住工作区行 + 底方面板」；工作区行内为「左侧 main split（项目面板｜编辑区）＋ 右侧 right split（Git 更改）」，每个 split 均补齐 `cui_split_begin / next / end`，不再依赖未闭合的布局栈。
+  - Git 三个工具窗口解耦：`toggle_git_panel` / `toggle_git_log` 不再强制联动左侧项目面板；更改面板从左侧栏移入右栏，log 面板高度改为随底部分栏比例填充。
+  - 布局构建前统一快照 `show_project_panel / show_right_panel / show_bottom_panel`，避免单帧点击造成布局栈与实际状态不一致。
+- 实施中修掉的两个真实缺陷：右侧 split 曾误放在工作区行外（成为内容列兄弟节点）；`content-v` 漏写 `.vertical = true` 导致纵向分栏实际在切宽度。
+- 验证（macOS，无头几何断言 + 既有测试回归）：
+  - 临时几何程序（复用真实 CUI 帧与 `draw_frame`）：默认「左栏 x=48 w=253｜编辑区 x=302 w=898」；隐藏左栏后编辑区 x=48 w=1152；右栏 x=679 w=220 位于编辑区右侧；底方面板 y=225 h=555 位于工作区之下且未超出视口——PASS。
+  - `tests/main_layout_test.c`、`dialog_layout_test.c`、`menu_dialog_close_test.c`、`workspace_tabs_test.c` 全部 PASS。
+  - `make` 编译链接通过（仅两处既有 `-Wmissing-braces` 警告，位于 Git 面板代码，非本次引入）；`CUI_SCREENSHOT` 默认布局截图已生成（`/tmp/fc_idea_layout.png`）。
+- 未验证：目标 Windows 真机交互；右侧面板与底方面板的真实鼠标拖拽调整比例；Git 面板内容在右栏的实际渲染（几何断言仅覆盖容器，内容沿用 0029 已实现绘制代码）。
+- 本阶段与 0029（Git 集成）在 `src/main.c` 的未提交差异相互交织，提交时需按 AGENTS.md 第五节逐项核对归属，不得一次性捎带。
+
+## 第三阶段：IDEA 式欢迎页 + 最近项目持久化（2026-12-21 续写）
+
+- 目标：启动时显示 IDEA/OpenIDEA 风格欢迎页（品牌列 + 内容区），最近打开的文件夹持久化到设置文件，最多 8 条、去重、最新在前，重启后仍在。
+- 关键变更：
+  - `src/ui_settings.h/c`：设置文件升级到 `fangcun-ui-v7`——v6 起 cmake 之后为 git 路径行、v5 起工具链目录行，v7 追加最近文件夹行；`ui_load_settings` 按 v4/v5/v6/v7 分别解析（v4 无 git/目录行，v5 无 git 行，v6 无最近行，向后升级空字段）；新增 `ui_note_recent_folder()`（去重置顶、满员淘汰最旧、最新在最前）。
+  - `src/main.c`：`app_state` 新增 `welcome_page`、`welcome_query`；`draw_welcome_page()` 品牌列（210px 通栏）+ 内容区（空态：标题/说明/三个大按钮；列表态：搜索框 + 新建/打开按钮 + 每行「名称 + 移除 + 全宽打开」）；搜索按路径与目录名过滤；`open_folder/open_workspace/open_path` 成功时记最近文件夹并持久化；视图菜单新增「欢迎页」开关；`main()` 首启进入欢迎页。
+  - 外部参考：OpenIDEA（l0ng-ai/openidea）的 `WelcomeView.tsx` / `ProjectsPage.tsx` 仅作信息架构与交互参考（搜索、最近列表、空态引导），未复制任何源码、样式或品牌素材。
+- 实施中修掉的真实缺陷：`ui_note_recent_folder` 初版三处顺序约定不一致（去重置顶但新增追加末尾、淘汰丢错项），统一为「最新在索引 0」；`ui_load_settings` 一度丢失 v4 分支与 v5 目录行读取，回归修复。
+- 验证（macOS，无头几何断言 + 单测）：
+  - `tests/ui_settings_test.c` 扩充 v7 往返（git 路径 + 最近文件夹）、v6 升级（git 行、目录行、最近为空）、满员淘汰与去重置顶——PASS。
+  - 临时几何程序：空态品牌列 210px 通栏、内容区占满剩余宽度；列表态搜索行、每文件夹一行、搜索过滤生效（`alpha` → 1 行）；退出欢迎页恢复编辑区布局——PASS。
+  - `main_layout`、`dialog_layout`、`menu_dialog_close`、`workspace_tabs` 回归全部 PASS（欢迎页改动后重跑）。
+- 未验证：Windows 真机；欢迎页按钮在真实 CUI 事件循环中的点击路径（几何断言覆盖绘制，未模拟点击）；最近文件夹在真实重启后的端到端读取（单测覆盖文件格式，主程序集成路径未在真机重启验证）。

@@ -64,7 +64,17 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "搜索目录", "自动检测会额外扫描这些目录及其子目录（含各自的 bin）。",
     "添加目录…", "移除",
     "选择 C 编译器", "选择 C++ 编译器", "选择 CMake",
-    "显示项目面板", "隐藏项目面板"
+    "显示项目面板", "隐藏项目面板",
+    "Git", "提交记录", "此文件夹不是 Git 仓库", "未检测到 Git，请安装后重试",
+    "更改", "已暂存", "提交信息", "提交",
+    "初始化 Git 仓库", "暂存全部", "推送", "拉取",
+    "无更改", "没有需要提交的内容", "提交失败",
+    "选择文件查看差异", "差异预览", "分支",
+    "已修改", "新增", "已删除", "未跟踪",
+    "选择 Git 可执行文件",
+    "欢迎使用方寸", "新建一个项目，或打开已有文件夹开始编写 C/C++ 程序。",
+    "搜索项目", "最近打开", "还没有最近打开的项目", "没有匹配的项目",
+    "欢迎页", "从最近列表移除"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -115,7 +125,17 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Search Folders", "Detection also scans these folders and their subfolders (each one's bin).",
     "Add Folder...", "Remove",
     "Choose the C compiler", "Choose the C++ compiler", "Choose CMake",
-    "Show Project Panel", "Hide Project Panel"
+    "Show Project Panel", "Hide Project Panel",
+    "Git", "Commit Log", "This folder is not a Git repository", "Git not found; install it and retry",
+    "Changes", "Staged", "Commit message", "Commit",
+    "Initialize Git Repository", "Stage All", "Push", "Pull",
+    "No changes", "Nothing to commit", "Commit failed",
+    "Select file to view diff", "Diff", "Branch",
+    "Modified", "Added", "Deleted", "Untracked",
+    "Choose Git executable",
+    "Welcome to Fangcun", "Create a new project, or open an existing folder to start coding in C/C++.",
+    "Search projects", "Recent", "No recent projects yet", "No matching projects",
+    "Welcome", "Remove from recent"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -194,17 +214,25 @@ int ui_load_settings(const char *path, ui_settings *out) {
     if (bad) return 0;
     data[n] = 0;
 
-    /* v5 adds 8 toolchain-search-folder lines after the generator; v4 is the
-       same file without them (folders upgrade to empty). */
-    const char *v5_dirs = NULL;
+    /* v4: values..generator. v5: + toolchain dirs. v6: + git line and dirs.
+       v7: + trailing recent-folder lines. */
     char *cursor = data;
     char *header = next_line(&cursor);
-    if (header && !strcmp(header, "fangcun-ui-v5")) v5_dirs = header;
-    if ((header && !strcmp(header, "fangcun-ui-v4")) || v5_dirs) {
+    int ver = 0;
+    if (header && !strcmp(header, "fangcun-ui-v4")) ver = 4;
+    else if (header && !strcmp(header, "fangcun-ui-v5")) ver = 5;
+    else if (header && (!strcmp(header, "fangcun-ui-v6") || !strcmp(header, "fangcun-ui-v7")))
+        ver = 6;
+    if (ver) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
         char *cxx = next_line(&cursor);
         char *cmake = next_line(&cursor);
+        char *git = "";
+        if (ver >= 6) {
+            git = next_line(&cursor);
+            if (!git) return 0;
+        }
         char *generator = next_line(&cursor);
         if (!values || !cc || !cxx || !cmake || !generator) return 0;
         int language, theme, zoom;
@@ -213,21 +241,31 @@ int ui_load_settings(const char *path, ui_settings *out) {
             (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK) ||
             zoom < -3 || zoom > 5) return 0;
         if (strlen(cc) >= FC_PATH_CAP || strlen(cxx) >= FC_PATH_CAP ||
-            strlen(cmake) >= FC_PATH_CAP || strlen(generator) >= UI_GENERATOR_MAX) return 0;
+            strlen(cmake) >= FC_PATH_CAP || strlen(git) >= FC_PATH_CAP ||
+            strlen(generator) >= UI_GENERATOR_MAX) return 0;
         out->language = (ui_language)language;
         out->theme = (ui_theme)theme;
         out->text_zoom = zoom;
         snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
         snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
         snprintf(out->cmake_path, sizeof out->cmake_path, "%s", cmake);
+        snprintf(out->git_path, sizeof out->git_path, "%s", git);
         snprintf(out->generator, sizeof out->generator, "%s", generator);
-        if (v5_dirs) {
+        if (ver >= 5) {
             for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++) {
                 char *folder = next_line(&cursor);
                 if (!folder) break;
                 if (strlen(folder) >= FC_PATH_CAP) return 0;
                 snprintf(out->toolchain_dirs[i], sizeof out->toolchain_dirs[i], "%s", folder);
             }
+        }
+        /* Trailing recent-folder lines (v7); older files simply have none. */
+        for (int i = 0; i < FC_RECENT_MAX; i++) {
+            char *folder = next_line(&cursor);
+            if (!folder || !*folder) break;
+            if (strlen(folder) >= FC_PATH_CAP) return 0;
+            snprintf(out->recent_folders[i], sizeof out->recent_folders[i], "%s", folder);
+            out->recent_count = i + 1;
         }
         return 1;
     }
@@ -275,9 +313,12 @@ int ui_save_settings(const char *path, ui_settings settings) {
         settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
         settings.text_zoom < -3 || settings.text_zoom > 5) return 0;
     if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
-        strchr(settings.cmake_path, '\n') || strchr(settings.generator, '\n')) return 0;
+        strchr(settings.cmake_path, '\n') || strchr(settings.git_path, '\n') ||
+        strchr(settings.generator, '\n')) return 0;
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
         if (strchr(settings.toolchain_dirs[i], '\n')) return 0;
+    for (int i = 0; i < settings.recent_count; i++)
+        if (strchr(settings.recent_folders[i], '\n')) return 0;
     size_t length = strlen(path);
     if (length > FC_PATH_CAP - 5) return 0;
     char temp[FC_PATH_CAP];
@@ -285,15 +326,42 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v5\n%d %d %d\n%s\n%s\n%s\n%s\n", settings.language,
+    int ok = fprintf(f, "fangcun-ui-v7\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n", settings.language,
                      settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
-                     settings.cmake_path, settings.generator) > 0;
+                     settings.cmake_path, settings.git_path, settings.generator) > 0;
     for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
         ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
+    for (int i = 0; ok && i < settings.recent_count; i++)
+        ok = fprintf(f, "%s\n", settings.recent_folders[i]) > 0;
     if (fclose(f)) ok = 0;
     if (!ok) { remove_settings_file(temp); return 0; }
     if (!rename_settings_file(temp, path)) { remove_settings_file(temp); return 0; }
     return 1;
+}
+
+void ui_note_recent_folder(ui_settings *s, const char *path) {
+    if (!s || !path || !*path) return;
+    int existing = -1;
+    for (int i = 0; i < s->recent_count; i++)
+        if (!strcmp(s->recent_folders[i], path)) { existing = i; break; }
+    if (existing >= 0) {
+        if (existing == 0) return;
+        char tmp[FC_PATH_CAP];
+        snprintf(tmp, sizeof tmp, "%s", s->recent_folders[existing]);
+        for (int i = existing; i > 0; i--)
+            snprintf(s->recent_folders[i], sizeof s->recent_folders[i], "%s", s->recent_folders[i - 1]);
+        snprintf(s->recent_folders[0], FC_PATH_CAP, "%s", tmp);
+        return;
+    }
+    if (s->recent_count >= FC_RECENT_MAX) {
+        for (int i = FC_RECENT_MAX - 1; i > 0; i--)
+            snprintf(s->recent_folders[i], sizeof s->recent_folders[i], "%s", s->recent_folders[i - 1]);
+    } else {
+        for (int i = s->recent_count; i > 0; i--)
+            snprintf(s->recent_folders[i], sizeof s->recent_folders[i], "%s", s->recent_folders[i - 1]);
+        s->recent_count++;
+    }
+    snprintf(s->recent_folders[0], FC_PATH_CAP, "%s", path);
 }
 
 int ui_settings_path(char *out, size_t cap) {

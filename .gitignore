@@ -4,6 +4,7 @@
 # Local agent session metadata and disposable QA artifacts
 /.box-agent/
 /.box-agent-scratch/
+/.temp/
 
 # Prerequisites
 *.d

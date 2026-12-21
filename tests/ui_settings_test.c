@@ -126,6 +126,42 @@ int main(int argc, char **argv) {
     ui_settings evil_dir = ui_default_settings();
     snprintf(evil_dir.toolchain_dirs[3], sizeof evil_dir.toolchain_dirs[3], "a\nb");
     assert(!ui_save_settings(path, evil_dir));
+    /* v7 roundtrip carries the git path and recent folders (most recent first). */
+    ui_settings v7 = ui_default_settings();
+    v7.language = UI_EN; v7.theme = UI_THEME_DARK; v7.text_zoom = 2;
+    snprintf(v7.git_path, sizeof v7.git_path, "/opt/tools/bin/git");
+    ui_note_recent_folder(&v7, "/work/alpha");
+    ui_note_recent_folder(&v7, "/work/beta");
+    ui_note_recent_folder(&v7, "/work/alpha"); /* moves to front, no duplicate */
+    assert(v7.recent_count == 2);
+    assert(!strcmp(v7.recent_folders[0], "/work/alpha"));
+    assert(!strcmp(v7.recent_folders[1], "/work/beta"));
+    assert(ui_save_settings(path, v7));
+    assert(ui_load_settings(path, &s));
+    assert(!strcmp(s.git_path, "/opt/tools/bin/git"));
+    assert(s.recent_count == 2 && !strcmp(s.recent_folders[0], "/work/alpha"));
+    assert(!strcmp(s.recent_folders[1], "/work/beta"));
+    /* A v6 file (git line, no recent lines) upgrades with an empty recent list. */
+    write_bytes(path, "fangcun-ui-v6\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\nd1\n");
+    assert(ui_load_settings(path, &s));
+    assert(!strcmp(s.git_path, "/bin/git") && !strcmp(s.toolchain_dirs[0], "d1"));
+    assert(s.recent_count == 0 && !s.recent_folders[0][0]);
+    /* Recent folders cap at FC_RECENT_MAX, evicting the oldest; newest first. */
+    ui_settings cap = ui_default_settings();
+    for (int i = 0; i < FC_RECENT_MAX; i++) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "/work/p%02d", i);
+        ui_note_recent_folder(&cap, buf);
+    }
+    assert(cap.recent_count == FC_RECENT_MAX);
+    assert(!strcmp(cap.recent_folders[0], "/work/p07"));
+    assert(!strcmp(cap.recent_folders[FC_RECENT_MAX - 1], "/work/p00"));
+    ui_note_recent_folder(&cap, "/work/new");
+    assert(cap.recent_count == FC_RECENT_MAX);
+    assert(!strcmp(cap.recent_folders[0], "/work/new"));
+    assert(!strcmp(cap.recent_folders[1], "/work/p07"));
+    assert(!strcmp(cap.recent_folders[FC_RECENT_MAX - 1], "/work/p01"));
+    assert(!strcmp(cap.recent_folders[2], "/work/p06"));
     puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, invalid fallback");
     return 0;
 }

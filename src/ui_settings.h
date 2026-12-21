@@ -7,15 +7,20 @@
 typedef enum { UI_ZH_CN = 0, UI_EN = 1 } ui_language;
 typedef enum { UI_THEME_SYSTEM = 0, UI_THEME_LIGHT = 1, UI_THEME_DARK = 2 } ui_theme;
 #define UI_GENERATOR_MAX 64
+#define FC_RECENT_MAX 8
 typedef struct {
     ui_language language; ui_theme theme;
     int text_zoom;                    /* default editor scale: -3..5 (10% steps) */
     char cc_path[FC_PATH_CAP], cxx_path[FC_PATH_CAP];
     char cmake_path[FC_PATH_CAP];      /* empty = env FC_CMAKE / PATH "cmake" */
+    char git_path[FC_PATH_CAP];        /* empty = env FC_GIT / PATH "git" */
     char generator[UI_GENERATOR_MAX];  /* empty = platform default */
     /* v5: extra toolchain search roots; each is also scanned one level deep
        (its bin/ and every subdirectory + that subdirectory's bin/). */
     char toolchain_dirs[FC_TOOLCHAIN_DIRS_MAX][FC_PATH_CAP];
+    /* welcome page: recently opened folders, most recent first */
+    char recent_folders[FC_RECENT_MAX][FC_PATH_CAP];
+    int recent_count;
 } ui_settings;
 
 typedef enum {
@@ -54,6 +59,15 @@ typedef enum {
     UI_TOOLCHAIN_HINT, UI_SEARCH_DIRS, UI_SEARCH_DIRS_HINT, UI_ADD_DIR, UI_REMOVE,
     UI_PICK_CC, UI_PICK_CXX, UI_PICK_CMAKE,
     UI_SHOW_PROJECT_PANEL, UI_HIDE_PROJECT_PANEL,
+    UI_GIT_PANEL, UI_GIT_LOG_PANEL, UI_GIT_NO_REPO, UI_GIT_NOT_INSTALLED,
+    UI_GIT_CHANGES, UI_GIT_STAGED, UI_GIT_COMMIT_MSG, UI_GIT_COMMIT_BTN,
+    UI_GIT_INIT_REPO, UI_GIT_STAGE_ALL, UI_GIT_PUSH, UI_GIT_PULL,
+    UI_GIT_NO_CHANGES, UI_GIT_NOTHING_TO_COMMIT, UI_GIT_COMMIT_FAILED,
+    UI_GIT_SELECT_FILE, UI_GIT_DIFF_PREVIEW, UI_GIT_BRANCH_LABEL,
+    UI_GIT_FILE_MODIFIED, UI_GIT_FILE_ADDED, UI_GIT_FILE_DELETED,
+    UI_GIT_FILE_UNTRACKED, UI_GIT_PICK_GIT,
+    UI_WELCOME_TITLE, UI_WELCOME_DESC, UI_SEARCH_PROJECTS, UI_RECENT_PROJECTS,
+    UI_NO_RECENT, UI_NO_MATCH, UI_WELCOME_PAGE, UI_REMOVE_RECENT,
     UI_TEXT_COUNT
 } ui_text_key;
 
@@ -63,5 +77,6 @@ ui_settings ui_default_settings(void);
 int ui_load_settings(const char *path, ui_settings *out); /* 1=valid, 0=missing/invalid */
 int ui_save_settings(const char *path, ui_settings settings); /* 1=written, 0=error */
 int ui_settings_path(char *out, size_t cap); /* private per-user file */
+void ui_note_recent_folder(ui_settings *s, const char *path); /* dedupe, most recent first */
 
 #endif

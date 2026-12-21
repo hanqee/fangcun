@@ -21,6 +21,8 @@ typedef struct {
     int count;
     char cmake[FC_PATH_CAP];            /* full path; empty when none was found */
     char cmake_version[FC_TOOL_VERSION_MAX];
+    char git[FC_PATH_CAP];              /* full path to git; empty when none was found */
+    char git_version[FC_TOOL_VERSION_MAX];
 } fc_toolchains;
 
 /* Synchronous scan of PATH plus common install locations. Every candidate is
