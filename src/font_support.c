@@ -1,5 +1,6 @@
 #include "font_support.h"
 #include "toolchain.h"
+#include "log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,11 +43,15 @@ static cui_font load_relative(cui_ctx *ui, const char *dir, const char *relative
 }
 
 fc_font_source fc_font_setup(cui_ctx *ui) {
-    char dir[FC_PATH_CAP];
+    char dir[FC_PATH_CAP] = "";
     cui_font font = -1;
     if (fc_install_dir(dir, sizeof dir))
         font = load_relative(ui, dir, "assets/fonts/" SARASA_NAME);
-    if (font < 0) return FC_FONT_MISSING;
+    if (font < 0) {
+        FC_LOGE("font", "bundled font missing: %sassets/fonts/" SARASA_NAME, dir);
+        return FC_FONT_MISSING;
+    }
+    FC_LOGI("font", "bundled " SARASA_NAME " loaded");
     sarasa_font = font;
     /* CUI's code editor uses MONO. Setting all four text roles also covers
        menu labels, toolbars and text fields without replacing icon glyphs. */
@@ -125,11 +130,16 @@ int fc_editor_font_apply(cui_ctx *ui, const char *family) {
     for (int i = 0; i < n; i++) {
         if (strcmp(fonts[i].name, family)) continue;
         cui_font font = load_font(ui, fonts[i].path);
-        if (font < 0) return 0;
+        if (font < 0) {
+            FC_LOGW("font", "load failed: %s", fonts[i].path);
+            return 0;
+        }
         if (sarasa_font >= 0 && font != sarasa_font)
             cui_font_add_fallback(ui, font, sarasa_font);
         cui_font_set_role(ui, CUI_FONT_MONO, font);
+        FC_LOGI("font", "mono role -> %s (%s)", family, fonts[i].path);
         return 1;
     }
+    FC_LOGW("font", "family \"%s\" not installed; keeping bundled font", family);
     return 0;
 }

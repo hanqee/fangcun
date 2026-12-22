@@ -4,6 +4,7 @@
 #endif
 #include "git.h"
 #include "process.h"
+#include "log.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,8 @@ int fc_git_detect(const char *configured_path, char *git_path, size_t cap) {
         snprintf(git_path, cap, "%s", "git");
         return 1;
     }
+    FC_LOGW("git", "detect: no usable git (configured=\"%s\")",
+            configured_path ? configured_path : "");
     return 0;
 }
 
@@ -363,6 +366,7 @@ static void clone_on_chunk(const char *data, size_t len, void *user) {
 static void *clone_thread(void *arg) {
     fc_git_clone_job *j = arg;
     char output[8192];
+    FC_LOGI("git", "clone start url=%s dir=%s", j->url, j->dir);
     char *argv[] = { j->git, (char *)"clone", (char *)"--progress", (char *)"--",
                      j->url, j->dir, NULL };
     int code = -1, missing = 0;
@@ -372,6 +376,7 @@ static void *clone_thread(void *arg) {
     if (r == FC_CANCELLED) {
         remove_tree(j->dir); /* git is dead here, nothing can write again */
         j->done = 3;
+        FC_LOGI("git", "clone cancelled url=%s", j->url);
     } else {
         int ok = (r == FC_OK && !missing && code == 0);
         if (!ok) {
@@ -386,6 +391,9 @@ static void *clone_thread(void *arg) {
                 }
                 snprintf(j->err, sizeof j->err, "%.*s", (int)strcspn(last, "\r\n"), last);
             }
+            FC_LOGE("git", "clone failed url=%s err=%s tail=\"%s\"", j->url, j->err, j->tail);
+        } else {
+            FC_LOGI("git", "clone done url=%s", j->url);
         }
         j->done = ok ? 1 : 2;
     }

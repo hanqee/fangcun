@@ -4,6 +4,7 @@
 #endif
 #include "toolchain.h"
 #include "process.h"
+#include "log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -472,6 +473,11 @@ void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, 
             snprintf(out->git, sizeof out->git, "%s", git_path);
         }
     }
+    FC_LOGI("toolchain", "detect: suites=%d cmake=%s git=%s dirs=%d", out->count,
+            out->cmake[0] ? out->cmake : "-", out->git[0] ? out->git : "-", dir_count);
+    for (int i = 0; i < out->count; i++)
+        FC_LOGI("toolchain", "suite %d: %s cc=%s cxx=%s", i, out->suites[i].family,
+                out->suites[i].cc, out->suites[i].cxx);
     free_dirs(dirs, dir_count);
 }
 

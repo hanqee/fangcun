@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "single_file.h"
 #include "process.h"
+#include "log.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -312,12 +313,27 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
 #endif
 }
 
+static void log_exec(const char *op, fc_document *doc, const char *compiler,
+                     fc_result r, const fc_execution *out) {
+    if (!fc_log_enabled()) return;
+    fc_log_level level = (r == FC_OK) ? FC_LOG_INFO :
+                         (r == FC_INVALID || r == FC_UNSUPPORTED || r == FC_CONFLICT) ? FC_LOG_INFO : FC_LOG_WARN;
+    fc_log_write(level, "build", "%s lang=%s compiler=%s file=%s -> %s compile_exit=%d run_exit=%d dir=%s",
+                 op, doc->language == FC_CPP ? "c++" : doc->language == FC_C ? "c" : "text",
+                 compiler ? compiler : "-", doc->path, fc_result_name(r),
+                 out->compile_exit, out->run_exit, out->build_dir);
+}
+
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
-    return build_run_internal(doc, cc, cxx, out, 1);
+    fc_result r = build_run_internal(doc, cc, cxx, out, 1);
+    log_exec("build+run", doc, doc->language == FC_CPP ? cxx : cc, r, out);
+    return r;
 }
 
 fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
-    return build_run_internal(doc, cc, cxx, out, 0);
+    fc_result r = build_run_internal(doc, cc, cxx, out, 0);
+    log_exec("compile", doc, doc->language == FC_CPP ? cxx : cc, r, out);
+    return r;
 }
 
 #ifdef _WIN32

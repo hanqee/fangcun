@@ -1,4 +1,5 @@
 #include "agent.h"
+#include "log.h"
 #include "cJSON.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -719,6 +720,7 @@ static bool agent_http_stream(fc_agent_session *s, const char *body) {
         !host8[0]) return false;
     if (!strcmp(scheme, "http")) port = 80;
     if (!path8[0]) snprintf(path8, sizeof path8, "/");
+    FC_LOGI("agent", "stream %s://%s:%d%s", scheme, host8, port, path8);
     wchar_t host[256], path[512];
     int n = MultiByteToWideChar(CP_UTF8, 0, host8, -1, host, 256);
     int m = MultiByteToWideChar(CP_UTF8, 0, path8, -1, path, 512);
@@ -747,14 +749,20 @@ static bool agent_http_stream(fc_agent_session *s, const char *body) {
     int cw = MultiByteToWideChar(CP_UTF8, 0, ctype, -1, wct, 128);
     if (!aw || !cw) goto done;
     if (!WinHttpSendRequest(req, wauth, 0, (LPVOID)body, (DWORD)strlen(body),
-                            (DWORD)strlen(body), 0))
+                            (DWORD)strlen(body), 0)) {
+        FC_LOGE("agent", "stream send failed gle=%lu", (unsigned long)GetLastError());
         goto done;
-    if (!WinHttpReceiveResponse(req, NULL)) goto done;
+    }
+    if (!WinHttpReceiveResponse(req, NULL)) {
+        FC_LOGE("agent", "stream receive failed gle=%lu", (unsigned long)GetLastError());
+        goto done;
+    }
     DWORD status = 0;
     DWORD len = sizeof status;
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         NULL, &status, &len, NULL);
     if (status != 200) {
+        FC_LOGW("agent", "stream HTTP %lu", (unsigned long)status);
         fc_agent_event ev;
         memset(&ev, 0, sizeof ev);
         ev.type = FC_AGENT_EV_ERROR;
@@ -852,6 +860,7 @@ static bool agent_http_stream(fc_agent_session *s, const char *body) {
     NSString *url = [NSString stringWithUTF8String:endpoint];
     NSURL *nsurl = [NSURL URLWithString:url];
     if (!nsurl) return false;
+    FC_LOGI("agent", "stream %s", endpoint);
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:nsurl];
     [request setHTTPMethod:@"POST"];
     if (!strcmp(s->provider, "anthropic")) {
@@ -882,6 +891,7 @@ static bool agent_http_stream(fc_agent_session *s, const char *body) {
     bool stopped = s->stop;
     pthread_mutex_unlock(&s->lock);
     ok = !stopped && !delegate.failed;
+    if (!ok) FC_LOGW("agent", "stream finished stopped=%d failed=%d", (int)stopped, (int)delegate.failed);
     return ok;
 }
 #endif
