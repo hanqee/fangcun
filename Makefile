@@ -13,11 +13,11 @@ ifeq ($(CROSS),win)
 CC = /Users/hanqee/toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
 CUIFLAGS =
 LDFLAGS = -static -mwindows
-LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32
+LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
 LDFLAGS += -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework OpenGL
-LDLIBS += -liconv
+LDLIBS += -liconv -pthread
 else ifeq ($(OS),Windows_NT)
 CUIFLAGS =
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32
@@ -42,8 +42,8 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h $(CUI)/cui.h | $(BUILD)
-	$(CC) $(CFLAGS) -I$(CUI) -c src/main.c -o $@
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
 $(BUILD)/single_file.o: src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/single_file.c -o $@
@@ -66,10 +66,16 @@ $(BUILD)/shortcuts.o: src/shortcuts.c src/shortcuts.h $(CUI)/cui.h | $(BUILD)
 $(BUILD)/toolchain.o: src/toolchain.c src/toolchain.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/toolchain.c -o $@
 
+$(BUILD)/cJSON.o: third_party/cjson/cJSON.c third_party/cjson/cJSON.h third_party/cjson/LICENSE | $(BUILD)
+	$(CC) $(CFLAGS) -Ithird_party/cjson -c third_party/cjson/cJSON.c -o $@
+
+$(BUILD)/agent.o: src/agent.c src/agent.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CUIFLAGS) -Ithird_party/cjson -pthread -c src/agent.c -o $@
+
 $(BUILD)/git.o: src/git.c src/git.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/git.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
