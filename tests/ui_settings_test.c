@@ -1,7 +1,16 @@
 #include "../src/ui_settings.h"
+#include "../src/toolchain.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>
+#else
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#endif
 
 static void write_bytes(const char *path, const char *text) {
     FILE *f = fopen(path, "wb");
@@ -9,19 +18,67 @@ static void write_bytes(const char *path, const char *text) {
     assert(!fclose(f));
 }
 
+/* Independent derivation of the install directory (not via fc_install_dir). */
+static void test_install_dir(char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t wide[FC_PATH_CAP];
+    DWORD n = GetModuleFileNameW(NULL, wide, FC_PATH_CAP);
+    assert(n && n < FC_PATH_CAP);
+    int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)cap, NULL, NULL);
+    assert(size);
+#else
+    char path[FC_PATH_CAP];
+    uint32_t n = sizeof path;
+    assert(!_NSGetExecutablePath(path, &n) && strlen(path) < cap);
+    memcpy(out, path, strlen(path) + 1);
+#endif
+    char *slash = strrchr(out, '/'), *back = strrchr(out, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    assert(slash);
+    slash[1] = 0;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
+    char install[FC_PATH_CAP];
+    test_install_dir(install, sizeof install);
     char path[FC_PATH_CAP];
     char expected[FC_PATH_CAP];
-    assert(snprintf(expected, sizeof expected, "%s/.fangcun/ui-settings.txt", argv[1]) < (int)sizeof expected);
-    /* ui_settings_path resolves from HOME; tested in a fresh subprocess environment. */
+#ifdef _WIN32
+    assert(snprintf(expected, sizeof expected, "%sconfig\\ui-settings.txt", install) < (int)sizeof expected);
+#else
+    assert(snprintf(expected, sizeof expected, "%sconfig/ui-settings.txt", install) < (int)sizeof expected);
+#endif
+    /* ui_settings_path resolves from the install directory and creates config/. */
     char resolved[FC_PATH_CAP];
     assert(ui_settings_path(resolved, sizeof resolved) && !strcmp(resolved, expected));
-    assert(snprintf(path, sizeof path, "%s/ui-settings.txt", argv[1]) < (int)sizeof path);
+    assert(snprintf(path, sizeof path, "%s", expected) < (int)sizeof path);
+    /* A legacy file under HOME upgrades into the install-dir config file. */
+    {
+        char legacy[FC_PATH_CAP], legacy_dir[FC_PATH_CAP];
+        assert(snprintf(legacy_dir, sizeof legacy_dir, "%s/.fangcun", argv[1]) < (int)sizeof legacy_dir);
+#ifdef _WIN32
+        wchar_t wdir[FC_PATH_CAP];
+        assert(MultiByteToWideChar(CP_UTF8, 0, legacy_dir, -1, wdir, FC_PATH_CAP));
+        assert(!_wmkdir(wdir) || errno == EEXIST);
+#else
+        assert(!mkdir(legacy_dir, 0700) || errno == EEXIST);
+#endif
+        assert(snprintf(legacy, sizeof legacy, "%s/.fangcun/ui-settings.txt", argv[1]) < (int)sizeof legacy);
+        ui_settings legacy_s = ui_default_settings();
+        legacy_s.language = UI_EN;
+        snprintf(legacy_s.cc_path, sizeof legacy_s.cc_path, "%s", "/legacy/gcc");
+        assert(ui_save_settings(legacy, legacy_s));
+        remove(path);
+        ui_settings s0 = ui_default_settings();
+        assert(ui_load_settings_migrating(path, &s0));
+        assert(s0.language == UI_EN && !strcmp(s0.cc_path, "/legacy/gcc"));
+        assert(ui_load_settings(path, &s0) && !strcmp(s0.cc_path, "/legacy/gcc"));
+    }
     ui_settings s = ui_default_settings();
     assert(s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM && s.text_zoom == 0);
     assert(!s.cc_path[0] && !s.cxx_path[0] && !s.cmake_path[0] && !s.generator[0]);
-    assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN);
+    assert(!ui_load_settings("/nonexistent-fangcun-dir/ui-settings.txt", &s) && s.language == UI_ZH_CN);
     for (int key = 0; key < UI_TEXT_COUNT; key++) {
         assert(*ui_text(UI_ZH_CN, (ui_text_key)key));
         assert(*ui_text(UI_EN, (ui_text_key)key));
@@ -218,6 +275,6 @@ int main(int argc, char **argv) {
     v9 = ui_default_settings();
     v9.font_size = 5;
     assert(!ui_save_settings(path, v9));
-    puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, invalid fallback");
+    puts("PASS: install-dir path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, invalid fallback");
     return 0;
 }

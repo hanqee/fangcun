@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "ui_settings.h"
+#include "toolchain.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -439,40 +440,59 @@ void ui_note_recent_folder(ui_settings *s, const char *path) {
     snprintf(s->recent_folders[0], FC_PATH_CAP, "%s", path);
 }
 
-int ui_settings_path(char *out, size_t cap) {
-    if (!out || !cap) return 0;
-#ifdef _WIN32
-    const char *sep = "\\";
-    wchar_t wide_home[FC_PATH_CAP];
-    DWORD home_len = GetEnvironmentVariableW(L"APPDATA", wide_home, FC_PATH_CAP);
-    if (!home_len || home_len >= FC_PATH_CAP) return 0;
-    char home_utf8[FC_PATH_CAP];
-    if (!WideCharToMultiByte(CP_UTF8, 0, wide_home, -1, home_utf8, FC_PATH_CAP, NULL, NULL)) return 0;
-    const char *home = home_utf8;
-#else
-    const char *home = getenv("HOME");
-    const char *sep = "/";
-#endif
-    if (!home || !*home) return 0;
-    char dir[FC_PATH_CAP];
-#ifdef _WIN32
-    const char *prefix = "";
-#else
-    const char *prefix = ".";
-#endif
-    int n = snprintf(dir, sizeof dir, "%s%s%sfangcun", home, sep, prefix);
-    if (n < 0 || n >= (int)sizeof dir) return 0;
+static int ensure_dir(const char *dir) {
 #ifdef _WIN32
     wchar_t wide[FC_PATH_CAP];
     if (!wide_path(dir, wide, FC_PATH_CAP)) return 0;
     if (_wmkdir(wide) && errno != EEXIST) return 0;
     DWORD attr = GetFileAttributesW(wide);
-    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
 #else
     if (mkdir(dir, 0700) && errno != EEXIST) return 0;
     struct stat st;
-    if (stat(dir, &st) || !S_ISDIR(st.st_mode)) return 0;
+    return !stat(dir, &st) && S_ISDIR(st.st_mode);
 #endif
-    n = snprintf(out, cap, "%s%sui-settings.txt", dir, sep);
+}
+
+int ui_settings_path(char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    char install[FC_PATH_CAP];
+    if (!fc_install_dir(install, sizeof install)) return 0;
+    char dir[FC_PATH_CAP];
+    int n = snprintf(dir, sizeof dir, "%sconfig", install);
+    if (n < 0 || n >= (int)sizeof dir) return 0;
+    if (!ensure_dir(dir)) return 0;
+#ifdef _WIN32
+    n = snprintf(out, cap, "%s\\ui-settings.txt", dir);
+#else
+    n = snprintf(out, cap, "%s/ui-settings.txt", dir);
+#endif
     return n > 0 && (size_t)n < cap;
+}
+
+/* Pre-install-dir location, used once to carry existing settings over. */
+static int legacy_settings_path(char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t wide_home[FC_PATH_CAP];
+    DWORD home_len = GetEnvironmentVariableW(L"APPDATA", wide_home, FC_PATH_CAP);
+    if (!home_len || home_len >= FC_PATH_CAP) return 0;
+    char home_utf8[FC_PATH_CAP];
+    if (!WideCharToMultiByte(CP_UTF8, 0, wide_home, -1, home_utf8, FC_PATH_CAP, NULL, NULL)) return 0;
+    int n = snprintf(out, cap, "%s\\fangcun\\ui-settings.txt", home_utf8);
+#else
+    const char *home = getenv("HOME");
+    if (!home || !*home) return 0;
+    int n = snprintf(out, cap, "%s/.fangcun/ui-settings.txt", home);
+#endif
+    return n > 0 && (size_t)n < cap;
+}
+
+int ui_load_settings_migrating(const char *path, ui_settings *out) {
+    if (!path || !out) return 0;
+    if (ui_load_settings(path, out)) return 1;
+    char legacy[FC_PATH_CAP];
+    if (!legacy_settings_path(legacy, sizeof legacy)) return 0;
+    if (!ui_load_settings(legacy, out)) return 0;
+    ui_save_settings(path, *out);   /* best effort; exit-time save retries */
+    return 1;
 }

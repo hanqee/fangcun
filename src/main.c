@@ -1395,7 +1395,8 @@ int main(void) {
     state.last_message_key = UI_TEXT_COUNT;
     state.preferences = ui_default_settings();
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
-    if (state.preferences_ready) ui_load_settings(state.preferences_path, &state.preferences);
+    if (state.preferences_ready)
+        state.preferences_ready = ui_load_settings_migrating(state.preferences_path, &state.preferences);
     welcome_refresh_branches(&state);
     if (!state.preferences.cc_path[0] && !state.preferences.cxx_path[0] &&
         !state.preferences.cmake_path[0])
