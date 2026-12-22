@@ -9,6 +9,16 @@ typedef enum { UI_THEME_SYSTEM = 0, UI_THEME_LIGHT = 1, UI_THEME_DARK = 2 } ui_t
 typedef enum { FC_AGENT_NONE = 0, FC_AGENT_ANTHROPIC = 1, FC_AGENT_OPENAI = 2, FC_AGENT_CUSTOM = 3 } fc_agent_provider;
 #define UI_GENERATOR_MAX 64
 #define FC_RECENT_MAX 8
+#define FC_MODEL_MAX 8
+/* v12: one configured chat model. provider is never FC_AGENT_NONE here. */
+typedef struct {
+    char name[64];                    /* display name in the panel picker */
+    fc_agent_provider provider;       /* 1 anthropic, 2 openai, 3 custom */
+    char base_url[256];               /* endpoint base, e.g. https://api.example.com/v1 */
+    char api_key[256];                /* user's own key; stored as-is, this machine only */
+    char model[128];                  /* model id sent to the provider */
+    int context_window;               /* token budget; 0 = FC_AGENT_CTX_DEFAULT */
+} fc_model;
 typedef struct {
     ui_language language; ui_theme theme;
     int text_zoom;                    /* default editor scale: -3..5 (10% steps) */
@@ -34,12 +44,11 @@ typedef struct {
     int use_tabs;             /* 1: Tab key inserts a tab character */
     int soft_wrap;            /* 1: fold long lines at the right edge */
     int auto_close_brackets;  /* 1: brackets and quotes insert their pair */
-    /* v10: BYOK Agent configuration; the whole block lives in the install-dir
-       config file. provider 0 = disabled. */
-    fc_agent_provider agent_provider; /* 0 none, 1 anthropic, 2 openai, 3 custom */
-    char agent_base_url[256];         /* custom endpoint base URL; empty = provider default */
-    char agent_api_key[256];          /* user's own key; stored as-is, visible only on this machine */
-    char agent_model[128];             /* model name, e.g. claude-sonnet-4 or gpt-4o */
+    /* v12: BYOK model list; the whole block lives in the install-dir config
+       file. default_model indexes models, -1 when the list is empty. */
+    fc_model models[FC_MODEL_MAX];
+    int model_count;
+    int default_model;
 } ui_settings;
 
 typedef enum {
@@ -107,6 +116,10 @@ typedef enum {
     UI_AGENT_PAGE, UI_AGENT_PROVIDER, UI_AGENT_PROVIDER_ANTHROPIC, UI_AGENT_PROVIDER_OPENAI,
     UI_AGENT_PROVIDER_CUSTOM, UI_AGENT_BASE_URL, UI_AGENT_API_KEY, UI_AGENT_MODEL,
     UI_AGENT_CLEAR_KEY, UI_AGENT_KEY_HINT,
+    UI_AGENT_CONTEXT, UI_AGENT_TRIMMED,
+    UI_MODEL_PAGE, UI_MODEL_ADD, UI_MODEL_NAME, UI_MODEL_IS_DEFAULT, UI_MODEL_SET_DEFAULT,
+    UI_MODEL_EDIT, UI_MODEL_DELETE, UI_MODEL_FORM_SAVE, UI_MODEL_EMPTY_HINT,
+    UI_MODEL_VALIDATE_FAIL,
     UI_TEXT_COUNT
 } ui_text_key;
 

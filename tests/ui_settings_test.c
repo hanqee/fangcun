@@ -276,26 +276,72 @@ int main(int argc, char **argv) {
     v9.font_size = 5;
     assert(!ui_save_settings(path, v9));
 
-    /* v10: Agent fields round-trip; a v9 file upgrades with Agent defaults. */
+    /* v12: the model list round-trips; defaults start empty with no default. */
+    assert(s.model_count == 0 && s.default_model == -1);
     v9 = ui_default_settings();
-    v9.agent_provider = FC_AGENT_CUSTOM;
-    snprintf(v9.agent_base_url, sizeof v9.agent_base_url, "%s", "https://api.deepseek.com/v1");
-    snprintf(v9.agent_api_key, sizeof v9.agent_api_key, "%s", "sk-test-key-with-dashes");
-    snprintf(v9.agent_model, sizeof v9.agent_model, "%s", "deepseek-chat");
+    v9.model_count = 2;
+    v9.default_model = 1;
+    snprintf(v9.models[0].name, sizeof v9.models[0].name, "%s", "本地快速");
+    v9.models[0].provider = FC_AGENT_OPENAI;
+    snprintf(v9.models[0].base_url, sizeof v9.models[0].base_url, "%s", "https://api.openai.com/v1");
+    snprintf(v9.models[0].api_key, sizeof v9.models[0].api_key, "%s", "sk-a");
+    snprintf(v9.models[0].model, sizeof v9.models[0].model, "%s", "gpt-4o-mini");
+    v9.models[0].context_window = 128000;
+    snprintf(v9.models[1].name, sizeof v9.models[1].name, "%s", "深度");
+    v9.models[1].provider = FC_AGENT_ANTHROPIC;
+    v9.models[1].base_url[0] = 0;
+    snprintf(v9.models[1].api_key, sizeof v9.models[1].api_key, "%s", "sk-ant-a");
+    snprintf(v9.models[1].model, sizeof v9.models[1].model, "%s", "claude-sonnet-4");
+    v9.models[1].context_window = 200000;
     assert(ui_save_settings(path, v9));
     assert(ui_load_settings(path, &s));
-    assert(s.agent_provider == FC_AGENT_CUSTOM && !strcmp(s.agent_base_url, v9.agent_base_url) &&
-           !strcmp(s.agent_api_key, v9.agent_api_key) && !strcmp(s.agent_model, v9.agent_model));
-    /* v9 keeps every old field and gains Agent defaults. */
+    assert(s.model_count == 2 && s.default_model == 1 &&
+           !strcmp(s.models[0].name, "本地快速") && !strcmp(s.models[0].api_key, "sk-a") &&
+           s.models[0].context_window == 128000 &&
+           s.models[1].provider == FC_AGENT_ANTHROPIC && !s.models[1].base_url[0] &&
+           !strcmp(s.models[1].model, "claude-sonnet-4"));
+    /* v11 single-Agent config migrates into one default model. */
+    write_bytes(path, "fangcun-ui-v11\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n3\nhttps://api.deepseek.com/v1\nsk-old\ndeepseek-chat\n128000\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.model_count == 1 && s.default_model == 0 &&
+           s.models[0].provider == FC_AGENT_CUSTOM &&
+           !strcmp(s.models[0].base_url, "https://api.deepseek.com/v1") &&
+           !strcmp(s.models[0].api_key, "sk-old") &&
+           !strcmp(s.models[0].model, "deepseek-chat") &&
+           s.models[0].context_window == 128000 &&
+           !strcmp(s.models[0].name, "deepseek-chat"));
+    /* v10 upgrades the same way with the default context window; provider 0
+       simply yields an empty list. */
+    write_bytes(path, "fangcun-ui-v10\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n2\nhttps://x\nsk\nm\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.model_count == 1 && s.models[0].context_window == 0);
+    write_bytes(path, "fangcun-ui-v10\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n0\n\n\n\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.model_count == 0 && s.default_model == -1 && !strcmp(s.font_family, "Sarasa"));
+    /* v9 keeps every old field and gains an empty model list. */
     write_bytes(path, "fangcun-ui-v9\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n");
     assert(ui_load_settings(path, &s));
-    assert(s.agent_provider == FC_AGENT_NONE && !s.agent_base_url[0] && !s.agent_api_key[0] &&
-           !s.agent_model[0] && !strcmp(s.font_family, "Sarasa"));
-    /* v10 refuses an out-of-range provider and a truncated agent block. */
-    write_bytes(path, "fangcun-ui-v10\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n9\nhttps://x\nsk\nm\n");
+    assert(s.model_count == 0 && !strcmp(s.font_family, "Sarasa"));
+    /* v12 refuses a bad count/default pair, a bad provider and a short block. */
+    write_bytes(path, "fangcun-ui-v12\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n2 5\n");
     assert(!ui_load_settings(path, &s));
-    write_bytes(path, "fangcun-ui-v10\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n1\n");
+    write_bytes(path, "fangcun-ui-v12\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n1 0\nn\n9\nu\nk\nm\n1000\n");
     assert(!ui_load_settings(path, &s));
-    puts("PASS: install-dir path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, v10 agent config, invalid fallback");
+    write_bytes(path, "fangcun-ui-v12\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n1 0\nn\n2\nu\nk\nm\n");
+    assert(!ui_load_settings(path, &s));
+    /* Saving refuses an out-of-range model list and a bad default index. */
+    v9 = ui_default_settings();
+    v9.model_count = FC_MODEL_MAX + 1;
+    assert(!ui_save_settings(path, v9));
+    v9 = ui_default_settings();
+    v9.model_count = 1;
+    v9.default_model = 3;
+    assert(!ui_save_settings(path, v9));
+    v9 = ui_default_settings();
+    v9.model_count = 1;
+    v9.default_model = 0;
+    v9.models[0].context_window = 100000001;
+    assert(!ui_save_settings(path, v9));
+    puts("PASS: install-dir path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, v10/v11 agent migration, v12 model list, invalid fallback");
     return 0;
 }

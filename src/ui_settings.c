@@ -81,7 +81,7 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "请输入仓库地址", "请先选择目标文件夹", "未检测到 Git；请先在 工具 → 选项 配置", "克隆失败",
     "目标文件夹已存在",
     "隐藏提交记录", "刷新提交记录", "隐藏提交面板",
-    "Agent", "关闭 Agent", "输入消息…", "发送", "请先在 工具 → 选项 → Agent 中配置服务提供方与密钥", "批准", "拒绝",
+    "Agent", "关闭 Agent", "输入消息…", "发送", "请先在 工具 → 选项 → 模型 中添加大模型并设为默认", "批准", "拒绝",
     "暂存的更改", "未追踪的文件", "暂存", "取消暂存", "全部取消暂存",
     "编辑器", "启动时打开上次项目", "默认编码", "UTF-8", "GBK",
     "默认换行符", "LF (Unix)", "CRLF (Windows)", "显示行号", "行 %d, 列 %d",
@@ -91,7 +91,11 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "%d 空格", "Tab (%d)", "缩进设置…", "Sarasa Fixed SC（内置）",
     "Agent", "服务提供方", "Anthropic 官方", "OpenAI 官方", "OpenAI 兼容端点",
     "接口地址（自定义端点）", "API 密钥", "模型名称", "清除密钥",
-    "密钥明文保存在安装目录 config/ 下，仅本机可见"
+    "密钥明文保存在安装目录 config/ 下，仅本机可见",
+    "上下文窗口（token）", "已省略较早的 %d 条消息",
+    "模型", "+ 添加模型", "显示名称", "默认", "设为默认", "编辑", "删除", "保存模型",
+    "尚未添加大模型：添加并设为默认后即可对话",
+    "模型校验失败：%s"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -158,7 +162,7 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Enter a repository URL first", "Choose a destination folder first", "Git not detected; configure it in Tools > Options first", "Clone failed",
     "The destination folder already exists",
     "Hide commit log", "Refresh commit log", "Hide commit panel",
-    "Agent", "Close Agent", "Type a message...", "Send", "Configure the provider and API key first (Tools > Options > Agent)", "Approve", "Reject",
+    "Agent", "Close Agent", "Type a message...", "Send", "Add a model and set it as default first (Tools > Options > Models)", "Approve", "Reject",
     "Staged Changes", "Untracked Files", "Stage Changes", "Unstage Changes", "Unstage All Changes",
     "Editor", "Open last project on startup", "Default Encoding", "UTF-8", "GBK",
     "Default Line Ending", "LF (Unix)", "CRLF (Windows)", "Show Line Numbers", "Ln %d, Col %d",
@@ -169,7 +173,11 @@ static const char *const en[UI_TEXT_COUNT] = {
     "%d spaces", "Tab (%d)", "Configure Indents…", "Sarasa Fixed SC (bundled)",
     "Agent", "Provider", "Anthropic", "OpenAI", "OpenAI-compatible endpoint",
     "Endpoint URL (custom endpoint)", "API key", "Model", "Clear key",
-    "The key is stored in plain text under the install directory's config/; visible on this machine only"
+    "The key is stored in plain text under the install directory's config/; visible on this machine only",
+    "Context window (tokens)", "Omitted %d earlier messages",
+    "Models", "+ Add model", "Display name", "Default", "Set as default", "Edit", "Delete", "Save model",
+    "No model configured: add one and set it as default to start chatting",
+    "Model check failed: %s"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -196,6 +204,7 @@ ui_settings ui_default_settings(void) {
     s.tab_size = 4;
     s.soft_wrap = 1;
     s.auto_close_brackets = 1;
+    s.default_model = -1;
     return s;
 }
 
@@ -256,7 +265,10 @@ int ui_load_settings(const char *path, ui_settings *out) {
 
     /* v4: values..generator. v5: + toolchain dirs. v6: + git line and dirs.
        v7: + trailing recent-folder lines. v8: + editor behavior line.
-       v9: + font family line. v10: + four Agent configuration lines. */
+       v9: + font family line. v10: + four Agent configuration lines.
+       v11: + Agent context window line. v12: Agent lines become a model list
+       ("count default" line plus six lines per model); v10/v11 upgrade by
+       migrating the single Agent config into one model entry. */
     char *cursor = data;
     char *header = next_line(&cursor);
     int ver = 0;
@@ -267,6 +279,8 @@ int ui_load_settings(const char *path, ui_settings *out) {
     else if (header && !strcmp(header, "fangcun-ui-v8")) ver = 7;
     else if (header && !strcmp(header, "fangcun-ui-v9")) ver = 8;
     else if (header && !strcmp(header, "fangcun-ui-v10")) ver = 9;
+    else if (header && !strcmp(header, "fangcun-ui-v11")) ver = 10;
+    else if (header && !strcmp(header, "fangcun-ui-v12")) ver = 11;
     if (ver) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
@@ -322,23 +336,73 @@ int ui_load_settings(const char *path, ui_settings *out) {
                 if (!family || strlen(family) >= sizeof out->font_family) return 0;
                 snprintf(out->font_family, sizeof out->font_family, "%s", family);
             }
-            if (ver >= 9) {
-                /* v10 block: provider, base URL, key, model — four lines. */
+            if (ver == 9 || ver == 10) {
+                /* v10/v11 single-Agent config: migrate into one model entry. */
                 char *provider_line = next_line(&cursor);
                 char *base = next_line(&cursor);
                 char *key = next_line(&cursor);
                 char *model = next_line(&cursor);
+                int cw = 0;
                 if (!provider_line || !base || !key || !model) return 0;
                 int provider;
                 if (sscanf(provider_line, "%d", &provider) != 1 ||
                     provider < FC_AGENT_NONE || provider > FC_AGENT_CUSTOM) return 0;
-                if (strlen(base) >= sizeof out->agent_base_url ||
-                    strlen(key) >= sizeof out->agent_api_key ||
-                    strlen(model) >= sizeof out->agent_model) return 0;
-                out->agent_provider = (fc_agent_provider)provider;
-                snprintf(out->agent_base_url, sizeof out->agent_base_url, "%s", base);
-                snprintf(out->agent_api_key, sizeof out->agent_api_key, "%s", key);
-                snprintf(out->agent_model, sizeof out->agent_model, "%s", model);
+                if (strlen(base) >= sizeof out->models[0].base_url ||
+                    strlen(key) >= sizeof out->models[0].api_key ||
+                    strlen(model) >= sizeof out->models[0].model) return 0;
+                if (ver >= 10) {
+                    char *ctx = next_line(&cursor);
+                    if (!ctx || sscanf(ctx, "%d", &cw) != 1 ||
+                        cw < 0 || cw > 100000000) return 0;
+                }
+                if (provider != FC_AGENT_NONE) {
+                    fc_model *m = &out->models[0];
+                    memset(m, 0, sizeof *m);
+                    snprintf(m->name, sizeof m->name, "%s", model[0] ? model : "Agent");
+                    m->provider = (fc_agent_provider)provider;
+                    snprintf(m->base_url, sizeof m->base_url, "%s", base);
+                    snprintf(m->api_key, sizeof m->api_key, "%s", key);
+                    snprintf(m->model, sizeof m->model, "%s", model);
+                    m->context_window = cw;
+                    out->model_count = 1;
+                    out->default_model = 0;
+                }
+            } else if (ver >= 11) {
+                /* v12: "count default" line, then six lines per model. */
+                char *counts = next_line(&cursor);
+                int count = 0, def = -1;
+                if (!counts || sscanf(counts, "%d %d", &count, &def) != 2 ||
+                    count < 0 || count > FC_MODEL_MAX ||
+                    (count == 0 && def != -1) ||
+                    (count > 0 && (def < 0 || def >= count))) return 0;
+                for (int i = 0; i < count; i++) {
+                    char *name = next_line(&cursor);
+                    char *pl = next_line(&cursor);
+                    char *base = next_line(&cursor);
+                    char *key = next_line(&cursor);
+                    char *model = next_line(&cursor);
+                    char *ctxl = next_line(&cursor);
+                    int provider = 0, cw = 0;
+                    if (!name || !pl || !base || !key || !model || !ctxl ||
+                        sscanf(pl, "%d", &provider) != 1 ||
+                        sscanf(ctxl, "%d", &cw) != 1 ||
+                        provider < FC_AGENT_ANTHROPIC || provider > FC_AGENT_CUSTOM ||
+                        cw < 0 || cw > 100000000 ||
+                        strlen(name) >= sizeof out->models[0].name ||
+                        strlen(base) >= sizeof out->models[0].base_url ||
+                        strlen(key) >= sizeof out->models[0].api_key ||
+                        strlen(model) >= sizeof out->models[0].model) return 0;
+                    fc_model *m = &out->models[i];
+                    memset(m, 0, sizeof *m);
+                    snprintf(m->name, sizeof m->name, "%s", name);
+                    m->provider = (fc_agent_provider)provider;
+                    snprintf(m->base_url, sizeof m->base_url, "%s", base);
+                    snprintf(m->api_key, sizeof m->api_key, "%s", key);
+                    snprintf(m->model, sizeof m->model, "%s", model);
+                    m->context_window = cw;
+                }
+                out->model_count = count;
+                out->default_model = count ? def : -1;
             }
         }
         if (ver >= 5) {
@@ -411,9 +475,16 @@ int ui_save_settings(const char *path, ui_settings settings) {
     if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
         strchr(settings.cmake_path, '\n') || strchr(settings.git_path, '\n') ||
         strchr(settings.generator, '\n')) return 0;
-    if (strchr(settings.agent_base_url, '\n') || strchr(settings.agent_api_key, '\n') ||
-        strchr(settings.agent_model, '\n')) return 0;
-    if (settings.agent_provider < FC_AGENT_NONE || settings.agent_provider > FC_AGENT_CUSTOM) return 0;
+    if (settings.model_count < 0 || settings.model_count > FC_MODEL_MAX ||
+        settings.default_model >= settings.model_count ||
+        settings.default_model < (settings.model_count ? 0 : -1)) return 0;
+    for (int i = 0; i < settings.model_count; i++) {
+        const fc_model *m = &settings.models[i];
+        if (m->provider < FC_AGENT_ANTHROPIC || m->provider > FC_AGENT_CUSTOM) return 0;
+        if (m->context_window < 0 || m->context_window > 100000000) return 0;
+        if (strchr(m->name, '\n') || strchr(m->base_url, '\n') ||
+            strchr(m->api_key, '\n') || strchr(m->model, '\n')) return 0;
+    }
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
         if (strchr(settings.toolchain_dirs[i], '\n')) return 0;
     for (int i = 0; i < settings.recent_count; i++)
@@ -425,7 +496,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v10\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d %d %d %d %d %d\n%s\n",
+    int ok = fprintf(f, "fangcun-ui-v12\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d %d %d %d %d %d\n%s\n",
                      settings.language,
                      settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
                      settings.cmake_path, settings.git_path, settings.generator,
@@ -434,9 +505,13 @@ int ui_save_settings(const char *path, ui_settings settings) {
                      settings.font_size, settings.tab_size, settings.use_tabs,
                      settings.soft_wrap, settings.auto_close_brackets,
                      settings.font_family) > 0;
-    ok = ok && fprintf(f, "%d\n%s\n%s\n%s\n", (int)settings.agent_provider,
-                       settings.agent_base_url, settings.agent_api_key,
-                       settings.agent_model) > 0;
+    ok = ok && fprintf(f, "%d %d\n", settings.model_count,
+                       settings.model_count ? settings.default_model : -1) > 0;
+    for (int i = 0; ok && i < settings.model_count; i++)
+        ok = fprintf(f, "%s\n%d\n%s\n%s\n%s\n%d\n", settings.models[i].name,
+                     (int)settings.models[i].provider, settings.models[i].base_url,
+                     settings.models[i].api_key, settings.models[i].model,
+                     settings.models[i].context_window) > 0;
     for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
         ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
     for (int i = 0; ok && i < settings.recent_count; i++)
