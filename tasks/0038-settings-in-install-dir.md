@@ -42,6 +42,13 @@
 - 若安装目录只读（如 Windows Program Files 且无写权限），保存设置会失败并打印错误；发行时应安装到用户可写目录，或在只读场景下降级提示。
 - `user/` 目录暂无数据可存（最近项目列表属于配置，随设置文件存放），待出现真正的用户数据时再创建。
 
+## 提交与推送
+
+- `7cd01bb` refactor(toolchain): 抽取 fc_install_dir 供安装目录解析复用（toolchain.c/h、font_support.c、Makefile）
+- `76f16b0` feat(settings): 设置文件迁移到安装目录 config 并自动迁移旧配置（ui_settings.c/h、main.c、ui_settings_test.c）
+- `4a54c65` docs: 说明设置文件新位置并记录迁移任务（README.md、tasks/0038）
+- 三远端推送均成功（fast-forward `6c19f2e..4a54c65`）：origin(GitHub)、gitee、gitcode，目标分支 main，最终哈希 4a54c65。
+
 ## 外部参考（如适用）
 
 - 无。
