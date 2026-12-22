@@ -93,9 +93,14 @@ typedef struct {
     bool git_diff_loaded;
     bool git_init_dialog_open;
     int editor_line, editor_column; /* caret of the active editor, for the status bar */
+    int wrap_view;               /* View-menu soft wrap override: -1 follows settings */
 } app_state;
 
 #define T(a, key) ui_text((a)->preferences.language, (key))
+
+static int wrap_active(const app_state *a) {
+    return a->wrap_view >= 0 ? a->wrap_view : a->preferences.soft_wrap;
+}
 
 static float text_scale(const app_state *a) { return 1.0f + 0.1f * a->text_zoom_step; }
 
@@ -1358,6 +1363,7 @@ int main(void) {
         !state.preferences.cmake_path[0])
         rescan_toolchains(&state);
     state.text_zoom_step = state.preferences.text_zoom;
+    state.wrap_view = -1;   /* the View-menu toggle starts by following settings */
     /* Test hook: a screenshot run can force a page/kind for visual smoke. */
     if (getenv("FC_SMOKE_PAGE")) {
         switch (getenv("FC_SMOKE_PAGE")[0]) {
@@ -1396,6 +1402,7 @@ int main(void) {
             return 1;
         }
         apply_text_scale(&state, cui_app_ui(wapp));
+        fc_editor_font_apply(cui_app_ui(wapp), state.preferences.font_family);
         state.welcome_page = true;
         cui_app_set_frame_callback(wapp, draw_frame, NULL);
         while (cui_app_frame(wapp)) {
@@ -1425,6 +1432,7 @@ int main(void) {
         return 1;
     }
     apply_text_scale(&state, cui_app_ui(app));
+    fc_editor_font_apply(cui_app_ui(app), state.preferences.font_family);
     fc_shortcut_attach(cui_app_ui(app), &state.shortcuts);
     cui_app_set_frame_callback(app, draw_frame, NULL);
 
@@ -1454,6 +1462,7 @@ int main(void) {
                 return 1;
             }
             apply_text_scale(&state, cui_app_ui(new_app));
+            fc_editor_font_apply(cui_app_ui(new_app), state.preferences.font_family);
             fc_shortcut_attach(cui_app_ui(new_app), &state.shortcuts);
             cui_app_set_frame_callback(new_app, draw_frame, NULL);
             cui_app_destroy(app);
@@ -1540,6 +1549,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     set_text_zoom(&state, ui, state.text_zoom_step - 1);
                 if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = hint_zoom_reset))
                     set_text_zoom(&state, ui, 0);
+                cui_menu_separator(ui);
+                /* OpenIDEA: soft wrap toggles here without persisting the choice */
+                if (cui_menu_item(ui, T(&state, UI_SOFT_WRAP_LABEL), .checked = wrap_active(&state) != 0))
+                    state.wrap_view = wrap_active(&state) ? 0 : 1;
             }
             cui_menu_bar_menu(ui, T(&state, UI_WINDOW_MENU)) {
                 if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) switch_tab(&state, 1);
@@ -1671,7 +1684,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                             cui_code_editor_result edit = cui_code_editor(ui, "source",
                                 tab->doc.text, sizeof tab->doc.text,
                                 .lang = fc_editor_lang(tab->doc.language), .height = -1,
-                                .size = 13.0f,
+                                .size = (float)state.preferences.font_size,
+                                .tab_size = state.preferences.tab_size,
+                                .use_tabs = state.preferences.use_tabs != 0,
+                                .wrap = wrap_active(&state) != 0,
+                                .auto_close = state.preferences.auto_close_brackets != 0,
                                 .no_line_numbers = !state.preferences.show_line_numbers);
                             if (edit.changed) tab->doc.dirty = 1;
                             if (edit.refused) message_text(&state, UI_EDITOR_LIMIT);
@@ -1713,7 +1730,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         cui_code_editor_result edit = cui_code_editor(ui, "source",
                             tab->doc.text, sizeof tab->doc.text,
                             .lang = fc_editor_lang(tab->doc.language), .height = -1,
-                            .size = 13.0f,
+                            .size = (float)state.preferences.font_size,
+                            .tab_size = state.preferences.tab_size,
+                            .use_tabs = state.preferences.use_tabs != 0,
+                            .wrap = wrap_active(&state) != 0,
+                            .auto_close = state.preferences.auto_close_brackets != 0,
                             .no_line_numbers = !state.preferences.show_line_numbers);
                         if (edit.changed) tab->doc.dirty = 1;
                         if (edit.refused) message_text(&state, UI_EDITOR_LIMIT);
@@ -1772,6 +1793,36 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
                 cui_status_bar_text(ui, tab->doc.encoding == FC_ENC_GBK ? "GBK" : "UTF-8");
                 cui_status_bar_text(ui, tab->doc.eol == FC_EOL_CRLF ? "CRLF" : "LF");
+                {   /* indent widget (OpenIDEA): shows the mode, click for quick choices */
+                    char ind[48];
+                    snprintf(ind, sizeof ind,
+                             state.preferences.use_tabs ? T(&state, UI_INDENT_TAB)
+                                                        : T(&state, UI_INDENT_SPACES),
+                             state.preferences.tab_size);
+                    cui_menu(ui, ind, .variant = CUI_BUTTON_GHOST) {
+                        const int presets[] = { 2, 4, 8 };
+                        for (int i = 0; i < 3; i++) {
+                            char b[48];
+                            snprintf(b, sizeof b, T(&state, UI_INDENT_SPACES), presets[i]);
+                            if (cui_menu_item(ui, b, .checked = !state.preferences.use_tabs &&
+                                                      state.preferences.tab_size == presets[i])) {
+                                state.preferences.use_tabs = 0;
+                                state.preferences.tab_size = presets[i];
+                                persist_preferences(&state);
+                            }
+                        }
+                        bool ut = state.preferences.use_tabs != 0;
+                        if (cui_menu_item(ui, T(&state, UI_USE_TABS_LABEL), .checked = ut)) {
+                            state.preferences.use_tabs = !ut;
+                            persist_preferences(&state);
+                        }
+                        cui_menu_separator(ui);
+                        if (cui_menu_item(ui, T(&state, UI_INDENT_CONFIGURE))) {
+                            open_options(&state);
+                            state.options_page = 2;
+                        }
+                    }
+                }
                 if (tab->execution.compile_exit >= 0) {
                     char buf[64];
                     snprintf(buf, sizeof buf, T(&state, UI_COMPILE_STATUS), tab->execution.compile_exit);
@@ -2135,7 +2186,77 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 }
                             }
                         } else {
-                            /* 编辑器页：改动即持久化，与外观页同一模式。 */
+                            /* 编辑器页：改动即生效并持久化，与外观页同一模式。
+                               分区对齐 OpenIDEA：字体 / Tab 和缩进 / 输入 / 显示。 */
+                            cui_text_ex(ui, T(&state, UI_SECTION_FONT),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            fc_mono_font mfonts[8];
+                            int mn = fc_mono_fonts(mfonts, 8);
+                            static char font_names[10][64];
+                            const char *font_items[10];
+                            int font_count = 0;
+                            snprintf(font_names[0], sizeof font_names[0], "%s",
+                                     T(&state, UI_FONT_BUNDLED_LABEL));
+                            font_items[font_count++] = font_names[0];
+                            for (int i = 0; i < mn && font_count < 10; i++) {
+                                if (!strcmp(mfonts[i].name, "Sarasa Fixed SC")) continue;
+                                snprintf(font_names[font_count], sizeof font_names[0],
+                                         "%s", mfonts[i].name);
+                                font_items[font_count++] = font_names[font_count - 1];
+                            }
+                            int sel = 0;
+                            for (int i = 1; i < font_count; i++)
+                                if (!strcmp(font_items[i], state.preferences.font_family))
+                                    sel = i;
+                            if (cui_select(ui, "options-font", font_items, font_count, &sel,
+                                           .width = CUI_FILL)) {
+                                if (sel == 0) state.preferences.font_family[0] = 0;
+                                else snprintf(state.preferences.font_family,
+                                              sizeof state.preferences.font_family, "%s",
+                                              font_items[sel]);
+                                fc_editor_font_apply(ui, state.preferences.font_family);
+                                persist_preferences(&state);
+                            }
+                            if (cui_step_slider(ui, T(&state, UI_FONT_SIZE_LABEL),
+                                                &state.preferences.font_size, 6, 72)
+                                & CUI_WELL_CHANGED)
+                                persist_preferences(&state);
+                            cui_text_ex(ui, T(&state, UI_SECTION_TABS),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            if (cui_step_slider(ui, T(&state, UI_TAB_WIDTH_LABEL),
+                                                &state.preferences.tab_size, 1, 16)
+                                & CUI_WELL_CHANGED)
+                                persist_preferences(&state);
+                            {
+                                bool ut = state.preferences.use_tabs != 0;
+                                if (cui_switch(ui, T(&state, UI_USE_TABS_LABEL), &ut)) {
+                                    state.preferences.use_tabs = ut;
+                                    persist_preferences(&state);
+                                }
+                            }
+                            cui_text_ex(ui, T(&state, UI_SECTION_INPUT),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            {
+                                bool ac = state.preferences.auto_close_brackets != 0;
+                                if (cui_switch(ui, T(&state, UI_AUTO_CLOSE_LABEL), &ac)) {
+                                    state.preferences.auto_close_brackets = ac;
+                                    persist_preferences(&state);
+                                }
+                            }
+                            cui_text_ex(ui, T(&state, UI_SECTION_DISPLAY),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            {
+                                bool sw = state.preferences.soft_wrap != 0;
+                                if (cui_switch(ui, T(&state, UI_SOFT_WRAP_LABEL), &sw)) {
+                                    state.preferences.soft_wrap = sw;
+                                    state.wrap_view = -1;   /* settings win again */
+                                    persist_preferences(&state);
+                                }
+                            }
                             bool v = state.preferences.show_line_numbers != 0;
                             if (cui_switch(ui, T(&state, UI_SHOW_LINE_NUMBERS), &v)) {
                                 state.preferences.show_line_numbers = v;

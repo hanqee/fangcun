@@ -94,6 +94,10 @@ int main(void) {
     state.editor_ratio = 0.72f;
     new_file(&state, FC_C);
     check(1, 0, 0, 1200, 780);
+    {   /* status bar indent widget renders with the default tab size */
+        cui_rect r;
+        assert(rect_for_text("4 空格", &r) && r.w > 0);
+    }
     float open_tab_x = tab_rect().x;
     click_entry();
     assert(!state.project_panel_visible);
