@@ -13,7 +13,8 @@ typedef enum { FC_ENC_UTF8 = 0, FC_ENC_GBK = 1 } fc_encoding;
 typedef enum { FC_EOL_LF = 0, FC_EOL_CRLF = 1 } fc_eol;
 typedef enum { FC_OK, FC_INVALID, FC_IO, FC_CONFLICT, FC_TOO_LARGE,
                FC_TOOL_MISSING, FC_COMPILE_FAILED, FC_RUN_FAILED,
-               FC_TIMED_OUT, FC_CMAKE_MISSING, FC_UNSUPPORTED } fc_result;
+               FC_TIMED_OUT, FC_CMAKE_MISSING, FC_UNSUPPORTED,
+               FC_CANCELLED } fc_result; /* ui_result_text maps by value: append-only */
 
 typedef struct {
     char path[FC_PATH_CAP];

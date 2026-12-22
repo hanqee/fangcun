@@ -337,6 +337,7 @@ const char *fc_result_name(fc_result result) {
     case FC_TIMED_OUT: return "Timed out";
     case FC_CMAKE_MISSING: return "CMake missing; configure its path in settings";
     case FC_UNSUPPORTED: return "This build/run backend is not implemented on this OS";
+    case FC_CANCELLED: return "Cancelled";
     }
     return "Unknown result";
 }

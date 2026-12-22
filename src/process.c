@@ -26,7 +26,9 @@ static long long now_ms(void) {
 
 static fc_result posix_spawn_capture(const char *file, char *const argv[], const char *cwd,
                                      char *output, size_t cap, int timeout_ms, int *exit_code,
-                                     int *tool_missing) {
+                                     int *tool_missing, const volatile int *cancel,
+                                     void (*on_chunk)(const char *data, size_t len, void *user),
+                                     void *user) {
     *tool_missing = 0;
     int p[2];
     if (pipe(p)) return FC_IO;
@@ -55,6 +57,7 @@ static fc_result posix_spawn_capture(const char *file, char *const argv[], const
         char chunk[2048];
         ssize_t count;
         while ((count = read(p[0], chunk, sizeof chunk)) > 0) {
+            if (on_chunk) on_chunk(chunk, (size_t)count, user);
             size_t room = cap - 1 - len;
             size_t copy = (size_t)count < room ? (size_t)count : room;
             memcpy(output + len, chunk, copy);
@@ -67,6 +70,13 @@ static fc_result posix_spawn_capture(const char *file, char *const argv[], const
             else if (w < 0) { close(p[0]); return FC_IO; }
         }
         if (count == 0 && reaped) break;
+        if (cancel && *cancel) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            if (!reaped) waitpid(pid, &status, 0);
+            close(p[0]);
+            return FC_CANCELLED;
+        }
         if (now_ms() >= end) {
             kill(-pid, SIGKILL);
             kill(pid, SIGKILL);
@@ -87,10 +97,20 @@ static fc_result posix_spawn_capture(const char *file, char *const argv[], const
     return FC_OK;
 }
 
+fc_result fc_process_run_live(const char *file, char *const argv[], const char *cwd,
+                              char *output, size_t cap, int timeout_ms, int *exit_code,
+                              int *tool_missing, const volatile int *cancel,
+                              void (*on_chunk)(const char *data, size_t len, void *user),
+                              void *user) {
+    return posix_spawn_capture(file, argv, cwd, output, cap, timeout_ms, exit_code, tool_missing,
+                               cancel, on_chunk, user);
+}
+
 fc_result fc_process_run(const char *file, char *const argv[], const char *cwd,
                          char *output, size_t cap, int timeout_ms, int *exit_code,
                          int *tool_missing) {
-    return posix_spawn_capture(file, argv, cwd, output, cap, timeout_ms, exit_code, tool_missing);
+    return fc_process_run_live(file, argv, cwd, output, cap, timeout_ms, exit_code, tool_missing,
+                               NULL, NULL, NULL);
 }
 
 #else /* _WIN32 */
@@ -145,7 +165,9 @@ static int fc_command(wchar_t *cmd, size_t cap, const wchar_t *const *args) {
 
 static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd,
                            char *out, size_t cap, int timeout_ms, int *exit_code,
-                           int *tool_missing) {
+                           int *tool_missing, const volatile int *cancel,
+                           void (*on_chunk)(const char *data, size_t len, void *user),
+                           void *user) {
     *tool_missing = 0;
     wchar_t command[FC_PATH_CAP * 3];
     if (!fc_command(command, sizeof command / sizeof *command, args)) return FC_INVALID;
@@ -219,11 +241,13 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd,
             result = FC_IO; break;
         }
         if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 && !available) break;
+        if (cancel && *cancel) { result = FC_CANCELLED; break; }
         if (GetTickCount64() >= deadline) { result = FC_TIMED_OUT; break; }
         if (available) {
             char chunk[2048]; DWORD got = 0;
             DWORD want = available < sizeof chunk ? available : sizeof chunk;
             if (!ReadFile(read_pipe, chunk, want, &got, NULL)) { result = FC_IO; break; }
+            if (on_chunk && got) on_chunk(chunk, got, user);
             size_t room = cap - 1 - len, copy = got < room ? got : room;
             memcpy(out + len, chunk, copy); len += copy; out[len] = 0;
             continue;
@@ -252,9 +276,11 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd,
     return result;
 }
 
-fc_result fc_process_run(const char *file, char *const argv[], const char *cwd,
-                         char *output, size_t cap, int timeout_ms, int *exit_code,
-                         int *tool_missing) {
+fc_result fc_process_run_live(const char *file, char *const argv[], const char *cwd,
+                              char *output, size_t cap, int timeout_ms, int *exit_code,
+                              int *tool_missing, const volatile int *cancel,
+                              void (*on_chunk)(const char *data, size_t len, void *user),
+                              void *user) {
     if (!file || !*file || !argv || !argv[0]) return FC_INVALID;
     *exit_code = -1;
     *tool_missing = 0;
@@ -277,10 +303,17 @@ fc_result fc_process_run(const char *file, char *const argv[], const char *cwd,
     }
     if (result == FC_OK)
         result = win_spawn((const wchar_t *const *)wide_argv, wide_cwd, output, cap, timeout_ms,
-                           exit_code, tool_missing);
+                           exit_code, tool_missing, cancel, on_chunk, user);
     for (size_t i = 0; i < converted; ++i) free(wide_argv[i]);
     free(wide_argv);
     free(wide_cwd);
     return result;
+}
+
+fc_result fc_process_run(const char *file, char *const argv[], const char *cwd,
+                         char *output, size_t cap, int timeout_ms, int *exit_code,
+                         int *tool_missing) {
+    return fc_process_run_live(file, argv, cwd, output, cap, timeout_ms, exit_code, tool_missing,
+                               NULL, NULL, NULL);
 }
 #endif
