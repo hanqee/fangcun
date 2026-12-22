@@ -59,7 +59,7 @@
 - 真实服务商端到端（发送→流式→批准工具→回填→续流）待用户配置密钥后手动验证。
 - API key 明文存安装目录 config（单用户本地场景；文档告知用户）。
 - 会话历史无上限截断策略（超长对话可能超出请求体预期），后续加滚动窗口。
-- 尚未提交 git；待用户批准后按职责分组提交（feat(agent) / feat(ide) / feat(settings) / test(agent) / build(Makefile)），不涉及本任务之外的并发改动文件。
+- 已提交（2026-12-22，main 分支）：`6463ee5` chore(deps) 引入 cJSON、`a9eb3d4` feat(settings) v10、`9cee8f9` feat(agent) 核心、`7c1ab30` feat(ide) 面板集成、`9258425` docs(tasks) 本记录。三远端均已推送 `a3c76f0..9258425`：origin（GitHub hanqee/fangcun）、gitee（azureroots/fangcun）、gitcode（azureroots/fangcun），GitCode 钩子检查 PASSED。
 
 ## 外部参考（如适用）
 
