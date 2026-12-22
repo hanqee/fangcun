@@ -54,10 +54,10 @@ $(BUILD)/project.o: src/project.c src/project.h src/process.h src/single_file.h 
 $(BUILD)/process.o: src/process.c src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/process.c -o $@
 
-$(BUILD)/ui_settings.o: src/ui_settings.c src/ui_settings.h src/single_file.h | $(BUILD)
+$(BUILD)/ui_settings.o: src/ui_settings.c src/ui_settings.h src/single_file.h src/toolchain.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/ui_settings.c -o $@
 
-$(BUILD)/font_support.o: src/font_support.c src/font_support.h src/single_file.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/font_support.o: src/font_support.c src/font_support.h src/single_file.h src/toolchain.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/font_support.c -o $@
 
 $(BUILD)/shortcuts.o: src/shortcuts.c src/shortcuts.h $(CUI)/cui.h | $(BUILD)

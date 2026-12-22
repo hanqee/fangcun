@@ -18,10 +18,10 @@
 
 #define FC_DIRS_MAX 256
 
-/* The bundled convention: <directory of the running executable>/compilers.
-   Packagers and users drop unpacked toolchains here so they are discovered
-   without configuration. */
-int fc_toolchain_bundled_root(char *out, size_t cap) {
+/* The Fangcun install directory: the directory of the running executable.
+   Configuration and user data live under here (config/, user/) so nothing is
+   written outside the install directory. */
+int fc_install_dir(char *out, size_t cap) {
 #ifdef _WIN32
     wchar_t wide[FC_PATH_CAP];
     DWORD n = GetModuleFileNameW(NULL, wide, FC_PATH_CAP);
@@ -37,9 +37,20 @@ int fc_toolchain_bundled_root(char *out, size_t cap) {
     char *slash = strrchr(out, '/'), *back = strrchr(out, '\\');
     if (back && (!slash || back > slash)) slash = back;
     if (!slash) return 0;
-    size_t used = (size_t)(slash + 1 - out);
+    slash[1] = 0;
+    return 1;
+}
+
+/* The bundled convention: <install directory>/compilers.
+   Packagers and users drop unpacked toolchains here so they are discovered
+   without configuration. */
+int fc_toolchain_bundled_root(char *out, size_t cap) {
+    char dir[FC_PATH_CAP];
+    if (!fc_install_dir(dir, sizeof dir)) return 0;
+    size_t used = strlen(dir);
     if (used + sizeof "compilers" > cap) return 0;
-    memcpy(slash + 1, "compilers", sizeof "compilers");
+    memcpy(dir + used, "compilers", sizeof "compilers");
+    memcpy(out, dir, used + sizeof "compilers");
     return 1;
 }
 

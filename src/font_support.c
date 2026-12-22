@@ -1,4 +1,5 @@
 #include "font_support.h"
+#include "toolchain.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,33 +7,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#else
-#include <limits.h>
-#include <mach-o/dyld.h>
 #endif
 
 #define SARASA_NAME "SarasaFixedSC-Regular.ttf"
 static cui_font sarasa_font = -1;   /* set by fc_font_setup; CJK fallback for MONO */
-
-static int executable_dir(char *out, size_t cap) {
-#ifdef _WIN32
-    wchar_t wide[FC_PATH_CAP];
-    DWORD n = GetModuleFileNameW(NULL, wide, FC_PATH_CAP);
-    if (!n || n >= FC_PATH_CAP) return 0;
-    int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)cap, NULL, NULL);
-    if (!size) return 0;
-#else
-    char path[FC_PATH_CAP];
-    uint32_t n = sizeof path;
-    if (_NSGetExecutablePath(path, &n) || strlen(path) >= cap) return 0;
-    memcpy(out, path, strlen(path) + 1);
-#endif
-    char *slash = strrchr(out, '/'), *back = strrchr(out, '\\');
-    if (back && (!slash || back > slash)) slash = back;
-    if (!slash) return 0;
-    slash[1] = 0;
-    return 1;
-}
 
 /* CUI's file loader uses fopen; on Windows use a wide OS path to read UTF-8
    executable directories (including user names with Han characters). */
@@ -66,7 +44,7 @@ static cui_font load_relative(cui_ctx *ui, const char *dir, const char *relative
 fc_font_source fc_font_setup(cui_ctx *ui) {
     char dir[FC_PATH_CAP];
     cui_font font = -1;
-    if (executable_dir(dir, sizeof dir))
+    if (fc_install_dir(dir, sizeof dir))
         font = load_relative(ui, dir, "assets/fonts/" SARASA_NAME);
     if (font < 0) return FC_FONT_MISSING;
     sarasa_font = font;
@@ -108,7 +86,7 @@ int fc_mono_fonts(fc_mono_font *out, int cap) {
     const char *w = getenv("WINDIR");
     snprintf(winroot, sizeof winroot, "%s\\Fonts\\", w && *w ? w : "C:\\Windows");
 #endif
-    if (executable_dir(sarasa, sizeof sarasa)) {
+    if (fc_install_dir(sarasa, sizeof sarasa)) {
         size_t n = strlen(sarasa);
         if (n + strlen("/assets/fonts/" SARASA_NAME) < sizeof sarasa) {
             memcpy(sarasa + n, "assets/fonts/" SARASA_NAME, strlen("assets/fonts/" SARASA_NAME) + 1);

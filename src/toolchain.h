@@ -40,8 +40,12 @@ void fc_toolchain_detect(fc_toolchains *out);
    on PATH. */
 void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, int extra_count);
 
-/* The bundled convention directory: <directory of the running executable>/compilers.
-   Returns 1 and fills out when the executable directory could be resolved. */
+/* The bundled convention directory: <install directory>/compilers.
+   Returns 1 and fills out when the install directory could be resolved. */
 int fc_toolchain_bundled_root(char *out, size_t cap);
+
+/* The Fangcun install directory (directory of the running executable).
+   Returns 1 and fills out when it could be resolved. */
+int fc_install_dir(char *out, size_t cap);
 
 #endif
