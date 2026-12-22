@@ -22017,6 +22017,13 @@ typedef struct {
     bool pend_sel, pend_goto, pend_find, init;
     int pend_a, pend_c, pend_line, pend_col;
     float focus_t;
+    /* soft-wrap cache, owned pointers freed by the state destructor:
+       one frame per edit, keyed by the buffer contents */
+    int *w_cnt;               /* visual rows per logical line (w_n entries) */
+    int *w_off;               /* prefix sums, w_n + 1 entries (w_off[w_n] = total rows) */
+    int *w_ls;                /* line starts at cache time (w_n + 1 entries) */
+    char *w_buf;              /* buffer contents at cache time (w_len + 1 bytes) */
+    int w_n, w_len, w_cap, w_cols, w_bcap;
 } cui__ed_state;
 
 /* One frame of editing: the caller's buffer and the line index. */
@@ -22029,6 +22036,10 @@ typedef struct {
     int *ls, nl, maxlen;        /* line starts (ls[nl] = len + 1), count, longest line in bytes */
     int tab;
     bool use_tabs, ro;
+    bool wrap, auto_close;    /* options for this frame */
+    int wrap_cols;            /* cells per visual row, valid when wrap */
+    const int *voff, *wcnt;   /* visual-row prefix sums and per-line rows, valid when wrap */
+    int vrows;                /* total visual rows, valid when wrap */
     bool changed, refused, reveal, center;
 } cui__ed;
 
@@ -22123,6 +22134,150 @@ static int cui__ed_first_text(const cui__ed *E, int line) {
     int i = E->ls[line], e = cui__ed_end(E, line);
     while (i < e && (E->buf[i] == ' ' || E->buf[i] == '\t')) i++;
     return i;
+}
+
+/* ---- soft wrap ----
+ * A logical line folds into visual rows at a running cell width: row k starts at
+ * byte bts[k] and at running column cls[k] (cls[0] = 0). Within a row the local
+ * column is (running column - cls[k]), so tabs keep their whole-line stops and
+ * caret columns stay consistent with the unwrapped model. */
+
+/* Fills the fold boundaries of s[ls,le) at width cols: bts/cls get n + 1 entries
+ * (the last is le and the line's final column). A character too wide for a row of
+ * its own stays on it (rows may exceed cols only then). cap bounds n. */
+static int cui__ed_wrap_line(const char *s, int ls, int le, int tab, int cols, int cap,
+                             int *bts, int *cls) {
+    int n = 1, i = ls, c = 0;
+    bts[0] = ls; cls[0] = 0;
+    while (i < le) {
+        int a, j;
+        if (s[i] == '\t') { a = (c / tab + 1) * tab - c; j = i + 1; }
+        else { a = cui__ed_cell_at(s, le, i); j = cui__utf8_next(s, le, i); }
+        if (c + a > cls[n - 1] + cols && c > cls[n - 1] && n < cap) {
+            bts[n] = i; cls[n] = c; n++;
+        }
+        c += a; i = j;
+    }
+    bts[n] = le; cls[n] = c;
+    return n;
+}
+
+/* Rows a logical line folds into at width cols (the count only). */
+static int cui__ed_wrap_rows(const char *s, int ls, int le, int tab, int cols) {
+    int rows = 1, i = ls, c = 0, base = 0;
+    while (i < le) {
+        int a, j;
+        if (s[i] == '\t') { a = (c / tab + 1) * tab - c; j = i + 1; }
+        else { a = cui__ed_cell_at(s, le, i); j = cui__utf8_next(s, le, i); }
+        if (c + a > base + cols && c > base) { rows++; base = c; }
+        c += a; i = j;
+    }
+    return rows;
+}
+
+/* The visual row holding running column cc (a column equal to a fold start
+ * reads as the end of the row above). */
+static int cui__ed_wrap_seg_at_col(const char *s, int ls, int le, int tab, int cols, int cc) {
+    int seg = 0, i = ls, c = 0, base = 0;
+    while (i < le) {
+        int a, j;
+        if (s[i] == '\t') { a = (c / tab + 1) * tab - c; j = i + 1; }
+        else { a = cui__ed_cell_at(s, le, i); j = cui__utf8_next(s, le, i); }
+        if (c + a > base + cols && c > base) { if (cc <= c) break; seg++; base = c; }
+        c += a; i = j;
+        if (cc < c) break;   /* later rows start further right */
+    }
+    return seg;
+}
+
+/* The running column where visual row si starts (its left edge). A row past the
+ * last reads as the line's final column. */
+static int cui__ed_wrap_base_of_seg(const char *s, int ls, int le, int tab, int cols, int si) {
+    if (si <= 0) return 0;
+    int seg = 0, i = ls, c = 0, base = 0;
+    while (i < le) {
+        int a, j;
+        if (s[i] == '\t') { a = (c / tab + 1) * tab - c; j = i + 1; }
+        else { a = cui__ed_cell_at(s, le, i); j = cui__utf8_next(s, le, i); }
+        if (c + a > base + cols && c > base) {
+            seg++; base = c;
+            if (seg == si) return base;
+        }
+        c += a; i = j;
+    }
+    return c;
+}
+
+/* The byte in the line for visual row si, row-local column xcol. */
+static int cui__ed_wrap_byte_at(const cui__ed *E, int line, int si, float xcol) {
+    int ls = E->ls[line], le = cui__ed_end(E, line);
+    int start = cui__ed_wrap_base_of_seg(E->buf, ls, le, E->tab, E->wrap_cols, si);
+    return cui__ed_at_col(E->buf, ls, le, (float)start + xcol, E->tab);
+}
+
+/* The logical line holding visual row r (voff: prefix sums, nl + 1 entries). */
+static int cui__ed_voff_line(const int *voff, int nl, int r) {
+    int lo = 0, hi = nl - 1;
+    if (r < 0) return 0;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (voff[mid] <= r) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+}
+
+/* Rebuild the fold cache so w_off matches the buffer at width cols. Lines wholly
+ * before or after the changed byte range reuse their counts by index alignment;
+ * only the touched lines are re-scanned. */
+static void cui__ed_wrap_update(cui__ed *E, int cols) {
+    cui__ed_state *st = E->st;
+    cui_ctx *ui = E->ui;
+    int nl = E->nl, n1 = E->len, n0 = st->w_len, old_n = st->w_n;
+    if (st->w_cap < nl + 1) {
+        int cap = nl + 1 + nl / 2;
+        st->w_off = cui__realloc(ui, st->w_off, sizeof(int) * (size_t)cap);
+        st->w_cnt = cui__realloc(ui, st->w_cnt, sizeof(int) * (size_t)cap);
+        st->w_ls = cui__realloc(ui, st->w_ls, sizeof(int) * (size_t)cap);
+        st->w_cap = cap;
+    }
+    if (st->w_bcap < n1 + 1) {
+        st->w_buf = cui__realloc(ui, st->w_buf, (size_t)n1 + 1 + (size_t)n1 / 2);
+        st->w_bcap = n1 + 1 + n1 / 2;
+    }
+    bool fresh = !st->w_cnt || cols != st->w_cols || old_n == 0;
+    int lo = 0, hi = nl - 1, head = 0, tail = 0;   /* reused prefix, reused suffix lines */
+    const int *ols = st->w_ls;
+    if (!fresh) {
+        int m = CUI_MIN(n0, n1);
+        int f = 0; while (f < m && st->w_buf[f] == E->buf[f]) f++;
+        int b = 0; while (b < m - f && st->w_buf[n0 - 1 - b] == E->buf[n1 - 1 - b]) b++;
+        if (f == m && n0 == n1) {          /* the buffer did not move */
+            E->voff = st->w_off; E->wcnt = st->w_cnt; E->vrows = st->w_off[old_n];
+            return;
+        }
+        while (head < CUI_MIN(nl, old_n) && E->ls[head] == ols[head] &&
+               E->ls[head + 1] <= f) head++;
+        int chg_end_new = CUI_MAX(f, n1 - b);
+        while (tail < CUI_MIN(nl - head, old_n) &&
+               E->ls[nl - 1 - tail] >= chg_end_new &&
+               ols[old_n - 1 - tail] == E->ls[nl - 1 - tail] - (n1 - n0) &&
+               ols[old_n - tail] == E->ls[nl - tail] - (n1 - n0)) tail++;
+        lo = head; hi = nl - 1 - tail;
+    }
+    int *cnt = st->w_cnt;
+    if (tail > 0 && nl != old_n) {         /* shift reused tails without aliasing */
+        int *tmp = cui__frame_alloc(ui, sizeof(int) * (size_t)(nl + 1));
+        for (int j = 0; j < tail; j++) tmp[nl - 1 - j] = cnt[old_n - 1 - j];
+        memcpy(cnt, tmp, sizeof(int) * (size_t)nl);
+    }
+    for (int i = fresh ? 0 : lo; i <= (fresh ? nl - 1 : hi); i++)
+        cnt[i] = cui__ed_wrap_rows(E->buf, E->ls[i], cui__ed_end(E, i), E->tab, cols);
+    st->w_off[0] = 0;
+    for (int i = 0; i < nl; i++) st->w_off[i + 1] = st->w_off[i] + CUI_MAX(1, cnt[i]);
+    memcpy(st->w_buf, E->buf, (size_t)n1 + 1);
+    memcpy(st->w_ls, E->ls, sizeof(int) * (size_t)(nl + 1));
+    st->w_n = nl; st->w_len = n1; st->w_cols = cols;
+    E->voff = st->w_off; E->wcnt = cnt; E->vrows = st->w_off[nl];
 }
 
 /* Replace [a, b) with t. An edit that does not fit in the buffer is refused
@@ -22325,10 +22480,32 @@ static void cui__ed_newline(cui__ed *E, int lang_kind) {
 
 /* Typing: replaces the selection. A closing brace typed on a line of only
  * indentation steps back a level. */
+/* the pair .auto_close inserts for a typed character ("" quotes included) */
+static char cui__ed_auto_pair(char c) {
+    switch (c) {
+    case '(': return ')';
+    case '[': return ']';
+    case '{': return '}';
+    case '"': return '"';
+    case '\'': return '\'';
+    default: return 0;
+    }
+}
+
+static bool cui__ed_auto_closer(char c) {
+    return c == ')' || c == ']' || c == '}' || c == '"' || c == '\'';
+}
+
 static void cui__ed_type(cui__ed *E, const char *text, int n, int lang_kind) {
     cui_edit_state *e = &E->st->ed;
     int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
-    if (lang_kind == 1 && n == 1 && (text[0] == '}' || text[0] == ']' || text[0] == ')') && s0 == s1) {
+    bool code = lang_kind == 1;
+    if (E->auto_close && code && n == 1 && cui__ed_auto_closer(text[0]) &&
+        s0 == s1 && s0 < E->len && E->buf[s0] == text[0]) {
+        cui__ed_move(E, s0 + 1, false);   /* the pair is already there: step over it */
+        return;
+    }
+    if (code && n == 1 && (text[0] == '}' || text[0] == ']' || text[0] == ')') && s0 == s1) {
         int line = cui__ed_line_of(E, s0), ls = E->ls[line];
         if (cui__ed_first_text(E, line) == s0 && s0 > ls && text[0] == '}') {
             int i = s0;
@@ -22338,6 +22515,27 @@ static void cui__ed_type(cui__ed *E, const char *text, int n, int lang_kind) {
             memcpy(t, E->buf + ls, (size_t)(i - ls));
             t[i - ls] = '}';
             cui__ed_replace(E, ls, s0, t, i - ls + 1, 1);
+            return;
+        }
+    }
+    if (E->auto_close && code && n == 1) {
+        char p = cui__ed_auto_pair(text[0]);
+        if (p && s1 == s0) {   /* insert the pair, caret between */
+            char t[2] = { text[0], p };
+            if (cui__ed_replace(E, s0, s0, t, 2, 1))
+                e->cursor = e->anchor = e->last_cursor = s0 + 1;
+            return;
+        }
+        if (p && s1 > s0) {    /* the typed brace wraps the selection */
+            int len = s1 - s0;
+            char *t = cui__frame_alloc(E->ui, (size_t)len + 2);
+            t[0] = text[0];
+            memcpy(t + 1, E->buf + s0, (size_t)len);
+            t[len + 1] = p;
+            if (cui__ed_replace(E, s0, s1, t, len + 2, 3)) {
+                e->anchor = s0 + 1;   /* the wrapped text stays selected, not the braces */
+                e->cursor = e->last_cursor = s1 + 1;
+            }
             return;
         }
     }
@@ -22401,30 +22599,40 @@ typedef struct {
     cui_color colors[CUI__TK_COUNT];
     cui_color num, num_on, band, sel, match, match_edge, brk, brk_edge, caret, muted, line, bar;
     int vc0, vc1;               /* columns in view */
+    bool wrap;                  /* soft wrap: rows fold, no sideways scroll */
+    const int *voff;            /* visual rows before each logical line, nl + 1 (wrap) */
+    const int *wcnt;            /* visual rows per logical line, nl entries (wrap) */
+    int wrap_cols;              /* cells per visual row (wrap) */
+    int caret_row, caret_lcol;  /* caret visual row, column within it */
+    int first_row, end_row;     /* visible row range */
+    int cb0;                    /* running column at the left of x0 (a wrap row's base) */
 } cui__ed_paint;
 
-/* Draws s[a, b) from column col; tabs expand; only the columns in view. */
+/* Draws s[a, b) from column col; tabs expand; only the columns in view.
+ * In wrap mode the view is the row itself, so the clip shifts to its base. */
 static void cui__ed_run(cui_ctx *ui, const cui__ed_paint *p, const char *s, int a, int b, int col, float x0, float y, cui_color c) {
+    int v0 = p->wrap ? p->cb0 + p->vc0 : p->vc0;
+    int v1 = p->wrap ? p->cb0 + p->vc1 : p->vc1;
     int i = a;
-    while (i < b && col < p->vc1) {
+    while (i < b && col < v1) {
         if (s[i] == '\t') { col = (col / p->tab + 1) * p->tab; i++; continue; }
         int j = i, cj = col;
         while (j < b && s[j] != '\t') {
             cj += cui__ed_cell_at(s, b, j);
             j = cui__utf8_next(s, b, j);
         }
-        if (cj > p->vc0) {
+        if (cj > v0) {
             int i2 = i, c2 = col;
-            while (c2 < p->vc0 && i2 < j) {
+            while (c2 < v0 && i2 < j) {
                 c2 += cui__ed_cell_at(s, j, i2);
                 i2 = cui__utf8_next(s, j, i2);
             }
             int j2 = i2, c3 = c2;
-            while (j2 < j && c3 < p->vc1) {
+            while (j2 < j && c3 < v1) {
                 c3 += cui__ed_cell_at(s, j, j2);
                 j2 = cui__utf8_next(s, j, j2);
             }
-            if (j2 > i2) cui__draw_text_line(ui, CUI_FONT_MONO, p->size, x0 + (float)c2 * p->cw, y, c, s + i2, j2 - i2, true);
+            if (j2 > i2) cui__draw_text_line(ui, CUI_FONT_MONO, p->size, x0 + (float)(c2 - p->cb0) * p->cw, y, c, s + i2, j2 - i2, true);
         }
         col = cj;
         i = j;
@@ -22461,15 +22669,15 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
     int s0 = CUI_MIN(p->cursor, p->anchor), s1 = CUI_MAX(p->cursor, p->anchor);
     cui_push_clip(ui, r);
     /* the caret's line, across the gutter and the code */
-    if (p->show_line && s0 == s1 && p->caret_line >= p->first && p->caret_line < p->first + p->count) {
-        float y = r.y + CUI__ED_INSET + (float)((double)p->caret_line * p->lh - p->sy);
+    if (p->show_line && s0 == s1 && p->caret_row >= p->first_row && p->caret_row < p->end_row) {
+        float y = r.y + CUI__ED_INSET + (float)((double)p->caret_row * p->lh - p->sy);
         cui_draw_rect(ui, (cui_rect){ r.x, y, r.w, p->lh }, CUI_CORNERS(0), p->band);
     }
     /* line numbers */
     if (p->gutter > CUI__ED_GAP) {
         for (int k = 0; k < p->count; k++) {
             int line = p->first + k;
-            float y = r.y + CUI__ED_INSET + (float)((double)line * p->lh - p->sy);
+            float y = r.y + CUI__ED_INSET + (float)(((double)(p->wrap ? p->voff[line] : line)) * p->lh - p->sy);
             const char *num = cui__frame_printf(ui, "%d", line + 1);
             float w = cui__text_width(ui, CUI_FONT_MONO, p->size, num, -1, true);
             bool on = p->show_line && line == p->caret_line;
@@ -22485,68 +22693,90 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
         int line = p->first + k;
         int ls = p->ls[k] - p->base, le = p->ls[k + 1] - 1 - p->base;   /* in text */
         const char *s = p->text;
-        float y = r.y + CUI__ED_INSET + (float)((double)line * p->lh - p->sy);
         int als = p->ls[k], ale = p->ls[k + 1] - 1;                    /* in the buffer */
-        /* selection */
-        if (s1 > s0 && s1 > als && s0 <= ale) {
-            int a = CUI_MAX(s0, als) - p->base, b = CUI_MIN(s1, ale) - p->base;
-            float xa = (float)cui__ed_col(s, ls, a, p->tab) * p->cw, xb = (float)cui__ed_col(s, ls, b, p->tab) * p->cw;
-            if (s1 > ale) xb += p->cw * 0.6f;   /* the newline is selected too */
-            cui_draw_rect(ui, (cui_rect){ x0 + xa, y, xb - xa, p->lh }, CUI_CORNERS(2), p->sel);
+        int *bts = NULL, *cls = NULL, nseg = 1;
+        if (p->wrap) {
+            int cap = le - ls + 2;
+            bts = cui__frame_alloc(ui, sizeof(int) * (size_t)cap * 2);
+            cls = bts + cap;
+            nseg = cui__ed_wrap_line(s, ls, le, p->tab, p->wrap_cols, cap - 1, bts, cls);
         }
-        /* the app's marks, behind the find matches */
-        for (int m = 0; m < p->nmarks; m++) {
-            const cui_text_mark *mk = &p->marks[m];
-            if (mk->start > ale) break;
-            if (mk->end <= als && !(mk->end == mk->start && mk->start == als)) continue;
-            int a = CUI_MAX(mk->start, als) - p->base, b = CUI_MIN(mk->end, ale) - p->base;
-            float xa = (float)cui__ed_col(s, ls, a, p->tab) * p->cw, xb = (float)cui__ed_col(s, ls, b, p->tab) * p->cw;
-            if (xb - xa < 2) { xa -= 1; xb = xa + 2; }   /* an empty match shows as a bar */
-            cui_draw_rect(ui, (cui_rect){ x0 + xa, y + 1, xb - xa, p->lh - 2 }, CUI_CORNERS(2), p->mark_colors[CUI_CLAMP(mk->color, 0, 6)]);
-        }
-        /* find matches */
-        if (p->qn > 0) {
-            for (int i = ls; i + p->qn <= le; i++) {
-                if (!cui__ed_hit(s, le, i, p->query, p->qn)) continue;
-                float xa = (float)cui__ed_col(s, ls, i, p->tab) * p->cw, xb = (float)cui__ed_col(s, ls, i + p->qn, p->tab) * p->cw;
-                cui_draw_rect_border(ui, (cui_rect){ x0 + xa - 1, y + 1, xb - xa + 2, p->lh - 2 }, CUI_CORNERS(3), p->match, p->match_edge, 1);
-            }
-        }
-        /* the bracket pair */
-        for (int m = 0; m < 2; m++)
-            if (p->br_line[m] == line)
-                cui_draw_rect_border(ui, (cui_rect){ x0 + (float)p->br_col[m] * p->cw - 0.5f, y + 2, p->cw + 1, p->lh - 4 }, CUI_CORNERS(3),
-                                     p->brk, p->brk_edge, 1);
-        /* text: tokenized up to the last column in view */
-        int stop = cui__ed_at_col(s, ls, le, (float)p->vc1 + 1, p->tab);
-        if (stop < le) stop = cui__utf8_next(s, le, stop);
-        int nn = stop - ls;
-        if (nn + 1 > tok_cap) { tok_cap = nn + 1; toks = cui__frame_alloc(ui, sizeof *toks * (size_t)tok_cap); }
         bool was_block = block;
-        int nt = cui__tokenize(&p->lang, p->json, s + ls, nn, &block, toks, tok_cap);
-        int pos = ls, col = 0;
-        for (int t = 0; t < nt; t++) {
-            int a = ls + toks[t].start, b = a + toks[t].len;
-            col = cui__ed_adv(s, pos, a, p->tab, col);
-            int ca = col;
-            col = cui__ed_adv(s, a, b, p->tab, col);
-            pos = b;
-            if (ca >= p->vc1) break;
-            /* A plain-text token may start with whitespace and still contain text. */
-            cui__ed_run(ui, p, s, a, b, ca, x0, y + ty, p->colors[toks[t].kind]);
+        for (int m = 0; m < nseg; m++) {
+            int sa = p->wrap ? bts[m] : ls;
+            int sb = p->wrap ? bts[m + 1] : le;
+            int cb = p->wrap ? cls[m] : 0;
+            double row = p->wrap ? (double)p->voff[line] + m : (double)line;
+            p->cb0 = cb;
+            float y = r.y + CUI__ED_INSET + (float)(row * p->lh - p->sy);
+            /* selection */
+            if (s1 > s0 && s1 > als && s0 <= ale) {
+                int a = CUI_MAX(CUI_MAX(s0, als) - p->base, sa), b = CUI_MIN(CUI_MIN(s1, ale) - p->base, sb);
+                if (b > a) {
+                    float xa = ((float)cui__ed_col(s, ls, a, p->tab) - cb) * p->cw;
+                    float xb = ((float)cui__ed_col(s, ls, b, p->tab) - cb) * p->cw;
+                    if (m == nseg - 1 && s1 > ale) xb += p->cw * 0.6f;   /* the newline is selected too */
+                    cui_draw_rect(ui, (cui_rect){ x0 + xa, y, xb - xa, p->lh }, CUI_CORNERS(2), p->sel);
+                }
+            }
+            /* the app's marks, behind the find matches */
+            for (int q = 0; q < p->nmarks; q++) {
+                const cui_text_mark *mk = &p->marks[q];
+                if (mk->start > ale) break;
+                if (mk->end <= als && !(mk->end == mk->start && mk->start == als)) continue;
+                int a = CUI_MAX(CUI_MAX(mk->start, als) - p->base, sa), b = CUI_MIN(CUI_MIN(mk->end, ale) - p->base, sb);
+                if (a > b) continue;
+                float xa = ((float)cui__ed_col(s, ls, a, p->tab) - cb) * p->cw;
+                float xb = ((float)cui__ed_col(s, ls, b, p->tab) - cb) * p->cw;
+                if (xb - xa < 2) { xa -= 1; xb = xa + 2; }   /* an empty match shows as a bar */
+                cui_draw_rect(ui, (cui_rect){ x0 + xa, y + 1, xb - xa, p->lh - 2 }, CUI_CORNERS(2), p->mark_colors[CUI_CLAMP(mk->color, 0, 6)]);
+            }
+            /* find matches */
+            if (p->qn > 0) {
+                for (int i = sa; i + p->qn <= sb; i++) {
+                    if (!cui__ed_hit(s, le, i, p->query, p->qn)) continue;
+                    float xa = ((float)cui__ed_col(s, ls, i, p->tab) - cb) * p->cw;
+                    float xb = ((float)cui__ed_col(s, ls, i + p->qn, p->tab) - cb) * p->cw;
+                    cui_draw_rect_border(ui, (cui_rect){ x0 + xa - 1, y + 1, xb - xa + 2, p->lh - 2 }, CUI_CORNERS(3), p->match, p->match_edge, 1);
+                }
+            }
+            /* the bracket pair */
+            for (int q = 0; q < 2; q++)
+                if (p->br_line[q] == line && (!p->wrap || (p->br_col[q] >= cb && p->br_col[q] < cb + p->wrap_cols)))
+                    cui_draw_rect_border(ui, (cui_rect){ x0 + ((float)p->br_col[q] - cb) * p->cw - 0.5f, y + 2, p->cw + 1, p->lh - 4 }, CUI_CORNERS(3),
+                                         p->brk, p->brk_edge, 1);
+            /* text: tokenized up to the last column in view */
+            int stop = cui__ed_at_col(s, ls, le, (float)(p->wrap ? cb + p->vc1 : p->vc1) + 1, p->tab);
+            if (p->wrap) stop = CUI_MIN(stop, sb);
+            else if (stop < le) stop = cui__utf8_next(s, le, stop);
+            if (stop < sa) stop = sa;
+            int nn = stop - sa;
+            if (nn + 1 > tok_cap) { tok_cap = nn + 1; toks = cui__frame_alloc(ui, sizeof *toks * (size_t)tok_cap); }
+            int nt = cui__tokenize(&p->lang, p->json, s + sa, nn, &block, toks, tok_cap);
+            int pos = sa, col = cb;
+            for (int t = 0; t < nt; t++) {
+                int a = sa + toks[t].start, b = a + toks[t].len;
+                col = cui__ed_adv(s, pos, a, p->tab, col);
+                int ca = col;
+                col = cui__ed_adv(s, a, b, p->tab, col);
+                pos = b;
+                if (ca >= (p->wrap ? cb + p->vc1 : p->vc1)) break;
+                /* A plain-text token may start with whitespace and still contain text. */
+                cui__ed_run(ui, p, s, a, b, ca, x0, y + ty, p->colors[toks[t].kind]);
+            }
+            /* a block comment opened past the columns in view still carries on */
+            if (!p->wrap && stop < le && p->lang.block_comments) block = cui__ed_scan_line(&p->lang, s, ls, le, was_block);
         }
-        /* a block comment opened past the columns in view still carries on */
-        if (stop < le && p->lang.block_comments) block = cui__ed_scan_line(&p->lang, s, ls, le, was_block);
     }
     /* placeholder */
     if (p->empty && p->placeholder)
         cui__draw_text_line(ui, CUI_FONT_MONO, p->size, x0, r.y + CUI__ED_INSET + (float)(-p->sy) + ty, p->muted, p->placeholder, -1, true);
     /* caret */
-    if (p->focused && p->caret_line >= p->first && p->caret_line < p->first + p->count) {
+    if (p->focused && p->caret_row >= p->first_row && p->caret_row < p->end_row) {
         float blink = 0.5f + 0.5f * cosf((float)p->caret_phase * 2.0f * CUI_PI / 1.06f);
         float a = (blink > 0.35f || p->caret_phase < 0.5) ? 1.0f : 0.0f;
-        float y = r.y + CUI__ED_INSET + (float)((double)p->caret_line * p->lh - p->sy);
-        float cx = x0 + (float)p->caret_col * p->cw;
+        float y = r.y + CUI__ED_INSET + (float)((double)p->caret_row * p->lh - p->sy);
+        float cx = x0 + (float)p->caret_lcol * p->cw;
         cui_draw_rect(ui, (cui_rect){ roundf(cx * ui->scale) / ui->scale - 0.75f, y + ty, 1.5f, fh }, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
     }
     cui_pop_clip(ui);
@@ -22636,7 +22866,8 @@ typedef struct {
     bool word_mod, line_mod;            /* the platform's word and line modifiers */
     cui_interact lr;
     bool focused;
-    int caret_line, caret_col;
+    int caret_line, caret_col;  /* the caret's logical line and column within it */
+    int caret_row, caret_lcol;  /* the caret's visual row and column within it (wrap) */
 } cui__edf;
 
 /* requests made from code since the last frame: select, go to, find */
@@ -22691,6 +22922,23 @@ static void cui__edf_bar_keys(cui__edf *f) {
     }
 }
 
+/* The byte for a pointer at visual row and row-local column: plain grid when
+ * unwrapped, fold-aware when wrapped. */
+static int cui__edf_hit_pos(cui__edf *f, int row, float col) {
+    cui__ed *E = f->E;
+    if (!E->wrap) return cui__ed_pos(E, row, col);
+    if (row < 0) return 0;
+    if (row >= E->vrows) return E->len;
+    int line = cui__ed_voff_line(E->voff, E->nl, row);
+    return cui__ed_wrap_byte_at(E, line, row - E->voff[line], col);
+}
+
+/* the logical line under a visual row, clamped (gutter clicks select whole lines) */
+static int cui__edf_hit_line(cui__edf *f, int row) {
+    cui__ed *E = f->E;
+    return E->wrap ? cui__ed_voff_line(E->voff, E->nl, CUI_CLAMP(row, 0, E->vrows - 1)) : row;
+}
+
 /* a press: on a scrollbar it grabs the thumb; in the gutter it selects lines; in the code it
  * places the caret, and a double or triple click selects a word or a line */
 static void cui__edf_press(cui__edf *f, int line, float col) {
@@ -22716,7 +22964,7 @@ static void cui__edf_press(cui__edf *f, int line, float col) {
         }
         return;
     }
-    int pos = cui__ed_pos(E, line, ui->mx < f->gx ? 0 : col);
+    int pos = ui->mx < f->gx ? cui__ed_pos(E, cui__edf_hit_line(f, line), 0) : cui__edf_hit_pos(f, line, col);
     int clicks = ui->click_count;
     st->drag = ui->mx < f->gx ? 3 : clicks >= 3 ? 3 : clicks == 2 ? 2 : 1;
     if (st->drag == 1) {
@@ -22778,9 +23026,10 @@ static void cui__edf_drag_select(cui__edf *f) {
     float x0 = gx + CUI__ED_GAP - st->sx;
     int line = (int)floor(((double)ui->my - y0) / lh);
     float col = (ui->mx - x0) / cw;
-    int pos = cui__ed_pos(E, line, st->drag == 3 ? 0 : col);
+    int pos;
     if (line < 0) pos = 0;
-    if (line >= E->nl) pos = E->len;
+    else if (line >= (E->wrap ? E->vrows : E->nl)) pos = E->len;
+    else pos = st->drag == 3 ? cui__ed_pos(E, cui__edf_hit_line(f, line), 0) : cui__edf_hit_pos(f, line, col);
     int prev = e->cursor;
     if (st->drag == 1) e->cursor = pos;
     else {
@@ -22851,6 +23100,28 @@ static void cui__edf_move_keys(cui__edf *f, int *vmove_out, int *vpage_out) {
     if (line_mod && vmove) cui__ed_move(E, vmove < 0 ? 0 : E->len, shift);
     else if (vmove || vpage) {
         int line = cui__ed_line_of(E, e->cursor);
+        if (E->wrap) {   /* up and down walk visual rows, keeping the column within a row */
+            int ls = E->ls[line], le = cui__ed_end(E, line);
+            int cc = cui__ed_caret_col(E, e->cursor);
+            int seg = cui__ed_wrap_seg_at_col(buf, ls, le, E->tab, E->wrap_cols, cc);
+            if (st->pref_col < 0)
+                st->pref_col = cc - cui__ed_wrap_base_of_seg(buf, ls, le, E->tab, E->wrap_cols, seg);
+            int row = E->voff[line] + seg;
+            int target = row + vmove + vpage * view_lines;
+            int keep = st->pref_col;
+            if (vpage) st->sy += (double)(CUI_CLAMP(target, 0, E->vrows - 1) - row) * f->lh;
+            if (target < 0) cui__ed_move(E, 0, shift);
+            else if (target >= E->vrows) cui__ed_move(E, E->len, shift);
+            else {
+                int tl = cui__ed_voff_line(E->voff, E->nl, target), tseg = target - E->voff[tl];
+                int tls = E->ls[tl], tle = cui__ed_end(E, tl);
+                int base = cui__ed_wrap_base_of_seg(buf, tls, tle, E->tab, E->wrap_cols, tseg);
+                int lim = cui__ed_wrap_base_of_seg(buf, tls, tle, E->tab, E->wrap_cols, tseg + 1);
+                cui__ed_move(E, cui__ed_at_col(buf, tls, tle, (float)base + CUI_MIN(keep, lim - base), E->tab), shift);
+            }
+            st->pref_col = keep;
+        }
+        else {
         if (st->pref_col < 0) st->pref_col = cui__ed_caret_col(E, e->cursor);
         int target = line + vmove + vpage * view_lines;
         int keep = st->pref_col;
@@ -22859,6 +23130,7 @@ static void cui__edf_move_keys(cui__edf *f, int *vmove_out, int *vpage_out) {
         else if (target >= E->nl) cui__ed_move(E, E->len, shift);
         else cui__ed_move(E, cui__ed_pos(E, target, (float)keep), shift);
         st->pref_col = keep;
+        }
     }
     if (cui_key_pressed(ui, CUI_KEY_HOME)) {
         int line = cui__ed_line_of(E, e->cursor), ft = cui__ed_first_text(E, line);
@@ -22879,6 +23151,11 @@ static void cui__edf_backspace(cui__edf *f) {
         int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
         if (s1 > s0) { cui__ed_replace(E, s0, s1, "", 0, 3); continue; }
         if (s0 == 0) continue;
+        if (E->auto_close && f->lang_kind == 1 && s0 < E->len &&
+            cui__ed_auto_pair(buf[s0 - 1]) == buf[s0]) {
+            cui__ed_replace(E, s0 - 1, s0 + 1, "", 0, 2);   /* empty pair: both go */
+            continue;
+        }
         int line = cui__ed_line_of(E, s0), ls = E->ls[line], to = cui__utf8_prev(buf, s0);
         if (f->word_mod) to = cui__edit_word_left(buf, s0);
         else if (f->line_mod) to = ls;
@@ -23084,16 +23361,26 @@ static void cui__edf_follow_caret(cui__edf *f) {
     float cw = f->cw, lh = f->lh, code_w = f->code_w;
     double view_h = f->view_h;
     if (E->changed) {
-        f->content_h = (double)E->nl * lh;
+        if (E->wrap) cui__ed_wrap_update(E, E->wrap_cols);
+        f->content_h = (double)(E->wrap ? E->vrows : E->nl) * lh;
         f->max_sy = CUI_MAX(0.0, f->content_h - view_h);
-        f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxlen, 1) * cw + CUI__ED_GAP + 24 - code_w);
+        f->max_sx = E->wrap ? 0 : CUI_MAX(0.0f, (float)CUI_MAX(E->maxlen, 1) * cw + CUI__ED_GAP + 24 - code_w);
     }
     f->caret_line = cui__ed_line_of(E, e->cursor);
     f->caret_col = cui__ed_col(E->buf, E->ls[f->caret_line], e->cursor, E->tab);
+    if (E->wrap) {   /* which visual row the caret sits on, and where in it */
+        int ls = E->ls[f->caret_line], le = cui__ed_end(E, f->caret_line);
+        int seg = cui__ed_wrap_seg_at_col(E->buf, ls, le, E->tab, E->wrap_cols, f->caret_col);
+        f->caret_row = E->voff[f->caret_line] + seg;
+        f->caret_lcol = f->caret_col - cui__ed_wrap_base_of_seg(E->buf, ls, le, E->tab, E->wrap_cols, seg);
+    } else {
+        f->caret_row = f->caret_line;
+        f->caret_lcol = f->caret_col;
+    }
     /* a line wider than the longest in bytes (tabs) still scrolls into reach */
-    f->max_sx = CUI_MAX(f->max_sx, (float)f->caret_col * cw + CUI__ED_GAP + 24 - code_w);
+    if (!E->wrap) f->max_sx = CUI_MAX(f->max_sx, (float)f->caret_col * cw + CUI__ED_GAP + 24 - code_w);
     if (E->reveal) {
-        double cy = (double)f->caret_line * lh;
+        double cy = (double)f->caret_row * lh;
         bool out = cy < st->sy || cy + lh > st->sy + view_h;
         if (E->center && out) {   /* whole lines: none cut at the top */
             double k = floor((cy - view_h * 0.5) / lh + 0.5);
@@ -23101,7 +23388,7 @@ static void cui__edf_follow_caret(cui__edf *f) {
         }
         else if (cy < st->sy) st->sy = cy;
         else if (cy + lh > st->sy + view_h) st->sy = cy + lh - view_h;
-        float cx = (float)f->caret_col * cw, margin = CUI_MIN(cw * 4, code_w * 0.25f);
+        float cx = (float)f->caret_lcol * cw, margin = CUI_MIN(cw * 4, code_w * 0.25f);
         if (cx < st->sx + margin) st->sx = cx - margin;
         if (cx > st->sx + code_w - margin) st->sx = cx - code_w + margin;
         if (E->center && (cx < st->sx || cx > st->sx + code_w)) st->sx = cx - code_w * 0.5f;
@@ -23125,8 +23412,17 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
     cui__ed_paint *p = cui__frame_alloc(ui, sizeof *p);
     memset(p, 0, sizeof *p);
     p->sid = f->sid;
-    int first = (int)CUI_MAX(0.0, floor((st->sy - CUI__ED_INSET) / lh));
-    int last = (int)CUI_MIN((double)E->nl, ceil((st->sy + f->view_h + 2 * CUI__ED_INSET) / lh) + 1);
+    int first, last;
+    if (E->wrap) {   /* visible rows, mapped back to whole logical lines */
+        int top = (int)CUI_MAX(0.0, floor((st->sy - CUI__ED_INSET) / lh));
+        int bot = (int)ceil((st->sy + f->view_h + 2 * CUI__ED_INSET) / lh);
+        first = cui__ed_voff_line(E->voff, E->nl, CUI_MIN(top, E->vrows - 1));
+        last = CUI_MIN(E->nl, cui__ed_voff_line(E->voff, E->nl, CUI_MIN(CUI_MAX(bot, top), E->vrows - 1)) + 1);
+    } else {
+        first = (int)CUI_MAX(0.0, floor((st->sy - CUI__ED_INSET) / lh));
+        last = (int)ceil((st->sy + f->view_h + 2 * CUI__ED_INSET) / lh) + 1;
+    }
+    last = CUI_MIN((double)E->nl, (double)last);
     if (first > last) first = last;
     p->first = first; p->count = last - first; p->nl = E->nl;
     int a = E->ls[first], b = last > first ? cui__ed_end(E, last - 1) : a;
@@ -23151,6 +23447,10 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
     p->sx = st->sx; p->max_sx = f->max_sx;
     p->vc0 = (int)floorf(st->sx / cw) - 1;
     p->vc1 = (int)ceilf((st->sx + f->code_w + CUI__ED_GAP) / cw) + 1;
+    p->wrap = E->wrap; p->voff = E->voff; p->wcnt = E->wcnt; p->wrap_cols = E->wrap_cols;
+    p->caret_row = f->caret_row; p->caret_lcol = f->caret_lcol;
+    p->first_row = E->wrap ? E->voff[first] : first;
+    p->end_row = E->wrap ? (last <= E->nl ? E->voff[last] : E->vrows) : last;
     p->caret_phase = ui->time - ui->caret_time;
     p->br_line[0] = p->br_line[1] = -1;
     if (e->cursor == e->anchor && p->show_line) {
@@ -23244,6 +23544,8 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     E.tab = o->tab_size > 0 ? CUI_MIN(o->tab_size, 16) : 4;
     E.use_tabs = o->use_tabs;
     E.ro = o->read_only;
+    E.wrap = o->wrap;
+    E.auto_close = o->auto_close;
     cui__ed_index(&E);
     f.E = &E;
     cui_edit_state *e = &st->ed;
@@ -23270,7 +23572,12 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     if (!f.known) { ui->animating = true; f.br.w = 480; f.br.h = f.height - 2 - (st->mode ? 41 : 0); }
     f.code_w = CUI_MAX(1.0f, f.br.w - f.gutter - CUI__ED_GAP);
     f.view_h = CUI_MAX((double)f.lh, (double)f.br.h - 2 * CUI__ED_INSET);
-    f.content_h = (double)E.nl * f.lh;
+    E.wrap_cols = CUI_MAX(20, (int)floorf((f.code_w + CUI__ED_GAP) / f.cw));
+    if (E.wrap) {
+        st->sx = 0;
+        cui__ed_wrap_update(&E, E.wrap_cols);
+        f.content_h = (double)E.vrows * f.lh;
+    } else f.content_h = (double)E.nl * f.lh;
     f.max_sy = CUI_MAX(0.0, f.content_h - f.view_h);
 
     /* input */
@@ -23302,7 +23609,7 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     cui__edf_build_lines(&f, &L, json, dark);
     if (f.focused) cui__wakeup_after(ui, 0.53f);
     if (f.focused && ui->platform.set_text_input_rect) {
-        cui_rect cr = { f.gx + CUI__ED_GAP - st->sx + (float)f.caret_col * f.cw, f.br.y + CUI__ED_INSET + (float)((double)f.caret_line * f.lh - st->sy), 1, f.lh };
+        cui_rect cr = { f.gx + CUI__ED_GAP - st->sx + (float)f.caret_lcol * f.cw, f.br.y + CUI__ED_INSET + (float)((double)f.caret_row * f.lh - st->sy), 1, f.lh };
         ui->platform.set_text_input_rect(ui->platform.user, cr);
     }
     if (f.focused) cui__focus_ring(ui, outer, ui->focus_visible ? 1.0f : 0.0f);

@@ -2010,7 +2010,9 @@ CUI_API bool cui_markdown_apply_task(char *text, const cui_markdown_result *resu
  *
  * With .lang = "text", indentation is preserved without syntax colors;
  * tabs advance to the next tab_size column stop.
- * Lines never wrap; long ones scroll sideways while the gutter stays. Only
+ * Lines do not wrap unless .wrap is set; without it long ones scroll sideways
+ * while the gutter stays. With .wrap the lines fold at the right edge of the
+ * view, there is no sideways scroll, and up/down move by visual rows. Only
  * the lines in view are tokenized and drawn, so files of tens of thousands
  * of lines stay fast. An edit that would not fit in the capacity is refused
  * whole (r.refused). Keys when focused: arrows, Ctrl+arrows by word, Home
@@ -2021,7 +2023,11 @@ CUI_API bool cui_markdown_apply_task(char *text, const cui_markdown_result *resu
  * opening bracket, or a colon in Python); Ctrl+F finds, Ctrl+G goes to a
  * line; Esc closes the bar, else clears the selection, else lets the next
  * Tab move focus. Double-click selects a word, triple-click or the gutter a
- * line. Read only keeps selection, copy and find. */
+ * line. With .auto_close, typing ( [ { or a quote in a code language inserts
+ * the pair and keeps the caret between them, typing the closing character
+ * skips over one already there, Backspace between an empty pair removes both,
+ * and typing an opening character around a selection wraps it.
+ * Read only keeps selection, copy and find. */
 /* a highlighted range of bytes: color 0 is the accent, 1 to 6 the series colors */
 typedef struct cui_text_mark { int start, end; int color; } cui_text_mark;
 typedef struct cui_code_editor_opts {
@@ -2032,6 +2038,8 @@ typedef struct cui_code_editor_opts {
     float size;                /* font size, default 13 */
     int tab_size;              /* columns per indentation level, default 4 */
     bool use_tabs;             /* indent with tab characters instead of spaces */
+    bool wrap;                 /* soft wrap: lines fold at the right edge instead of scrolling sideways */
+    bool auto_close;           /* typing a bracket or quote inserts its pair (code languages) */
     bool read_only;
     bool no_line_numbers;      /* hides the gutter of line numbers */
     bool autofocus;
