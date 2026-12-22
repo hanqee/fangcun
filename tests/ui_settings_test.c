@@ -38,9 +38,12 @@ int main(int argc, char **argv) {
     assert(!strcmp(ui_text(UI_EN, UI_CLOSE_ALL_MENU), "Close All Tabs"));
 
     /* v4 roundtrip with spaces in every tool field and a non-default zoom. */
-    ui_settings saved = { .language = UI_EN, .theme = UI_THEME_DARK, .text_zoom = -2,
-        .cc_path = "/opt/my tools/clang", .cxx_path = "/opt/my tools/clang++",
-        .cmake_path = "/Program Files/CMake/bin/cmake", .generator = "MinGW Makefiles" };
+    ui_settings saved = ui_default_settings();
+    saved.language = UI_EN; saved.theme = UI_THEME_DARK; saved.text_zoom = -2;
+    snprintf(saved.cc_path, sizeof saved.cc_path, "%s", "/opt/my tools/clang");
+    snprintf(saved.cxx_path, sizeof saved.cxx_path, "%s", "/opt/my tools/clang++");
+    snprintf(saved.cmake_path, sizeof saved.cmake_path, "%s", "/Program Files/CMake/bin/cmake");
+    snprintf(saved.generator, sizeof saved.generator, "%s", "MinGW Makefiles");
     assert(ui_save_settings(path, saved));
     assert(ui_load_settings(path, &s));
     assert(s.language == UI_EN && s.theme == UI_THEME_DARK && s.text_zoom == -2);
@@ -181,6 +184,40 @@ int main(int argc, char **argv) {
     /* An out-of-range editor value is refused. */
     write_bytes(path, "fangcun-ui-v8\n0 0 0\nc\nc++\n\n\n\n0 5 0 0\n");
     assert(!ui_load_settings(path, &s));
-    puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, invalid fallback");
+    /* v9 editor fields: defaults, roundtrip with a spaced family, upgrade, rejects. */
+    ui_settings v9 = ui_default_settings();
+    assert(v9.font_size == 13 && v9.tab_size == 4 && !v9.use_tabs &&
+           v9.soft_wrap == 1 && v9.auto_close_brackets == 1 && !v9.font_family[0]);
+    v9.font_size = 16; v9.tab_size = 2; v9.use_tabs = 1; v9.soft_wrap = 0;
+    v9.auto_close_brackets = 0;
+    snprintf(v9.font_family, sizeof v9.font_family, "%s", "Cascadia Mono");
+    assert(ui_save_settings(path, v9));
+    assert(ui_load_settings(path, &s));
+    assert(s.font_size == 16 && s.tab_size == 2 && s.use_tabs && !s.soft_wrap &&
+           !s.auto_close_brackets && !strcmp(s.font_family, "Cascadia Mono") &&
+           s.open_last_project && s.default_encoding == 0 &&
+           s.default_eol == 0 && s.show_line_numbers);
+    snprintf(v9.font_family, sizeof v9.font_family, "%s", "Menlo");
+    assert(ui_save_settings(path, v9));
+    assert(ui_load_settings(path, &s));
+    assert(!strcmp(s.font_family, "Menlo"));
+    /* A v8 file (four-token editor line, no family) upgrades with v9 defaults. */
+    write_bytes(path, "fangcun-ui-v8\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1\n\n\n\n\n\n\n\n\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.font_size == 13 && s.tab_size == 4 && !s.use_tabs && s.soft_wrap == 1 &&
+           s.auto_close_brackets == 1 && !s.font_family[0] && s.default_eol == 1);
+    /* v9 refuses an out-of-range font size and a truncated editor line. */
+    write_bytes(path, "fangcun-ui-v9\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 73 4 0 1 1\n\n");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "fangcun-ui-v9\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0\n");
+    assert(!ui_load_settings(path, &s));
+    /* Saving refuses out-of-range editor fields. */
+    v9 = ui_default_settings();
+    v9.tab_size = 17;
+    assert(!ui_save_settings(path, v9));
+    v9 = ui_default_settings();
+    v9.font_size = 5;
+    assert(!ui_save_settings(path, v9));
+    puts("PASS: zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, invalid fallback");
     return 0;
 }

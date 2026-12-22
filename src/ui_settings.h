@@ -26,6 +26,13 @@ typedef struct {
     int default_encoding;     /* fc_encoding: 0 UTF-8, 1 GBK */
     int default_eol;          /* fc_eol: 0 LF, 1 CRLF */
     int show_line_numbers;    /* 1: editor gutter (default) */
+    /* v9: editor font and typing */
+    char font_family[64];     /* empty: bundled Sarasa Fixed SC */
+    int font_size;            /* 6..72, default 13 */
+    int tab_size;             /* 1..16, default 4 */
+    int use_tabs;             /* 1: Tab key inserts a tab character */
+    int soft_wrap;            /* 1: fold long lines at the right edge */
+    int auto_close_brackets;  /* 1: brackets and quotes insert their pair */
 } ui_settings;
 
 typedef enum {
@@ -84,6 +91,10 @@ typedef enum {
     UI_UTF8_LABEL, UI_GBK_LABEL, UI_DEFAULT_EOL, UI_LF_LABEL, UI_CRLF_LABEL,
     UI_SHOW_LINE_NUMBERS, UI_CURSOR_POS,
     UI_CLOSE_FOLDER, UI_CLOSE_FOLDER_TITLE, UI_CLOSE_FOLDER_DESC,
+    UI_SECTION_FONT, UI_FONT_SIZE_LABEL, UI_TAB_WIDTH_LABEL, UI_USE_TABS_LABEL,
+    UI_SOFT_WRAP_LABEL, UI_AUTO_CLOSE_LABEL,
+    UI_SECTION_TABS, UI_SECTION_INPUT, UI_SECTION_DISPLAY,
+    UI_INDENT_SPACES, UI_INDENT_TAB, UI_INDENT_CONFIGURE, UI_FONT_BUNDLED_LABEL,
     UI_TEXT_COUNT
 } ui_text_key;
 

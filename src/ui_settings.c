@@ -83,7 +83,10 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "暂存的更改", "未追踪的文件", "暂存", "取消暂存", "全部取消暂存",
     "编辑器", "启动时打开上次项目", "默认编码", "UTF-8", "GBK",
     "默认换行符", "LF (Unix)", "CRLF (Windows)", "显示行号", "行 %d, 列 %d",
-    "关闭文件夹", "关闭当前文件夹？", "关闭文件夹会一并关闭其中的标签页，未保存的修改将丢失。"
+    "关闭文件夹", "关闭当前文件夹？", "关闭文件夹会一并关闭其中的标签页，未保存的修改将丢失。",
+    "字体", "字号", "Tab 宽度", "使用 Tab 字符", "自动换行", "括号自动补全",
+    "Tab 和缩进", "输入", "显示",
+    "%d 空格", "Tab (%d)", "缩进设置…", "Sarasa Fixed SC（内置）"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -154,7 +157,10 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Editor", "Open last project on startup", "Default Encoding", "UTF-8", "GBK",
     "Default Line Ending", "LF (Unix)", "CRLF (Windows)", "Show Line Numbers", "Ln %d, Col %d",
     "Close Folder", "Close the current folder?",
-    "Closing the folder also closes its tabs; unsaved changes will be lost."
+    "Closing the folder also closes its tabs; unsaved changes will be lost.",
+    "Font", "Font size", "Tab width", "Use tab character", "Soft wrap", "Auto-close brackets",
+    "Tabs and Indents", "Input", "Display",
+    "%d spaces", "Tab (%d)", "Configure Indents…", "Sarasa Fixed SC (bundled)"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -177,6 +183,10 @@ ui_settings ui_default_settings(void) {
     s.theme = UI_THEME_SYSTEM;
     s.open_last_project = 1;
     s.show_line_numbers = 1;
+    s.font_size = 13;
+    s.tab_size = 4;
+    s.soft_wrap = 1;
+    s.auto_close_brackets = 1;
     return s;
 }
 
@@ -245,6 +255,7 @@ int ui_load_settings(const char *path, ui_settings *out) {
     else if (header && (!strcmp(header, "fangcun-ui-v6") || !strcmp(header, "fangcun-ui-v7")))
         ver = 6;
     else if (header && !strcmp(header, "fangcun-ui-v8")) ver = 7;
+    else if (header && !strcmp(header, "fangcun-ui-v9")) ver = 8;
     if (ver) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
@@ -275,15 +286,31 @@ int ui_load_settings(const char *path, ui_settings *out) {
         snprintf(out->generator, sizeof out->generator, "%s", generator);
         if (ver >= 7) {
             char *editor = next_line(&cursor);
-            int open_last, enc, eol, linen;
+            int open_last, enc, eol, linen, fsize = 13, tabw = 4, utab = 0, wrap = 1, autoc = 1;
             if (!editor) return 0;
-            if (sscanf(editor, "%d %d %d %d", &open_last, &enc, &eol, &linen) != 4 ||
+            int got = sscanf(editor, "%d %d %d %d %d %d %d %d %d", &open_last, &enc, &eol, &linen,
+                             &fsize, &tabw, &utab, &wrap, &autoc);
+            if (got < 4 || got == 5 || got == 6 || got == 7 || got == 8 ||
                 open_last < 0 || open_last > 1 || enc < 0 || enc > 1 ||
                 eol < 0 || eol > 1 || linen < 0 || linen > 1) return 0;
+            if (got == 9 && (fsize < 6 || fsize > 72 || tabw < 1 || tabw > 16 ||
+                utab < 0 || utab > 1 || wrap < 0 || wrap > 1 || autoc < 0 || autoc > 1)) return 0;
             out->open_last_project = open_last;
             out->default_encoding = enc;
             out->default_eol = eol;
             out->show_line_numbers = linen;
+            if (got == 9) {
+                out->font_size = fsize;
+                out->tab_size = tabw;
+                out->use_tabs = utab;
+                out->soft_wrap = wrap;
+                out->auto_close_brackets = autoc;
+            }
+            if (ver >= 8) {
+                char *family = next_line(&cursor);
+                if (!family || strlen(family) >= sizeof out->font_family) return 0;
+                snprintf(out->font_family, sizeof out->font_family, "%s", family);
+            }
         }
         if (ver >= 5) {
             for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++) {
@@ -345,7 +372,13 @@ int ui_load_settings(const char *path, ui_settings *out) {
 int ui_save_settings(const char *path, ui_settings settings) {
     if (!path || (settings.language != UI_ZH_CN && settings.language != UI_EN) ||
         settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
-        settings.text_zoom < -3 || settings.text_zoom > 5) return 0;
+        settings.text_zoom < -3 || settings.text_zoom > 5 ||
+        settings.font_size < 6 || settings.font_size > 72 ||
+        settings.tab_size < 1 || settings.tab_size > 16 ||
+        settings.use_tabs < 0 || settings.use_tabs > 1 ||
+        settings.soft_wrap < 0 || settings.soft_wrap > 1 ||
+        settings.auto_close_brackets < 0 || settings.auto_close_brackets > 1 ||
+        strchr(settings.font_family, '\n') || strchr(settings.font_family, '\r')) return 0;
     if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
         strchr(settings.cmake_path, '\n') || strchr(settings.git_path, '\n') ||
         strchr(settings.generator, '\n')) return 0;
@@ -360,12 +393,15 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v8\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d\n",
+    int ok = fprintf(f, "fangcun-ui-v9\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d %d %d %d %d %d\n%s\n",
                      settings.language,
                      settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
                      settings.cmake_path, settings.git_path, settings.generator,
                      settings.open_last_project, settings.default_encoding,
-                     settings.default_eol, settings.show_line_numbers) > 0;
+                     settings.default_eol, settings.show_line_numbers,
+                     settings.font_size, settings.tab_size, settings.use_tabs,
+                     settings.soft_wrap, settings.auto_close_brackets,
+                     settings.font_family) > 0;
     for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
         ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
     for (int i = 0; ok && i < settings.recent_count; i++)
