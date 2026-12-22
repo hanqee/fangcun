@@ -8,6 +8,8 @@
 #include "toolchain.h"
 #include "git.h"
 #include "process.h"
+#include "agent.h"
+#include "cJSON.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +28,17 @@
 #define MAX_FOLDERS 128
 #define MAX_DEPTH 8
 #define MAX_ENTRIES 256
+#define FC_AGENT_BLOCK_MAX 96
+
+/* One rendered line of the Agent conversation. Streaming TEXT events append
+   to the last assistant block; a TOOL event becomes its own pending block. */
+typedef struct {
+    int kind;                 /* 0=user, 1=assistant, 2=tool, 3=note */
+    char text[2048];          /* accumulated text (kind 1/3) or note */
+    char tool[64];            /* kind 2: tool name */
+    char args[FC_AGENT_ARGS_MAX]; /* kind 2: JSON arguments */
+    bool pending;             /* kind 2: awaiting approve/reject */
+} agent_block;
 
 typedef struct {
     fc_document doc;
@@ -80,7 +93,10 @@ typedef struct {
     char wizard_name[FC_PROJECT_NAME_MAX];
     char wizard_dir[FC_PATH_CAP];
     int wizard_lang, wizard_shared;
-    int options_page;              /* 选项 left nav: 0=外观, 1=工具链 */
+    int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=Agent */
+    /* Agent page drafts; applied to preferences on 应用. */
+    int dialog_agent_provider;
+    char dialog_agent_url[256], dialog_agent_key[256], dialog_agent_model[128];
     fc_git_state git_state;
     bool git_panel_visible;        /* changes panel in sidebar */
     bool git_log_visible;          /* log panel at bottom */
@@ -88,6 +104,10 @@ typedef struct {
     bool agent_panel_visible;      /* right-docked Agent chat panel */
     float agent_ratio;             /* editor:agent split, session-only like sidebar_ratio */
     char agent_input[256];         /* draft line of the chat input */
+    fc_agent_session *agent;       /* BYOK session; created on first send */
+    bool agent_busy;               /* a turn is in flight */
+    int agent_block_count;
+    agent_block agent_blocks[FC_AGENT_BLOCK_MAX];
     bool git_commit_dialog_open;
     char git_commit_msg[FC_GIT_MSG_MAX];
     char git_diff_path[FC_PATH_CAP]; /* selected file for diff preview */
@@ -163,6 +183,22 @@ static const char *tab_name(const app_state *a, const editor_tab *tab) {
 
 static editor_tab *current(app_state *a) {
     return a->active >= 0 && a->active < a->count ? a->tabs[a->active] : NULL;
+}
+
+/* Join a tool-supplied relative path onto the workspace. Absolute paths and
+   ".." segments are refused so an agent cannot read or patch outside it. */
+static bool join_workspace_path(char *out, size_t cap, const char *ws, const char *rel) {
+    if (!rel[0] || rel[0] == '/' || rel[0] == '\\' || rel[1] == ':') return false;
+    for (const char *p = rel; *p; ) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if (len == 2 && p[0] == '.' && p[1] == '.') return false;
+        p = slash ? slash + 1 : p + len;
+    }
+    int n = snprintf(out, cap, "%s%s%s", ws,
+                     (ws[0] && ws[strlen(ws) - 1] != '/' && ws[strlen(ws) - 1] != '\\') ? "/" : "",
+                     rel);
+    return n > 0 && (size_t)n < cap;
 }
 
 static void status(app_state *a, fc_result result) {
@@ -768,6 +804,10 @@ static void open_options(app_state *a) {
     snprintf(a->dialog_cmake, sizeof a->dialog_cmake, "%s", a->preferences.cmake_path);
     snprintf(a->dialog_git, sizeof a->dialog_git, "%s", a->preferences.git_path);
     snprintf(a->dialog_generator, sizeof a->dialog_generator, "%s", a->preferences.generator);
+    snprintf(a->dialog_agent_url, sizeof a->dialog_agent_url, "%s", a->preferences.agent_base_url);
+    snprintf(a->dialog_agent_key, sizeof a->dialog_agent_key, "%s", a->preferences.agent_api_key);
+    snprintf(a->dialog_agent_model, sizeof a->dialog_agent_model, "%s", a->preferences.agent_model);
+    a->dialog_agent_provider = a->preferences.agent_provider;
     sync_dialog_choices(a);
     a->options_dialog_open = true;
 }
@@ -861,9 +901,175 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
 
 static void remove_recent_folder(app_state *a, int index);
 
-/* Right-docked Agent chat shell (phase 1: no network). The conversation,
-   tool-call approvals and streaming land here in phase 2. */
+/* Context handed to the model each turn: who we are, the workspace, the
+   active file and the last build/run outcome. */
+static void agent_system_prompt(app_state *a, char *out, size_t cap) {
+    const char *file = "";
+    editor_tab *tab = current(a);
+    if (tab && tab->doc.has_path) file = tab->doc.path;
+    snprintf(out, cap,
+             "You are Fangcun, an AI pair programmer inside a local C/C++ IDE on Windows. "
+             "The workspace folder is: %s\n"
+             "The user's active editor file is: %s\n"
+             "Last build/run result: %s\n"
+             "Prefer small, reviewable changes. Use tools to inspect files, build, or patch.",
+             a->workspace[0] ? a->workspace : "(none)", file,
+             a->has_result_message ? a->message : "(none yet)");
+}
+
+/* Execute an approved tool call. Result text goes back to the model. */
+static void agent_execute_tool(app_state *a, const char *name,
+                               const char *args_json, char *out, size_t cap) {
+    cJSON *args = cJSON_Parse(args_json);
+    if (!args) {
+        snprintf(out, cap, "error: tool arguments are not valid JSON");
+        return;
+    }
+    if (!strcmp(name, "ide_read_file")) {
+        const cJSON *path = cJSON_GetObjectItem(args, "path");
+        char full[FC_PATH_CAP];
+        if (!path || !cJSON_IsString(path) || !path->valuestring[0]) {
+            snprintf(out, cap, "error: missing path");
+        } else if (!join_workspace_path(full, sizeof full, a->workspace, path->valuestring)) {
+            snprintf(out, cap, "error: path outside the workspace");
+        } else {
+            FILE *f = fopen(full, "rb");
+            if (!f) snprintf(out, cap, "error: cannot open %s", full);
+            else {
+                size_t n = fread(out, 1, cap - 1, f);
+                out[n] = 0;
+                fclose(f);
+                if (strlen(out) == cap - 1) snprintf(out, cap, "error: file too large");
+            }
+        }
+    } else if (!strcmp(name, "ide_build_run")) {
+        build_run_action(a);
+        snprintf(out, cap, "build and run triggered; see the Build/Run output panel");
+    } else if (!strcmp(name, "ide_apply_patch")) {
+        const cJSON *jp = cJSON_GetObjectItem(args, "path");
+        const cJSON *jold = cJSON_GetObjectItem(args, "old");
+        const cJSON *jnew = cJSON_GetObjectItem(args, "new");
+        char full[FC_PATH_CAP];
+        if (!jp || !cJSON_IsString(jp) || !jp->valuestring[0] ||
+            !jold || !cJSON_IsString(jold) || !jnew || !cJSON_IsString(jnew)) {
+            snprintf(out, cap, "error: patch needs path, old and new");
+        } else if (!join_workspace_path(full, sizeof full, a->workspace, jp->valuestring)) {
+            snprintf(out, cap, "error: path outside the workspace");
+        } else {
+            FILE *f = fopen(full, "rb");
+            if (!f) snprintf(out, cap, "error: cannot open %s", full);
+            else {
+                fseek(f, 0, SEEK_END);
+                long size = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                char *buf = malloc(size + 1);
+                if (!buf || fread(buf, 1, size, f) != (size_t)size) {
+                    snprintf(out, cap, "error: cannot read %s", full);
+                } else {
+                    buf[size] = 0;
+                    char *hit = strstr(buf, jold->valuestring);
+                    if (!hit) snprintf(out, cap, "error: old text not found in %s", full);
+                    else {
+                        size_t oldlen = strlen(jold->valuestring), newlen = strlen(jnew->valuestring);
+                        size_t tail = (size_t)(buf + size - (hit + oldlen));
+                        if (size - oldlen + newlen >= cap) snprintf(out, cap, "error: result too large");
+                        else {
+                            memmove(hit + newlen, hit + oldlen, tail + 1);
+                            memcpy(hit, jnew->valuestring, newlen);
+                            FILE *w = fopen(full, "wb");
+                            if (!w) snprintf(out, cap, "error: cannot write %s", full);
+                            else {
+                                fwrite(hit, 1, newlen + tail, w);
+                                fclose(w);
+                                snprintf(out, cap, "patched %s", full);
+                            }
+                        }
+                    }
+                    free(buf);
+                }
+                fclose(f);
+            }
+        }
+    } else {
+        snprintf(out, cap, "error: unknown tool %s", name);
+    }
+    cJSON_Delete(args);
+}
+
+/* Start the session on first use; returns NULL when Agent is not configured. */
+static fc_agent_session *agent_session(app_state *a) {
+    if (a->agent) return a->agent;
+    if (a->preferences.agent_provider == FC_AGENT_NONE || !a->preferences.agent_api_key[0])
+        return NULL;
+    const char *provider = a->preferences.agent_provider == FC_AGENT_ANTHROPIC
+        ? "anthropic" : "openai";
+    char system[4096];
+    agent_system_prompt(a, system, sizeof system);
+    a->agent = fc_agent_start(provider,
+                              a->preferences.agent_base_url[0] ? a->preferences.agent_base_url : NULL,
+                              a->preferences.agent_api_key,
+                              a->preferences.agent_model[0] ? a->preferences.agent_model : NULL,
+                              system);
+    return a->agent;
+}
+
+static void agent_send_message(app_state *a) {
+    if (a->agent_busy) return;
+    if (a->agent_block_count >= FC_AGENT_BLOCK_MAX) return;
+    fc_agent_session *s = agent_session(a);
+    if (!s || !a->agent_input[0]) return;
+    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+    b->kind = 0;
+    snprintf(b->text, sizeof b->text, "%s", a->agent_input);
+    a->agent_input[0] = 0;
+    a->agent_busy = true;
+    fc_agent_send(s, b->text);
+}
+
+/* Right-docked Agent chat panel: streams the model reply, renders tool
+   proposals with approve/reject, and sends the user's draft line. */
 static void draw_agent_panel(cui_ctx *ui, app_state *a) {
+    if (a->agent) {
+        fc_agent_event evs[32];
+        int n = fc_agent_pump(a->agent, evs, 32);
+        for (int i = 0; i < n; i++) {
+            switch (evs[i].type) {
+            case FC_AGENT_EV_TEXT: {
+                if (a->agent_block_count > 0 &&
+                    a->agent_blocks[a->agent_block_count - 1].kind == 1) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count - 1];
+                    snprintf(b->text + strlen(b->text), sizeof b->text - strlen(b->text),
+                             "%s", evs[i].text);
+                } else if (a->agent_block_count < FC_AGENT_BLOCK_MAX) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    b->kind = 1;
+                    snprintf(b->text, sizeof b->text, "%s", evs[i].text);
+                }
+                break;
+            }
+            case FC_AGENT_EV_TOOL:
+                if (a->agent_block_count < FC_AGENT_BLOCK_MAX) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    b->kind = 2;
+                    b->pending = true;
+                    snprintf(b->tool, sizeof b->tool, "%s", evs[i].tool);
+                    snprintf(b->args, sizeof b->args, "%s", evs[i].args);
+                }
+                break;
+            case FC_AGENT_EV_DONE:
+                a->agent_busy = false;
+                break;
+            case FC_AGENT_EV_ERROR:
+                if (a->agent_block_count < FC_AGENT_BLOCK_MAX) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    b->kind = 3;
+                    snprintf(b->text, sizeof b->text, "%s", evs[i].text);
+                }
+                a->agent_busy = false;
+                break;
+            }
+        }
+    }
     cui_column(ui, .id = "agent-panel", .pad = 8, .gap = 6,
                .width = CUI_FILL, .height = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
@@ -874,13 +1080,42 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
         }
         cui_column(ui, .id = "agent-messages", .width = CUI_FILL, .height = CUI_FILL,
                    .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-            cui_muted(ui, T(a, UI_AGENT_NOT_READY));
+            if (a->agent_block_count == 0) {
+                cui_muted(ui, T(a, UI_AGENT_NOT_READY));
+            }
+            for (int i = 0; i < a->agent_block_count; i++) {
+                agent_block *b = &a->agent_blocks[i];
+                if (b->kind <= 1) {
+                    cui_text(ui, b->text, .size = 13);
+                } else if (b->kind == 2) {
+                    cui_column(ui, .pad = 6, .gap = 4) {
+                        cui_text(ui, b->tool, .size = 13);
+                        cui_muted(ui, b->args);
+                        if (b->pending) {
+                            cui_row(ui, .gap = 6) {
+                                if (cui_button(ui, T(a, UI_AGENT_APPROVE), .size = CUI_SIZE_SM)) {
+                                    char result[FC_AGENT_ARGS_MAX];
+                                    agent_execute_tool(a, b->tool, b->args, result, sizeof result);
+                                    fc_agent_submit_tool_result(a->agent, true, result);
+                                    b->pending = false;
+                                }
+                                if (cui_button(ui, T(a, UI_AGENT_REJECT), .size = CUI_SIZE_SM)) {
+                                    fc_agent_submit_tool_result(a->agent, false, "");
+                                    b->pending = false;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    cui_text(ui, b->text, .size = 12);
+                }
+            }
         }
         cui_row(ui, .width = CUI_FILL, .gap = 6) {
             cui_input(ui, "agent-input", a->agent_input, sizeof a->agent_input,
                       .placeholder = T(a, UI_AGENT_INPUT), .height = 30);
             if (cui_button(ui, T(a, UI_AGENT_SEND), .size = CUI_SIZE_SM))
-                message_text(a, UI_AGENT_NOT_READY);
+                agent_send_message(a);
         }
     }
 }
@@ -1512,6 +1747,8 @@ int main(void) {
         continue;
     }
     for (int i = 0; i < state.count; i++) free(state.tabs[i]);
+    fc_agent_destroy(state.agent);
+    state.agent = NULL;
     cui_app_destroy(app);
     return 0;
 }
@@ -2056,6 +2293,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE), .icon = CUI_ICON_FILE,
                                          .selected = state.options_page == 2))
                             state.options_page = 2;
+                        if (cui_nav_item(ui, T(&state, UI_AGENT_PAGE), .icon = CUI_ICON_SPARKLES,
+                                         .selected = state.options_page == 3))
+                            state.options_page = 3;
                     }
                     cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
                         if (state.options_page == 0) {
@@ -2237,7 +2477,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                     }
                                 }
                             }
-                        } else {
+                        } else if (state.options_page == 2) {
                             /* 编辑器页：改动即生效并持久化，与外观页同一模式。
                                分区对齐 OpenIDEA：字体 / Tab 和缩进 / 输入 / 显示。 */
                             cui_text_ex(ui, T(&state, UI_SECTION_FONT),
@@ -2334,6 +2574,46 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                     persist_preferences(&state);
                                 }
                             }
+                        } else {
+                            /* Agent 页：BYOK 草稿，应用按钮统一回写 preferences 并持久化。 */
+                            cui_text_ex(ui, T(&state, UI_AGENT_PROVIDER),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            const char *providers[] = {
+                                T(&state, UI_AGENT_PROVIDER_ANTHROPIC),
+                                T(&state, UI_AGENT_PROVIDER_OPENAI),
+                                T(&state, UI_AGENT_PROVIDER_CUSTOM)
+                            };
+                            int sel = state.dialog_agent_provider == FC_AGENT_NONE ? 0 :
+                                state.dialog_agent_provider - 1;
+                            if (sel < 0) sel = 0;
+                            if (sel > 2) sel = 2;
+                            if (cui_select(ui, "options-agent-provider", providers, 3, &sel,
+                                           .width = CUI_FILL)) {
+                                state.dialog_agent_provider = sel == 0 ? FC_AGENT_NONE : sel + 1;
+                            }
+                            if (state.dialog_agent_provider == FC_AGENT_CUSTOM) {
+                                cui_input(ui, "dialog-agent-url", state.dialog_agent_url,
+                                          sizeof state.dialog_agent_url, .size = 13.0f,
+                                          .placeholder = T(&state, UI_AGENT_BASE_URL));
+                            }
+                            cui_row(ui, .id = "opt-agent-key", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_AGENT_API_KEY));
+                                cui_spacer(ui);
+                                if (cui_button(ui, T(&state, UI_AGENT_CLEAR_KEY), .size = CUI_SIZE_SM))
+                                    state.dialog_agent_key[0] = 0;
+                            }
+                            /* password=true shows dots with a reveal eye; the real key
+                               stays in the draft so 应用 keeps it. */
+                            cui_input(ui, "dialog-agent-key", state.dialog_agent_key,
+                                      sizeof state.dialog_agent_key, .size = 13.0f,
+                                      .password = true, .placeholder = T(&state, UI_AGENT_API_KEY));
+                            cui_input(ui, "dialog-agent-model", state.dialog_agent_model,
+                                      sizeof state.dialog_agent_model, .size = 13.0f,
+                                      .placeholder = T(&state, UI_AGENT_MODEL));
+                            cui_text_ex(ui, T(&state, UI_AGENT_KEY_HINT),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 12.0f, .width = CUI_FILL });
                         }
                     }
                 }
@@ -2362,7 +2642,18 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         snprintf(state.preferences.git_path, sizeof state.preferences.git_path, "%s", state.dialog_git);
                         snprintf(state.preferences.generator, sizeof state.preferences.generator,
                                  "%s", state.dialog_generator);
+                        snprintf(state.preferences.agent_base_url, sizeof state.preferences.agent_base_url,
+                                 "%s", state.dialog_agent_url);
+                        snprintf(state.preferences.agent_api_key, sizeof state.preferences.agent_api_key,
+                                 "%s", state.dialog_agent_key);
+                        snprintf(state.preferences.agent_model, sizeof state.preferences.agent_model,
+                                 "%s", state.dialog_agent_model);
+                        state.preferences.agent_provider = state.dialog_agent_provider;
                         persist_preferences(&state);
+                        /* credentials or provider changed: drop the running session */
+                        fc_agent_destroy(state.agent);
+                        state.agent = NULL;
+                        state.agent_block_count = 0;
                         state.options_dialog_open = false;
                     }
                 }
