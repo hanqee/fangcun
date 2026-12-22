@@ -18,6 +18,16 @@ static void write_bytes(const char *path, const char *text) {
     assert(!fclose(f));
 }
 
+static const char *read_all(const char *path) {
+    static char buf[65536];
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return buf;
+}
+
 /* Independent derivation of the install directory (not via fc_install_dir). */
 static void test_install_dir(char *out, size_t cap) {
 #ifdef _WIN32
@@ -45,9 +55,9 @@ int main(int argc, char **argv) {
     char path[FC_PATH_CAP];
     char expected[FC_PATH_CAP];
 #ifdef _WIN32
-    assert(snprintf(expected, sizeof expected, "%sconfig\\ui-settings.txt", install) < (int)sizeof expected);
+    assert(snprintf(expected, sizeof expected, "%sconfig\\ui-settings.json", install) < (int)sizeof expected);
 #else
-    assert(snprintf(expected, sizeof expected, "%sconfig/ui-settings.txt", install) < (int)sizeof expected);
+    assert(snprintf(expected, sizeof expected, "%sconfig/ui-settings.json", install) < (int)sizeof expected);
 #endif
     /* ui_settings_path resolves from the install directory and creates config/. */
     char resolved[FC_PATH_CAP];
@@ -56,6 +66,11 @@ int main(int argc, char **argv) {
     /* A legacy file under HOME upgrades into the install-dir config file. */
     {
         char legacy[FC_PATH_CAP], legacy_dir[FC_PATH_CAP];
+        char sib[FC_PATH_CAP], sib_bak[FC_PATH_CAP];
+        assert(snprintf(sib, sizeof sib, "%sconfig/ui-settings.txt", install) < (int)sizeof sib);
+        assert(snprintf(sib_bak, sizeof sib_bak, "%s.bak", sib) < (int)sizeof sib_bak);
+        remove(sib);
+        remove(sib_bak);
         assert(snprintf(legacy_dir, sizeof legacy_dir, "%s/.fangcun", argv[1]) < (int)sizeof legacy_dir);
 #ifdef _WIN32
         wchar_t wdir[FC_PATH_CAP];
@@ -78,7 +93,7 @@ int main(int argc, char **argv) {
     ui_settings s = ui_default_settings();
     assert(s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM && s.text_zoom == 0);
     assert(!s.cc_path[0] && !s.cxx_path[0] && !s.cmake_path[0] && !s.generator[0]);
-    assert(!ui_load_settings("/nonexistent-fangcun-dir/ui-settings.txt", &s) && s.language == UI_ZH_CN);
+    assert(!ui_load_settings("/nonexistent-fangcun-dir/ui-settings.json", &s) && s.language == UI_ZH_CN);
     for (int key = 0; key < UI_TEXT_COUNT; key++) {
         assert(*ui_text(UI_ZH_CN, (ui_text_key)key));
         assert(*ui_text(UI_EN, (ui_text_key)key));
@@ -154,10 +169,11 @@ int main(int argc, char **argv) {
         assert(!ui_save_settings(path, zoom_bad));
     }
     assert(!ui_save_settings(path, (ui_settings){ .language = (ui_language)2, .theme = UI_THEME_DARK }));
-    /* Newlines cannot be smuggled into a field. */
+    /* JSON escapes newlines, so they round-trip instead of being refused. */
     ui_settings evil = ui_default_settings();
     snprintf(evil.generator, sizeof evil.generator, "Ninja\n0 0");
-    assert(!ui_save_settings(path, evil));
+    assert(ui_save_settings(path, evil));
+    assert(ui_load_settings(path, &s) && !strcmp(s.generator, "Ninja\n0 0"));
     /* v5 roundtrip carries the toolchain search folders (save writes 8 lines). */
     ui_settings v5 = ui_default_settings();
     v5.language = UI_EN; v5.theme = UI_THEME_LIGHT; v5.text_zoom = 1;
@@ -182,10 +198,12 @@ int main(int argc, char **argv) {
     assert(!s.toolchain_dirs[2][0]);
     write_bytes(path, "fangcun-ui-v5\n0 1\nc\n\n\n\n\n\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
-    /* A newline inside a folder path is refused at save time. */
+    /* A newline inside a folder path survives the JSON roundtrip. */
     ui_settings evil_dir = ui_default_settings();
     snprintf(evil_dir.toolchain_dirs[3], sizeof evil_dir.toolchain_dirs[3], "a\nb");
-    assert(!ui_save_settings(path, evil_dir));
+    assert(ui_save_settings(path, evil_dir));
+    assert(ui_load_settings(path, &s));
+    assert(!strcmp(s.toolchain_dirs[0], "a\nb") && !s.toolchain_dirs[1][0]);
     /* v7 roundtrip carries the git path and recent folders (most recent first). */
     ui_settings v7 = ui_default_settings();
     v7.language = UI_EN; v7.theme = UI_THEME_DARK; v7.text_zoom = 2;
@@ -342,6 +360,93 @@ int main(int argc, char **argv) {
     v9.default_model = 0;
     v9.models[0].context_window = 100000001;
     assert(!ui_save_settings(path, v9));
-    puts("PASS: install-dir path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, v10/v11 agent migration, v12 model list, invalid fallback");
+    /* JSON output: saving writes a versioned object, not the line format. */
+    {
+        ui_settings j = ui_default_settings();
+        assert(ui_save_settings(path, j));
+        const char *text = read_all(path);
+        assert(text && text[0] == '{' && strstr(text, "\"version\":"));
+    }
+    /* JSON roundtrip keeps unicode, spaces and newlines in every field. */
+    {
+        ui_settings full = ui_default_settings();
+        full.language = UI_EN; full.theme = UI_THEME_DARK; full.text_zoom = -1;
+        snprintf(full.cc_path, sizeof full.cc_path, "%s", "/opt/方寸 tools/clang");
+        ui_note_recent_folder(&full, "/tmp/we ird\npath");
+        full.model_count = 1; full.default_model = 0;
+        snprintf(full.models[0].name, sizeof full.models[0].name, "%s", "本地 快速");
+        full.models[0].provider = FC_AGENT_OPENAI;
+        snprintf(full.models[0].api_key, sizeof full.models[0].api_key, "%s", "sk-\nkey");
+        assert(ui_save_settings(path, full));
+        assert(ui_load_settings(path, &s));
+        assert(!strcmp(s.cc_path, full.cc_path));
+        assert(s.recent_count == 1 && !strcmp(s.recent_folders[0], "/tmp/we ird\npath"));
+        assert(!strcmp(s.models[0].name, "本地 快速") &&
+               !strcmp(s.models[0].api_key, "sk-\nkey"));
+    }
+    /* JSON tolerance: minimal file, unknown fields, and rejections. */
+    write_bytes(path, "{\"version\":1}");
+    assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN &&
+           s.model_count == 0 && s.default_model == -1);
+    write_bytes(path, "{\"version\":1,\"future\":{\"a\":1},\"x\":\"y\"}");
+    assert(ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":2}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"language\":\"fr\"}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"textZoom\":9}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"editor\":{\"fontSize\":5}}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"editor\":{\"softWrap\":\"yes\"}}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"toolchain\":{\"searchDirs\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\"]}}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"recentFolders\":[\"\",\"/x\"]}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"agent\":{\"models\":[{\"name\":\"m\"}]}}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"agent\":{\"models\":[],\"defaultModel\":0}}");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "{\"version\":1,\"agent\":{\"models\":[{\"provider\":\"custom\",\"name\":\"n\"}]}}");
+    assert(ui_load_settings(path, &s) && s.model_count == 1 &&
+           s.default_model == 0 && s.models[0].provider == FC_AGENT_CUSTOM);
+    /* The legacy txt sibling upgrades into JSON and is renamed to .bak. */
+    {
+        char txt[FC_PATH_CAP], bak[FC_PATH_CAP];
+        assert(snprintf(txt, sizeof txt, "%sconfig/ui-settings.txt", install) < (int)sizeof txt);
+        assert(snprintf(bak, sizeof bak, "%s.bak", txt) < (int)sizeof bak);
+        remove(bak);
+        write_bytes(txt, "fangcun-ui-v12\n1 2 3\n/cc\n/cxx\n/cmake\n/git\nMinGW Makefiles\n"
+                         "1 1 1 0 16 2 1 0 1\nMy Font\n1 0\nTest\n2\nhttps://x.example/v1\n"
+                         "sk-1\nm-1\n64000\nd0\nd1\n\n\n\n\n\n\n/work/one\n");
+        remove(path);
+        ui_settings m = ui_default_settings();
+        assert(ui_load_settings_migrating(path, &m));
+        assert(m.language == UI_EN && m.theme == UI_THEME_DARK && m.text_zoom == 3);
+        assert(!strcmp(m.git_path, "/git") && !strcmp(m.generator, "MinGW Makefiles"));
+        assert(!strcmp(m.font_family, "My Font") && m.font_size == 16 &&
+               m.tab_size == 2 && m.use_tabs && !m.soft_wrap);
+        assert(m.model_count == 1 && m.default_model == 0 &&
+               m.models[0].provider == FC_AGENT_OPENAI &&
+               !strcmp(m.models[0].name, "Test") &&
+               m.models[0].context_window == 64000);
+        assert(!strcmp(m.toolchain_dirs[0], "d0") && !strcmp(m.toolchain_dirs[1], "d1"));
+        assert(m.recent_count == 1 && !strcmp(m.recent_folders[0], "/work/one"));
+        const char *text = read_all(path);
+        assert(text && text[0] == '{');
+        text = read_all(bak);
+        assert(text && !strncmp(text, "fangcun-ui-v12", 14));
+        /* A corrupt txt sibling never outranks the JSON file. */
+        write_bytes(txt, "garbage-not-a-format");
+        ui_settings m2 = ui_default_settings();
+        assert(ui_load_settings_migrating(path, &m2));
+        assert(m2.language == UI_EN && m2.model_count == 1);
+        remove(txt);
+        remove(bak);
+    }
+    puts("PASS: install-dir json path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, v10/v11 agent migration, v12 model list, json roundtrip/tolerance, txt sibling upgrade");
     return 0;
 }

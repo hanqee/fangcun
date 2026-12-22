@@ -4,6 +4,7 @@
 #endif
 #include "ui_settings.h"
 #include "toolchain.h"
+#include "cJSON.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -254,18 +255,31 @@ static char *next_line(char **cursor) {
     return start;
 }
 
-int ui_load_settings(const char *path, ui_settings *out) {
-    if (!path || !out) return 0;
-    *out = ui_default_settings();
-    FILE *f = open_settings_file(path, UI_READ_MODE);
-    if (!f) return 0;
-    char data[FC_PATH_CAP * 4 + 128];
-    size_t n = fread(data, 1, sizeof data - 1, f);
-    int bad = ferror(f) || n >= sizeof data - 1;
-    if (fclose(f)) bad = 1;
-    if (bad) return 0;
-    data[n] = 0;
+/* JSON enum catalogs; index order matches the enums in ui_settings.h. */
+static const char *const ui_lang_names[2] = { "zh-CN", "en" };
+static const char *const ui_theme_names[3] = { "system", "light", "dark" };
+static const char *const ui_provider_names[3] = { "anthropic", "openai", "custom" };
+static const char *const ui_encoding_names[2] = { "utf8", "gbk" };
+static const char *const ui_eol_names[2] = { "lf", "crlf" };
 
+/* Whole-file read into a malloc'd NUL-terminated buffer; NULL on missing,
+   I/O error or oversize. The caller frees. */
+static char *read_settings_text(const char *path) {
+    FILE *f = open_settings_file(path, UI_READ_MODE);
+    if (!f) return NULL;
+    enum { UI_FILE_MAX = 262144 };
+    char *data = malloc(UI_FILE_MAX + 1);
+    if (!data) { fclose(f); return NULL; }
+    size_t n = fread(data, 1, UI_FILE_MAX, f);
+    int bad = ferror(f) || n >= (size_t)UI_FILE_MAX;
+    if (fclose(f)) bad = 1;
+    if (bad) { free(data); return NULL; }
+    data[n] = 0;
+    return data;
+}
+
+/* Legacy line format, headers v2..v12. Kept for one-time migration. */
+static int ui_load_txt_text(char *data, ui_settings *out) {
     /* v4: values..generator. v5: + toolchain dirs. v6: + git line and dirs.
        v7: + trailing recent-folder lines. v8: + editor behavior line.
        v9: + font family line. v10: + four Agent configuration lines.
@@ -465,6 +479,200 @@ int ui_load_settings(const char *path, ui_settings *out) {
     return 1;
 }
 
+/* Field readers: absent keys keep the default already in *out; a present key
+   must match the expected type and range or the whole file is rejected. */
+static int json_string(const cJSON *obj, const char *key, char *out, size_t cap) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!it) return 1;
+    if (!cJSON_IsString(it) || strlen(it->valuestring) >= cap) return 0;
+    memcpy(out, it->valuestring, strlen(it->valuestring) + 1);
+    return 1;
+}
+
+static int json_int(const cJSON *obj, const char *key, int lo, int hi,
+                    int *out_val, int *found) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(obj, key);
+    *found = it != NULL;
+    if (!it) return 1;
+    if (!cJSON_IsNumber(it)) return 0;
+    double d = it->valuedouble;
+    if (d != (double)(int)d || d < lo || d > hi) return 0;
+    *out_val = (int)d;
+    return 1;
+}
+
+static int json_bool(const cJSON *obj, const char *key, int *out_val) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!it) return 1;
+    if (!cJSON_IsBool(it)) return 0;
+    *out_val = cJSON_IsTrue(it) ? 1 : 0;
+    return 1;
+}
+
+static int json_enum(const cJSON *obj, const char *key, const char *const *names,
+                     int count, int *out_val) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!it) return 1;
+    if (!cJSON_IsString(it)) return 0;
+    for (int i = 0; i < count; i++)
+        if (!strcmp(it->valuestring, names[i])) { *out_val = i; return 1; }
+    return 0;
+}
+
+/* Array of strings into a fixed 2-D char buffer; empty entries rejected. */
+static int json_string_array(const cJSON *arr, char (*out)[FC_PATH_CAP],
+                             int max, int *count, int reject_empty) {
+    if (!cJSON_IsArray(arr)) return 0;
+    if (cJSON_GetArraySize(arr) > max) return 0;
+    int n = 0;
+    cJSON *it = NULL;
+    cJSON_ArrayForEach(it, arr) {
+        if (!cJSON_IsString(it) || strlen(it->valuestring) >= FC_PATH_CAP) return 0;
+        if (reject_empty && !it->valuestring[0]) return 0;
+        snprintf(out[n], FC_PATH_CAP, "%s", it->valuestring);
+        n++;
+    }
+    *count = n;
+    return 1;
+}
+
+static int json_model(const cJSON *item, fc_model *m) {
+    if (!cJSON_IsObject(item)) return 0;
+    int provider = 0, cw = 0, found = 0;
+    char name[sizeof m->name], base[sizeof m->base_url], key[sizeof m->api_key],
+         model[sizeof m->model];
+    name[0] = base[0] = key[0] = model[0] = 0;
+    if (!json_string(item, "name", name, sizeof name) ||
+        !json_string(item, "baseUrl", base, sizeof base) ||
+        !json_string(item, "apiKey", key, sizeof key) ||
+        !json_string(item, "model", model, sizeof model) ||
+        !json_int(item, "contextWindow", 0, 100000000, &cw, &found)) return 0;
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(item, "provider");
+    if (!p || !cJSON_IsString(p)) return 0;
+    for (int i = 0; i < 3; i++)
+        if (!strcmp(p->valuestring, ui_provider_names[i])) provider = i + 1;
+    if (!provider) return 0;
+    memset(m, 0, sizeof *m);
+    snprintf(m->name, sizeof m->name, "%s", name);
+    snprintf(m->base_url, sizeof m->base_url, "%s", base);
+    snprintf(m->api_key, sizeof m->api_key, "%s", key);
+    snprintf(m->model, sizeof m->model, "%s", model);
+    m->provider = (fc_agent_provider)provider;
+    m->context_window = cw;
+    return 1;
+}
+
+static int ui_load_json_text(const char *text, ui_settings *out) {
+    cJSON *root = cJSON_Parse(text);
+    if (!root) return 0;
+    int ok = 0, v = 0, found = 0;
+    if (!cJSON_IsObject(root)) { cJSON_Delete(root); return 0; }
+    do {
+        if (!json_int(root, "version", 1, 1, &v, &found) || !found) break;
+        v = (int)out->language;
+        if (!json_enum(root, "language", ui_lang_names, 2, &v)) break;
+        out->language = (ui_language)v;
+        v = (int)out->theme;
+        if (!json_enum(root, "theme", ui_theme_names, 3, &v)) break;
+        out->theme = (ui_theme)v;
+        if (!json_int(root, "textZoom", -3, 5, &out->text_zoom, &found)) break;
+        const cJSON *tc = cJSON_GetObjectItemCaseSensitive(root, "toolchain");
+        if (tc) {
+            if (!cJSON_IsObject(tc)) break;
+            if (!json_string(tc, "cc", out->cc_path, sizeof out->cc_path) ||
+                !json_string(tc, "cxx", out->cxx_path, sizeof out->cxx_path) ||
+                !json_string(tc, "cmake", out->cmake_path, sizeof out->cmake_path) ||
+                !json_string(tc, "git", out->git_path, sizeof out->git_path) ||
+                !json_string(tc, "generator", out->generator, sizeof out->generator)) break;
+            const cJSON *dirs = cJSON_GetObjectItemCaseSensitive(tc, "searchDirs");
+            if (dirs) {
+                int n = 0;
+                if (!json_string_array(dirs, out->toolchain_dirs,
+                                       FC_TOOLCHAIN_DIRS_MAX, &n, 0)) break;
+            }
+        }
+        const cJSON *ed = cJSON_GetObjectItemCaseSensitive(root, "editor");
+        if (ed) {
+            if (!cJSON_IsObject(ed)) break;
+            if (!json_bool(ed, "openLastProject", &out->open_last_project)) break;
+            v = out->default_encoding;
+            if (!json_enum(ed, "encoding", ui_encoding_names, 2, &v)) break;
+            out->default_encoding = v;
+            v = out->default_eol;
+            if (!json_enum(ed, "eol", ui_eol_names, 2, &v)) break;
+            out->default_eol = v;
+            if (!json_bool(ed, "showLineNumbers", &out->show_line_numbers) ||
+                !json_string(ed, "fontFamily", out->font_family, sizeof out->font_family) ||
+                !json_int(ed, "fontSize", 6, 72, &out->font_size, &found) ||
+                !json_int(ed, "tabSize", 1, 16, &out->tab_size, &found) ||
+                !json_bool(ed, "useTabs", &out->use_tabs) ||
+                !json_bool(ed, "softWrap", &out->soft_wrap) ||
+                !json_bool(ed, "autoCloseBrackets", &out->auto_close_brackets)) break;
+        }
+        const cJSON *ag = cJSON_GetObjectItemCaseSensitive(root, "agent");
+        if (ag) {
+            if (!cJSON_IsObject(ag)) break;
+            const cJSON *models = cJSON_GetObjectItemCaseSensitive(ag, "models");
+            if (models) {
+                if (!cJSON_IsArray(models) ||
+                    cJSON_GetArraySize(models) > FC_MODEL_MAX) break;
+                int i = 0;
+                cJSON *it = NULL;
+                int bad = 0;
+                cJSON_ArrayForEach(it, models) {
+                    if (!json_model(it, &out->models[i])) { bad = 1; break; }
+                    i++;
+                }
+                if (bad) break;
+                out->model_count = i;
+            }
+            const cJSON *dm = cJSON_GetObjectItemCaseSensitive(ag, "defaultModel");
+            if (dm) {
+                if (!cJSON_IsNumber(dm)) break;
+                double d = dm->valuedouble;
+                if (d != (double)(int)d) break;
+                int def = (int)d;
+                if (out->model_count == 0) {
+                    if (def != -1) break;
+                } else if (def < 0 || def >= out->model_count) break;
+                out->default_model = def;
+            } else if (out->model_count > 0) {
+                out->default_model = 0;
+            }
+        }
+        const cJSON *recent = cJSON_GetObjectItemCaseSensitive(root, "recentFolders");
+        if (recent) {
+            int n = 0;
+            if (!json_string_array(recent, out->recent_folders, FC_RECENT_MAX, &n, 1)) break;
+            out->recent_count = n;
+        }
+        ok = 1;
+    } while (0);
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* Format is decided by content, not by file name: JSON starts with '{' after
+   leading whitespace, everything else goes to the legacy line parser. */
+int ui_load_settings(const char *path, ui_settings *out) {
+    if (!path || !out) return 0;
+    *out = ui_default_settings();
+    char *data = read_settings_text(path);
+    if (!data) return 0;
+    char *p = data;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    int ok = *p == '{' ? ui_load_json_text(p, out) : ui_load_txt_text(data, out);
+    free(data);
+    return ok;
+}
+
+static int file_exists(const char *path) {
+    FILE *f = open_settings_file(path, UI_READ_MODE);
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
 int ui_save_settings(const char *path, ui_settings settings) {
     if (!path || (settings.language != UI_ZH_CN && settings.language != UI_EN) ||
         settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
@@ -474,10 +682,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
         settings.use_tabs < 0 || settings.use_tabs > 1 ||
         settings.soft_wrap < 0 || settings.soft_wrap > 1 ||
         settings.auto_close_brackets < 0 || settings.auto_close_brackets > 1 ||
-        strchr(settings.font_family, '\n') || strchr(settings.font_family, '\r')) return 0;
-    if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
-        strchr(settings.cmake_path, '\n') || strchr(settings.git_path, '\n') ||
-        strchr(settings.generator, '\n')) return 0;
+        settings.recent_count < 0 || settings.recent_count > FC_RECENT_MAX) return 0;
     if (settings.model_count < 0 || settings.model_count > FC_MODEL_MAX ||
         settings.default_model >= settings.model_count ||
         settings.default_model < (settings.model_count ? 0 : -1)) return 0;
@@ -485,43 +690,79 @@ int ui_save_settings(const char *path, ui_settings settings) {
         const fc_model *m = &settings.models[i];
         if (m->provider < FC_AGENT_ANTHROPIC || m->provider > FC_AGENT_CUSTOM) return 0;
         if (m->context_window < 0 || m->context_window > 100000000) return 0;
-        if (strchr(m->name, '\n') || strchr(m->base_url, '\n') ||
-            strchr(m->api_key, '\n') || strchr(m->model, '\n')) return 0;
     }
-    for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
-        if (strchr(settings.toolchain_dirs[i], '\n')) return 0;
-    for (int i = 0; i < settings.recent_count; i++)
-        if (strchr(settings.recent_folders[i], '\n')) return 0;
     size_t length = strlen(path);
     if (length > FC_PATH_CAP - 5) return 0;
-    char temp[FC_PATH_CAP];
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return 0;
+    cJSON_AddNumberToObject(root, "version", 1);
+    cJSON_AddStringToObject(root, "language", ui_lang_names[settings.language]);
+    cJSON_AddStringToObject(root, "theme", ui_theme_names[settings.theme]);
+    cJSON_AddNumberToObject(root, "textZoom", settings.text_zoom);
+    cJSON *tc = cJSON_AddObjectToObject(root, "toolchain");
+    cJSON_AddStringToObject(tc, "cc", settings.cc_path);
+    cJSON_AddStringToObject(tc, "cxx", settings.cxx_path);
+    cJSON_AddStringToObject(tc, "cmake", settings.cmake_path);
+    cJSON_AddStringToObject(tc, "git", settings.git_path);
+    cJSON_AddStringToObject(tc, "generator", settings.generator);
+    cJSON *dirs = cJSON_AddArrayToObject(tc, "searchDirs");
+    for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
+        if (settings.toolchain_dirs[i][0])
+            cJSON_AddItemToArray(dirs, cJSON_CreateString(settings.toolchain_dirs[i]));
+    cJSON *ed = cJSON_AddObjectToObject(root, "editor");
+    cJSON_AddBoolToObject(ed, "openLastProject", settings.open_last_project);
+    cJSON_AddStringToObject(ed, "encoding", ui_encoding_names[settings.default_encoding]);
+    cJSON_AddStringToObject(ed, "eol", ui_eol_names[settings.default_eol]);
+    cJSON_AddBoolToObject(ed, "showLineNumbers", settings.show_line_numbers);
+    cJSON_AddStringToObject(ed, "fontFamily", settings.font_family);
+    cJSON_AddNumberToObject(ed, "fontSize", settings.font_size);
+    cJSON_AddNumberToObject(ed, "tabSize", settings.tab_size);
+    cJSON_AddBoolToObject(ed, "useTabs", settings.use_tabs);
+    cJSON_AddBoolToObject(ed, "softWrap", settings.soft_wrap);
+    cJSON_AddBoolToObject(ed, "autoCloseBrackets", settings.auto_close_brackets);
+    cJSON *ag = cJSON_AddObjectToObject(root, "agent");
+    cJSON *models = cJSON_AddArrayToObject(ag, "models");
+    for (int i = 0; i < settings.model_count; i++) {
+        const fc_model *m = &settings.models[i];
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "name", m->name);
+        cJSON_AddStringToObject(item, "provider", ui_provider_names[m->provider - 1]);
+        cJSON_AddStringToObject(item, "baseUrl", m->base_url);
+        cJSON_AddStringToObject(item, "apiKey", m->api_key);
+        cJSON_AddStringToObject(item, "model", m->model);
+        cJSON_AddNumberToObject(item, "contextWindow", m->context_window);
+        cJSON_AddItemToArray(models, item);
+    }
+    cJSON_AddNumberToObject(ag, "defaultModel",
+                            settings.model_count ? settings.default_model : -1);
+    cJSON *recent = cJSON_AddArrayToObject(root, "recentFolders");
+    for (int i = 0; i < settings.recent_count; i++)
+        cJSON_AddItemToArray(recent, cJSON_CreateString(settings.recent_folders[i]));
+
+    char *text = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!text) return 0;
+
+    char temp[FC_PATH_CAP], bak[FC_PATH_CAP];
     memcpy(temp, path, length);
     memcpy(temp + length, ".tmp", 5);
+    memcpy(bak, path, length);
+    memcpy(bak + length, ".bak", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
-    if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v12\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d %d %d %d %d %d\n%s\n",
-                     settings.language,
-                     settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
-                     settings.cmake_path, settings.git_path, settings.generator,
-                     settings.open_last_project, settings.default_encoding,
-                     settings.default_eol, settings.show_line_numbers,
-                     settings.font_size, settings.tab_size, settings.use_tabs,
-                     settings.soft_wrap, settings.auto_close_brackets,
-                     settings.font_family) > 0;
-    ok = ok && fprintf(f, "%d %d\n", settings.model_count,
-                       settings.model_count ? settings.default_model : -1) > 0;
-    for (int i = 0; ok && i < settings.model_count; i++)
-        ok = fprintf(f, "%s\n%d\n%s\n%s\n%s\n%d\n", settings.models[i].name,
-                     (int)settings.models[i].provider, settings.models[i].base_url,
-                     settings.models[i].api_key, settings.models[i].model,
-                     settings.models[i].context_window) > 0;
-    for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
-        ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
-    for (int i = 0; ok && i < settings.recent_count; i++)
-        ok = fprintf(f, "%s\n", settings.recent_folders[i]) > 0;
+    if (!f) { cJSON_free(text); return 0; }
+    size_t tl = strlen(text);
+    int ok = fwrite(text, 1, tl, f) == tl;
     if (fclose(f)) ok = 0;
+    cJSON_free(text);
     if (!ok) { remove_settings_file(temp); return 0; }
-    if (!rename_settings_file(temp, path)) { remove_settings_file(temp); return 0; }
+    /* Keep the previous JSON one rename away; restore it if the swap fails. */
+    int moved_old = file_exists(path) && rename_settings_file(path, bak);
+    if (!rename_settings_file(temp, path)) {
+        if (moved_old) rename_settings_file(bak, path);
+        remove_settings_file(temp);
+        return 0;
+    }
     return 1;
 }
 
@@ -573,9 +814,9 @@ int ui_settings_path(char *out, size_t cap) {
     if (n < 0 || n >= (int)sizeof dir) return 0;
     if (!ensure_dir(dir)) return 0;
 #ifdef _WIN32
-    n = snprintf(out, cap, "%s\\ui-settings.txt", dir);
+    n = snprintf(out, cap, "%s\\ui-settings.json", dir);
 #else
-    n = snprintf(out, cap, "%s/ui-settings.txt", dir);
+    n = snprintf(out, cap, "%s/ui-settings.json", dir);
 #endif
     return n > 0 && (size_t)n < cap;
 }
@@ -597,9 +838,32 @@ static int legacy_settings_path(char *out, size_t cap) {
     return n > 0 && (size_t)n < cap;
 }
 
+/* The pre-JSON sibling path: config/ui-settings.json -> config/ui-settings.txt. */
+static int sibling_txt_path(const char *json_path, char *out, size_t cap) {
+    size_t len = strlen(json_path);
+    if (len < 6 || strcmp(json_path + len - 5, ".json") != 0) return 0;
+    if (len + 1 > cap) return 0;
+    memcpy(out, json_path, len - 5);
+    memcpy(out + len - 5, ".txt", 5);
+    return 1;
+}
+
+/* Load order: JSON here, then the legacy txt sibling (upgraded and renamed to
+   .bak), then the pre-install-dir location. */
 int ui_load_settings_migrating(const char *path, ui_settings *out) {
     if (!path || !out) return 0;
     if (ui_load_settings(path, out)) return 1;
+    char txt[FC_PATH_CAP];
+    if (sibling_txt_path(path, txt, sizeof txt) && ui_load_settings(txt, out)) {
+        if (ui_save_settings(path, *out)) {
+            char bak[FC_PATH_CAP];
+            size_t len = strlen(txt);
+            memcpy(bak, txt, len);
+            memcpy(bak + len, ".bak", 5);
+            rename_settings_file(txt, bak);   /* best effort; JSON wins anyway */
+        }
+        return 1;
+    }
     char legacy[FC_PATH_CAP];
     if (!legacy_settings_path(legacy, sizeof legacy)) return 0;
     if (!ui_load_settings(legacy, out)) return 0;

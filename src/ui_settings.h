@@ -129,7 +129,7 @@ const char *ui_result_text(ui_language language, fc_result result);
 ui_settings ui_default_settings(void);
 int ui_load_settings(const char *path, ui_settings *out); /* 1=valid, 0=missing/invalid */
 int ui_save_settings(const char *path, ui_settings settings); /* 1=written, 0=error */
-int ui_settings_path(char *out, size_t cap); /* <install dir>/config/ui-settings.txt */
+int ui_settings_path(char *out, size_t cap); /* <install dir>/config/ui-settings.json */
 int ui_load_settings_migrating(const char *path, ui_settings *out); /* new file, else legacy upgrade */
 void ui_note_recent_folder(ui_settings *s, const char *path); /* dedupe, most recent first */
 

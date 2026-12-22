@@ -10,7 +10,7 @@
 --------
 fangcun.exe          程序本体（静态链接，无需安装）
 assets/fonts/       内置等宽字体 Sarasa Fixed SC（OFL 许可，副本见同目录 txt）
-config/             设置与用户数据（首次运行自动生成；大模型 API key 以明文存于此，仅本机可见）
+config/             设置与用户数据（首次运行自动生成，主文件 ui-settings.json；旧版 ui-settings.txt 首次启动自动升级并改名 .bak 保留；大模型 API key 以明文存于此，仅本机可见）
 
 注意
 ----
