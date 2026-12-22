@@ -57,3 +57,7 @@
 ## 外部参考（如适用）
 
 - references/openidea（https://github.com/l0ng-ai/openidea）：研究问题"AI 对话面板的输入卡片模式切换与回复渲染交互"；观察：Composer 输入卡片内含模式循环（Tab/Shift+Tab）与模型选择，AgentReply 以 Markdown 渲染。仅研究交互模式，未复制任何代码/素材。状态：仅作研究。
+
+## 提交
+
+- 2026-12-22：与 0040/0041/0043 因同文件改动交织，合并为四组提交：`7bb76d1` Agent 核心、`0d1dd0d` 设置层、`b591a0b` 面板 UI、`8cb1155` 任务记录（含本节）。未推送远端。
