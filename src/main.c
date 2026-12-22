@@ -69,6 +69,9 @@ typedef struct {
     char clone_url[512];
     char clone_dir[FC_PATH_CAP];
     char clone_status[256];
+    fc_git_clone_job *clone_job;     /* 后台克隆任务，运行期间对话框显示进度 */
+    char clone_target[FC_PATH_CAP];
+    bool clone_cancelling;           /* 已请求取消，等待 worker 杀进程并清理目录 */
     int text_zoom_step; /* -3..5; one step = 10% */
     int output_tab; /* Build / Run */
     ui_settings preferences;
@@ -1292,9 +1295,10 @@ static bool path_exists(const char *p) {
 #endif
 }
 
-/* Clone the welcome-page URL into <clone_dir>/<repo-name> and open it.
-   The folder name comes from the URL tail, restricted to safe characters;
-   git runs through argv (no shell). */
+/* Validate the welcome-page clone inputs, then start a background job cloning
+   into <clone_dir>/<repo-name>. The folder name comes from the URL tail,
+   restricted to safe characters; git runs through argv (no shell). Completion
+   is picked up by the per-frame poll in front of the clone dialog. */
 static void welcome_start_clone(app_state *a) {
     a->clone_status[0] = 0;
     if (!a->clone_url[0]) {
@@ -1343,18 +1347,15 @@ static void welcome_start_clone(app_state *a) {
         snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_EXISTS));
         return;
     }
-    char output[4096];
-    fc_result r = fc_git_clone(git, a->clone_url, target, output, sizeof output);
-    if (r == FC_OK) {
-        a->clone_dialog_open = false;
-        welcome_choice = 5;
-        open_workspace(a, target);
+    a->clone_job = fc_git_clone_start(git, a->clone_url, target);
+    if (!a->clone_job) {
+        snprintf(a->clone_status, sizeof a->clone_status, "%s: %s", T(a, UI_CLONE_FAILED),
+                 "clone worker could not start");
         return;
     }
-    const char *last = output;
-    for (const char *p = output; *p; p++)
-        if (*p == '\n' && p[1]) last = p + 1;
-    snprintf(a->clone_status, sizeof a->clone_status, "%s: %s", T(a, UI_CLONE_FAILED), last);
+    snprintf(a->clone_target, sizeof a->clone_target, "%s", target);
+    a->clone_status[0] = 0;
+    a->clone_cancelling = false;
 }
 
 /* IDEA-style welcome page (layout and flow studied from OpenIDEA's
@@ -2291,6 +2292,31 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+        if (state.clone_job) {
+            int pct = 0;
+            char cerr[512] = "";
+            int st = fc_git_clone_poll(state.clone_job, &pct, NULL, 0, cerr, sizeof cerr);
+            if (st) {
+                char done_target[FC_PATH_CAP];
+                snprintf(done_target, sizeof done_target, "%s", state.clone_target);
+                fc_git_clone_free(state.clone_job);
+                state.clone_job = NULL;
+                state.clone_cancelling = false;
+                if (st == 3) {
+                    state.clone_dialog_open = false; /* 反悔：目录已清理，直接收场 */
+                    state.clone_status[0] = 0;
+                } else if (state.clone_dialog_open) {
+                    if (st == 1) {
+                        state.clone_dialog_open = false;
+                        welcome_choice = 5;
+                        open_workspace(&state, done_target);
+                    } else {
+                        snprintf(state.clone_status, sizeof state.clone_status, "%s: %s",
+                                 T(&state, UI_CLONE_FAILED), cerr);
+                    }
+                }
+            }
+        }
         cui_dialog(ui, T(&state, UI_CLONE_REPO), &state.clone_dialog_open, .width = 560) {
             cui_column(ui, .gap = 8, .width = CUI_FILL) {
                 cui_label(ui, T(&state, UI_CLONE_URL));
@@ -2316,14 +2342,33 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         }
                     }
                 }
+                if (state.clone_job) {
+                    int pct = 0;
+                    char phase[128] = "";
+                    fc_git_clone_poll(state.clone_job, &pct, phase, sizeof phase, NULL, 0);
+                    cui_text_ex(ui, T(&state, UI_CLONE_RUNNING), &(cui_text_opts){
+                        .size = 13.0f, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL });
+                    cui_progress(ui, (float)pct / 100.0f, .indeterminate = pct <= 0,
+                                 .show_value = pct > 0, .label = phase[0] ? phase : NULL,
+                                 .width = CUI_FILL);
+                }
                 if (state.clone_status[0])
                     cui_text_ex(ui, state.clone_status, &(cui_text_opts){
                         .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
             }
             cui_dialog_footer(ui) {
-                if (cui_button(ui, T(&state, UI_CANCEL))) state.clone_dialog_open = false;
+                if (cui_button(ui, T(&state, UI_CANCEL), .disabled = state.clone_job != NULL))
+                    state.clone_dialog_open = false;
+                if (state.clone_job &&
+                    cui_button(ui, T(&state, state.clone_cancelling ? UI_CLONE_CANCELLING
+                                                                    : UI_CLONE_CANCEL),
+                               .variant = CUI_BUTTON_DANGER, .disabled = state.clone_cancelling)) {
+                    fc_git_clone_cancel(state.clone_job);
+                    state.clone_cancelling = true;
+                }
                 if (cui_button(ui, T(&state, UI_CLONE_START), .variant = CUI_BUTTON_PRIMARY,
-                               .disabled = !state.clone_url[0] || !state.clone_dir[0]))
+                               .disabled = !state.clone_url[0] || !state.clone_dir[0],
+                               .loading = state.clone_job != NULL))
                     welcome_start_clone(&state);
             }
         }

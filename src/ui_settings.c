@@ -95,7 +95,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "上下文窗口（token）", "已省略较早的 %d 条消息",
     "模型", "+ 添加模型", "显示名称", "默认", "设为默认", "编辑", "删除", "保存模型",
     "尚未添加大模型：添加并设为默认后即可对话",
-    "模型校验失败：%s", "正在校验模型可用性，请稍候…"
+    "模型校验失败：%s", "正在校验模型可用性，请稍候…",
+    "正在克隆仓库…", "取消克隆", "正在取消…", "已取消"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -177,7 +178,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Context window (tokens)", "Omitted %d earlier messages",
     "Models", "+ Add model", "Display name", "Default", "Set as default", "Edit", "Delete", "Save model",
     "No model configured: add one and set it as default to start chatting",
-    "Model check failed: %s", "Checking model availability, please wait…"
+    "Model check failed: %s", "Checking model availability, please wait…",
+    "Cloning repository…", "Cancel clone", "Cancelling…", "Cancelled"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -188,7 +190,8 @@ const char *ui_text(ui_language language, ui_text_key key) {
 const char *ui_result_text(ui_language language, fc_result result) {
     const ui_text_key keys[] = { UI_RESULT_OK, UI_RESULT_INVALID, UI_RESULT_IO, UI_RESULT_CONFLICT,
         UI_RESULT_TOO_LARGE, UI_RESULT_TOOL_MISSING, UI_RESULT_COMPILE_FAILED,
-        UI_RESULT_RUN_FAILED, UI_RESULT_TIMED_OUT, UI_RESULT_CMAKE_MISSING, UI_RESULT_UNSUPPORTED };
+        UI_RESULT_RUN_FAILED, UI_RESULT_TIMED_OUT, UI_RESULT_CMAKE_MISSING, UI_RESULT_UNSUPPORTED,
+        UI_RESULT_CANCELLED };
     return (unsigned)result < sizeof keys / sizeof keys[0] ?
         ui_text(language, keys[result]) : ui_text(language, UI_RESULT_UNKNOWN);
 }
