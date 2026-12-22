@@ -126,6 +126,16 @@ int main(int argc, char **argv) {
     assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
     assert(!s.generator[0] && s.text_zoom == 0);
 
+    /* The developer block round-trips; JSON without the key keeps defaults. */
+    ui_settings dev = ui_default_settings();
+    dev.dev_mode = 1; dev.log_level = 3;
+    assert(ui_save_settings(path, dev));
+    assert(ui_load_settings(path, &s) && s.dev_mode == 1 && s.log_level == 3);
+    write_bytes(path, "{\"version\":1,\"language\":\"zh-CN\",\"theme\":\"system\"}");
+    assert(ui_load_settings(path, &s) && !s.dev_mode && s.log_level == 2);
+    dev.log_level = 4;
+    assert(!ui_save_settings(path, dev));
+
     /* v2 (single line) still upgrades with empty cmake/generator. */
     write_bytes(path, "fangcun-ui-v2 1 2 /usr/local/bin/gcc /usr/local/bin/g++\n");
     assert(ui_load_settings(path, &s));
