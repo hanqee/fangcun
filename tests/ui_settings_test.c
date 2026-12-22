@@ -275,6 +275,27 @@ int main(int argc, char **argv) {
     v9 = ui_default_settings();
     v9.font_size = 5;
     assert(!ui_save_settings(path, v9));
-    puts("PASS: install-dir path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, invalid fallback");
+
+    /* v10: Agent fields round-trip; a v9 file upgrades with Agent defaults. */
+    v9 = ui_default_settings();
+    v9.agent_provider = FC_AGENT_CUSTOM;
+    snprintf(v9.agent_base_url, sizeof v9.agent_base_url, "%s", "https://api.deepseek.com/v1");
+    snprintf(v9.agent_api_key, sizeof v9.agent_api_key, "%s", "sk-test-key-with-dashes");
+    snprintf(v9.agent_model, sizeof v9.agent_model, "%s", "deepseek-chat");
+    assert(ui_save_settings(path, v9));
+    assert(ui_load_settings(path, &s));
+    assert(s.agent_provider == FC_AGENT_CUSTOM && !strcmp(s.agent_base_url, v9.agent_base_url) &&
+           !strcmp(s.agent_api_key, v9.agent_api_key) && !strcmp(s.agent_model, v9.agent_model));
+    /* v9 keeps every old field and gains Agent defaults. */
+    write_bytes(path, "fangcun-ui-v9\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n");
+    assert(ui_load_settings(path, &s));
+    assert(s.agent_provider == FC_AGENT_NONE && !s.agent_base_url[0] && !s.agent_api_key[0] &&
+           !s.agent_model[0] && !strcmp(s.font_family, "Sarasa"));
+    /* v10 refuses an out-of-range provider and a truncated agent block. */
+    write_bytes(path, "fangcun-ui-v10\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n9\nhttps://x\nsk\nm\n");
+    assert(!ui_load_settings(path, &s));
+    write_bytes(path, "fangcun-ui-v10\n0 1 0\nc\nc++\ncmake\n/bin/git\nNinja\n1 0 1 1 13 4 0 1 1\nSarasa\n1\n");
+    assert(!ui_load_settings(path, &s));
+    puts("PASS: install-dir path, legacy migration, zh/en text catalog, results, defaults, v5 folders, v4/v3/v2 upgrades, v8 editor line, v9 editor fields, v10 agent config, invalid fallback");
     return 0;
 }

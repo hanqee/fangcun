@@ -81,14 +81,17 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "请输入仓库地址", "请先选择目标文件夹", "未检测到 Git；请先在 工具 → 选项 配置", "克隆失败",
     "目标文件夹已存在",
     "隐藏提交记录", "刷新提交记录", "隐藏提交面板",
-    "Agent", "关闭 Agent", "输入消息…", "发送", "Agent 尚未接入，阶段二实现 BYOK 模型",
+    "Agent", "关闭 Agent", "输入消息…", "发送", "请先在 工具 → 选项 → Agent 中配置服务提供方与密钥", "批准", "拒绝",
     "暂存的更改", "未追踪的文件", "暂存", "取消暂存", "全部取消暂存",
     "编辑器", "启动时打开上次项目", "默认编码", "UTF-8", "GBK",
     "默认换行符", "LF (Unix)", "CRLF (Windows)", "显示行号", "行 %d, 列 %d",
     "关闭文件夹", "关闭当前文件夹？", "关闭文件夹会一并关闭其中的标签页，未保存的修改将丢失。",
     "字体", "字号", "Tab 宽度", "使用 Tab 字符", "自动换行", "括号自动补全",
     "Tab 和缩进", "输入", "显示",
-    "%d 空格", "Tab (%d)", "缩进设置…", "Sarasa Fixed SC（内置）"
+    "%d 空格", "Tab (%d)", "缩进设置…", "Sarasa Fixed SC（内置）",
+    "Agent", "服务提供方", "Anthropic 官方", "OpenAI 官方", "OpenAI 兼容端点",
+    "接口地址（自定义端点）", "API 密钥", "模型名称", "清除密钥",
+    "密钥明文保存在安装目录 config/ 下，仅本机可见"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -155,7 +158,7 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Enter a repository URL first", "Choose a destination folder first", "Git not detected; configure it in Tools > Options first", "Clone failed",
     "The destination folder already exists",
     "Hide commit log", "Refresh commit log", "Hide commit panel",
-    "Agent", "Close Agent", "Type a message...", "Send", "Agent is not connected yet; BYOK arrives in phase 2",
+    "Agent", "Close Agent", "Type a message...", "Send", "Configure the provider and API key first (Tools > Options > Agent)", "Approve", "Reject",
     "Staged Changes", "Untracked Files", "Stage Changes", "Unstage Changes", "Unstage All Changes",
     "Editor", "Open last project on startup", "Default Encoding", "UTF-8", "GBK",
     "Default Line Ending", "LF (Unix)", "CRLF (Windows)", "Show Line Numbers", "Ln %d, Col %d",
@@ -163,7 +166,10 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Closing the folder also closes its tabs; unsaved changes will be lost.",
     "Font", "Font size", "Tab width", "Use tab character", "Soft wrap", "Auto-close brackets",
     "Tabs and Indents", "Input", "Display",
-    "%d spaces", "Tab (%d)", "Configure Indents…", "Sarasa Fixed SC (bundled)"
+    "%d spaces", "Tab (%d)", "Configure Indents…", "Sarasa Fixed SC (bundled)",
+    "Agent", "Provider", "Anthropic", "OpenAI", "OpenAI-compatible endpoint",
+    "Endpoint URL (custom endpoint)", "API key", "Model", "Clear key",
+    "The key is stored in plain text under the install directory's config/; visible on this machine only"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -249,7 +255,8 @@ int ui_load_settings(const char *path, ui_settings *out) {
     data[n] = 0;
 
     /* v4: values..generator. v5: + toolchain dirs. v6: + git line and dirs.
-       v7: + trailing recent-folder lines. v8: + editor behavior line. */
+       v7: + trailing recent-folder lines. v8: + editor behavior line.
+       v9: + font family line. v10: + four Agent configuration lines. */
     char *cursor = data;
     char *header = next_line(&cursor);
     int ver = 0;
@@ -259,6 +266,7 @@ int ui_load_settings(const char *path, ui_settings *out) {
         ver = 6;
     else if (header && !strcmp(header, "fangcun-ui-v8")) ver = 7;
     else if (header && !strcmp(header, "fangcun-ui-v9")) ver = 8;
+    else if (header && !strcmp(header, "fangcun-ui-v10")) ver = 9;
     if (ver) {
         char *values = next_line(&cursor);
         char *cc = next_line(&cursor);
@@ -313,6 +321,24 @@ int ui_load_settings(const char *path, ui_settings *out) {
                 char *family = next_line(&cursor);
                 if (!family || strlen(family) >= sizeof out->font_family) return 0;
                 snprintf(out->font_family, sizeof out->font_family, "%s", family);
+            }
+            if (ver >= 9) {
+                /* v10 block: provider, base URL, key, model — four lines. */
+                char *provider_line = next_line(&cursor);
+                char *base = next_line(&cursor);
+                char *key = next_line(&cursor);
+                char *model = next_line(&cursor);
+                if (!provider_line || !base || !key || !model) return 0;
+                int provider;
+                if (sscanf(provider_line, "%d", &provider) != 1 ||
+                    provider < FC_AGENT_NONE || provider > FC_AGENT_CUSTOM) return 0;
+                if (strlen(base) >= sizeof out->agent_base_url ||
+                    strlen(key) >= sizeof out->agent_api_key ||
+                    strlen(model) >= sizeof out->agent_model) return 0;
+                out->agent_provider = (fc_agent_provider)provider;
+                snprintf(out->agent_base_url, sizeof out->agent_base_url, "%s", base);
+                snprintf(out->agent_api_key, sizeof out->agent_api_key, "%s", key);
+                snprintf(out->agent_model, sizeof out->agent_model, "%s", model);
             }
         }
         if (ver >= 5) {
@@ -385,6 +411,9 @@ int ui_save_settings(const char *path, ui_settings settings) {
     if (strchr(settings.cc_path, '\n') || strchr(settings.cxx_path, '\n') ||
         strchr(settings.cmake_path, '\n') || strchr(settings.git_path, '\n') ||
         strchr(settings.generator, '\n')) return 0;
+    if (strchr(settings.agent_base_url, '\n') || strchr(settings.agent_api_key, '\n') ||
+        strchr(settings.agent_model, '\n')) return 0;
+    if (settings.agent_provider < FC_AGENT_NONE || settings.agent_provider > FC_AGENT_CUSTOM) return 0;
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
         if (strchr(settings.toolchain_dirs[i], '\n')) return 0;
     for (int i = 0; i < settings.recent_count; i++)
@@ -396,7 +425,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) return 0;
-    int ok = fprintf(f, "fangcun-ui-v9\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d %d %d %d %d %d\n%s\n",
+    int ok = fprintf(f, "fangcun-ui-v10\n%d %d %d\n%s\n%s\n%s\n%s\n%s\n%d %d %d %d %d %d %d %d %d\n%s\n",
                      settings.language,
                      settings.theme, settings.text_zoom, settings.cc_path, settings.cxx_path,
                      settings.cmake_path, settings.git_path, settings.generator,
@@ -405,6 +434,9 @@ int ui_save_settings(const char *path, ui_settings settings) {
                      settings.font_size, settings.tab_size, settings.use_tabs,
                      settings.soft_wrap, settings.auto_close_brackets,
                      settings.font_family) > 0;
+    ok = ok && fprintf(f, "%d\n%s\n%s\n%s\n", (int)settings.agent_provider,
+                       settings.agent_base_url, settings.agent_api_key,
+                       settings.agent_model) > 0;
     for (int i = 0; ok && i < FC_TOOLCHAIN_DIRS_MAX; i++)
         ok = fprintf(f, "%s\n", settings.toolchain_dirs[i]) > 0;
     for (int i = 0; ok && i < settings.recent_count; i++)
