@@ -8,6 +8,8 @@ SARASA = SarasaFixedSC-TTF-1.0.44/SarasaFixedSC-Regular.ttf
 SARASA_LICENSE = assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
 BUNDLED_FONT = $(BUILD)/assets/fonts/SarasaFixedSC-Regular.ttf
 BUNDLED_LICENSE = $(BUILD)/assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
+PKG_DIR = build/pkg/fangcun
+DIST_ZIP = dist/fangcun-win.zip
 
 ifeq ($(CROSS),win)
 CC = /Users/hanqee/toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
@@ -25,7 +27,7 @@ else
 $(error This prototype Makefile currently supports macOS and Windows only)
 endif
 
-.PHONY: all clean
+.PHONY: all clean package-win
 all: $(BUILD)/fangcun$(if $(CROSS),.exe) $(BUNDLED_FONT) $(BUNDLED_LICENSE)
 
 $(BUNDLED_FONT): $(SARASA)
@@ -80,3 +82,16 @@ $(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BU
 
 clean:
 	rm -rf build build/win
+
+# Windows 便携包。输出位置固定：dist/fangcun-win.zip，每次打包覆盖旧包；
+# 包内布局与 README 的“构建信息”段在打包时生成，不落回 build/。
+package-win:
+	$(MAKE) CROSS=win
+	rm -rf build/pkg
+	mkdir -p dist $(PKG_DIR)/assets/fonts $(PKG_DIR)/config
+	cp build/win/fangcun.exe $(PKG_DIR)/
+	cp $(SARASA) $(PKG_DIR)/assets/fonts/
+	cp $(SARASA_LICENSE) $(PKG_DIR)/assets/fonts/
+	cp packaging/win/README.txt $(PKG_DIR)/README.txt
+	printf '\n构建信息\n--------\n构建日期：%s\n提交：%s\n' "$$(date '+%Y-%m-%d %H:%M')" "$$(git describe --always --dirty)" >> $(PKG_DIR)/README.txt
+	cd $(PKG_DIR) && zip -r -q -X ../../../$(DIST_ZIP) fangcun.exe README.txt assets config
