@@ -89,10 +89,13 @@ int main(int argc, char **argv) {
            fc_lang_of("a/main.cc") == FC_CPP && fc_lang_of("a/util.h") == FC_HEADER &&
            fc_lang_of("a/util.hpp") == FC_HEADER && fc_lang_of("a/notes.txt") == FC_TEXT &&
            fc_lang_of("a/Makefile") == FC_TEXT);
+    assert(fc_lang_of("a/readme.md") == FC_MD && fc_lang_of("a/readme.markdown") == FC_MD &&
+           fc_lang_of("a/notes.MD") == FC_TEXT); /* case-sensitive */
     assert(!strcmp(fc_editor_lang(FC_C), "c") && !strcmp(fc_editor_lang(FC_HEADER), "cpp") &&
-           !strcmp(fc_editor_lang(FC_TEXT), "text"));
+           !strcmp(fc_editor_lang(FC_TEXT), "text") && !strcmp(fc_editor_lang(FC_MD), "text"));
     assert(fc_lang_buildable(FC_C) && fc_lang_buildable(FC_CPP) &&
-           !fc_lang_buildable(FC_HEADER) && !fc_lang_buildable(FC_TEXT));
+           !fc_lang_buildable(FC_HEADER) && !fc_lang_buildable(FC_TEXT) &&
+           !fc_lang_buildable(FC_MD));
 
     /* Header opens with cpp highlighting language and refuses to build. */
     char header[FC_PATH_CAP];
@@ -110,6 +113,18 @@ int main(int argc, char **argv) {
     expect(fc_open(d, note, FC_ENC_UTF8), FC_OK, "open text");
     assert(d->language == FC_TEXT && !strcmp(d->text, "hello 方寸\n") && d->encoding == FC_ENC_UTF8);
     expect(fc_build_run(d, "cc", "c++", e), FC_UNSUPPORTED, "text not buildable");
+
+    /* Markdown file opens, saves and never builds. */
+    char md[FC_PATH_CAP];
+    path_to(md, sizeof md, argv[1], "空 格/readme.md");
+    file_write(md, "# 标题\n\n- [ ] 任务\n");
+    expect(fc_open(d, md, FC_ENC_UTF8), FC_OK, "open markdown");
+    assert(d->language == FC_MD && !d->dirty && strstr(d->text, "# 标题"));
+    expect(fc_build_run(d, "cc", "c++", e), FC_UNSUPPORTED, "markdown not buildable");
+    strcpy(d->text, "# 标题\n\n- [x] 任务\n"); d->dirty = 1;
+    expect(fc_save(d, md), FC_OK, "save markdown");
+    expect(fc_open(d, md, FC_ENC_UTF8), FC_OK, "reopen markdown");
+    assert(strstr(d->text, "- [x] 任务"));
 
     /* Binary content is rejected and leaves no half-open document. */
     char bin[FC_PATH_CAP];
