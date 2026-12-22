@@ -103,6 +103,7 @@ typedef struct {
     char dialog_model_url[256], dialog_model_key[256], dialog_model_id[128];
     char dialog_model_ctx[16];
     char dialog_model_err[256];   /* 保存前的模型校验失败原因，空为无 */
+    fc_agent_check *model_check;  /* 保存模型时的后台可用性校验，NULL 为无 */
     fc_git_state git_state;
     bool git_panel_visible;        /* changes panel in sidebar */
     bool git_log_visible;          /* log panel at bottom */
@@ -965,8 +966,23 @@ static void agent_execute_tool(app_state *a, const char *name,
             snprintf(out, cap, "error: path outside the workspace");
         } else {
             FILE *f = fopen(full, "rb");
-            if (!f) snprintf(out, cap, "error: cannot open %s", full);
-            else {
+            if (!f) {
+                /* 文件不存在：old 为空即新建 */
+                if (jold->valuestring[0])
+                    snprintf(out, cap, "error: %s does not exist; pass empty old to create it", full);
+                else {
+                    FILE *w = fopen(full, "wb");
+                    if (!w) snprintf(out, cap, "error: cannot create %s", full);
+                    else {
+                        fwrite(jnew->valuestring, 1, strlen(jnew->valuestring), w);
+                        fclose(w);
+                        snprintf(out, cap, "created %s", full);
+                    }
+                }
+            } else if (!jold->valuestring[0]) {
+                fclose(f);
+                snprintf(out, cap, "error: file exists, old must not be empty");
+            } else {
                 fseek(f, 0, SEEK_END);
                 long size = ftell(f);
                 fseek(f, 0, SEEK_SET);
@@ -1002,6 +1018,29 @@ static void agent_execute_tool(app_state *a, const char *name,
         snprintf(out, cap, "error: unknown tool %s", name);
     }
     cJSON_Delete(args);
+}
+
+/* 模型可用性后台校验通过后，把表单内容写回草稿列表。 */
+static void model_form_commit(app_state *a) {
+    int ctx_tokens = 200000;
+    sscanf(a->dialog_model_ctx, "%d", &ctx_tokens);
+    if (ctx_tokens < 0 || ctx_tokens > 100000000) ctx_tokens = 200000;
+    int idx = a->dialog_edit_index == FC_MODEL_MAX ? a->dialog_model_count
+                                                   : a->dialog_edit_index;
+    if (idx >= FC_MODEL_MAX) return;
+    fc_model *nm = &a->dialog_models[idx];
+    memset(nm, 0, sizeof *nm);
+    snprintf(nm->name, sizeof nm->name, "%s",
+             a->dialog_model_name[0] ? a->dialog_model_name : a->dialog_model_id);
+    nm->provider = (fc_agent_provider)a->dialog_model_provider;
+    snprintf(nm->base_url, sizeof nm->base_url, "%s", a->dialog_model_url);
+    snprintf(nm->api_key, sizeof nm->api_key, "%s", a->dialog_model_key);
+    snprintf(nm->model, sizeof nm->model, "%s", a->dialog_model_id);
+    nm->context_window = ctx_tokens;
+    if (idx == a->dialog_model_count) a->dialog_model_count++;
+    if (a->dialog_default < 0) a->dialog_default = 0;
+    a->dialog_edit_index = -1;
+    a->dialog_model_err[0] = 0;
 }
 
 /* The model the panel talks to: the picker selection, falling back to the
@@ -1155,13 +1194,25 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                                     char result[FC_AGENT_ARGS_MAX];
                                     agent_execute_tool(a, b->tool, b->args, result, sizeof result);
                                     fc_agent_submit_tool_result(a->agent, true, result);
+                                    snprintf(b->text, sizeof b->text, "%s", result);
                                     b->pending = false;
                                 }
                                 if (cui_button(ui, T(a, UI_AGENT_REJECT), .size = CUI_SIZE_SM)) {
                                     fc_agent_submit_tool_result(a->agent, false, "");
+                                    snprintf(b->text, sizeof b->text, "%s", "rejected by user");
                                     b->pending = false;
                                 }
                             }
+                        } else if (b->text[0]) {
+                            /* 执行结果回显：error 前缀红色，其余灰色 */
+                            if (!strncmp(b->text, "error:", 6))
+                                cui_text_ex(ui, b->text,
+                                    &(cui_text_opts){ .color = CUI_COLOR_DANGER,
+                                        .size = 12.0f, .width = CUI_FILL });
+                            else
+                                cui_text_ex(ui, b->text,
+                                    &(cui_text_opts){ .color = CUI_COLOR_SUCCESS,
+                                        .size = 12.0f, .width = CUI_FILL });
                         }
                     }
                 } else {
@@ -2331,6 +2382,25 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+        /* 模型可用性后台校验：完成帧提交表单或显示失败原因；对话框关闭则丢弃结果 */
+        if (state.model_check) {
+            char verr[256] = "";
+            int vres = fc_agent_check_poll(state.model_check, verr, sizeof verr);
+            if (vres) {
+                if (vres == 1) {
+                    if (state.options_dialog_open && state.dialog_edit_index >= 0)
+                        model_form_commit(&state);
+                } else {
+                    snprintf(state.dialog_model_err, sizeof state.dialog_model_err,
+                             "%s", verr);
+                }
+                fc_agent_check_free(state.model_check);
+                state.model_check = NULL;
+            } else if (!state.options_dialog_open) {
+                fc_agent_check_free(state.model_check);
+                state.model_check = NULL;
+            }
+        }
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
         {
@@ -2585,7 +2655,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 if (!strcmp(mfonts[i].name, "Sarasa Fixed SC")) continue;
                                 snprintf(font_names[font_count], sizeof font_names[0],
                                          "%s", mfonts[i].name);
-                                font_items[font_count++] = font_names[font_count - 1];
+                                font_items[font_count] = font_names[font_count];
+                                font_count++;
                             }
                             int sel = 0;
                             for (int i = 1; i < font_count; i++)
@@ -2771,17 +2842,15 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                             state.dialog_model_err[0] = 0;
                                         }
                                         if (cui_button(ui, T(&state, UI_MODEL_FORM_SAVE),
-                                                       .variant = CUI_BUTTON_PRIMARY)) {
-                                            int ctx_tokens = 200000;
-                                            sscanf(state.dialog_model_ctx, "%d", &ctx_tokens);
-                                            if (ctx_tokens < 0 || ctx_tokens > 100000000)
-                                                ctx_tokens = 200000;
+                                                       .variant = CUI_BUTTON_PRIMARY,
+                                                       .loading = state.model_check != NULL)) {
                                             bool ok = state.dialog_model_id[0] &&
                                                 state.dialog_model_key[0] &&
                                                 (state.dialog_model_provider != FC_AGENT_CUSTOM ||
                                                  state.dialog_model_url[0]);
-                                            if (ok) {
-                                                /* 可用后才允许保存：向端点发一条 1 token 的测试请求 */
+                                            if (ok && !state.model_check) {
+                                                /* 可用后才允许保存：发起后台 1 token 测试请求，
+                                                   完成帧再提交表单，期间按钮转圈不卡 UI */
                                                 bool anth = state.dialog_model_provider == FC_AGENT_ANTHROPIC;
                                                 char vbase[256];
                                                 const char *base = state.dialog_model_url;
@@ -2791,49 +2860,24 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                                   : "https://api.openai.com/v1");
                                                     base = vbase;
                                                 }
-                                                char verr[256] = "";
-                                                if (!fc_agent_validate(anth ? "anthropic" : "openai",
-                                                                       base, state.dialog_model_key,
-                                                                       state.dialog_model_id,
-                                                                       verr, sizeof verr)) {
-                                                    snprintf(state.dialog_model_err,
-                                                             sizeof state.dialog_model_err,
-                                                             "%s", verr);
-                                                    ok = false;
-                                                } else {
+                                                state.model_check = fc_agent_check_start(
+                                                    anth ? "anthropic" : "openai", base,
+                                                    state.dialog_model_key, state.dialog_model_id);
+                                                if (state.model_check) {
                                                     state.dialog_model_err[0] = 0;
-                                                }
-                                            }
-                                            if (ok) {
-                                                int idx = state.dialog_edit_index == FC_MODEL_MAX
-                                                    ? state.dialog_model_count
-                                                    : state.dialog_edit_index;
-                                                if (idx < FC_MODEL_MAX) {
-                                                    fc_model *nm = &state.dialog_models[idx];
-                                                    memset(nm, 0, sizeof *nm);
-                                                    snprintf(nm->name, sizeof nm->name, "%s",
-                                                             state.dialog_model_name[0]
-                                                                 ? state.dialog_model_name
-                                                                 : state.dialog_model_id);
-                                                    nm->provider =
-                                                        (fc_agent_provider)state.dialog_model_provider;
-                                                    snprintf(nm->base_url, sizeof nm->base_url, "%s",
-                                                             state.dialog_model_url);
-                                                    snprintf(nm->api_key, sizeof nm->api_key, "%s",
-                                                             state.dialog_model_key);
-                                                    snprintf(nm->model, sizeof nm->model, "%s",
-                                                             state.dialog_model_id);
-                                                    nm->context_window = ctx_tokens;
-                                                    if (idx == state.dialog_model_count)
-                                                        state.dialog_model_count++;
-                                                    if (state.dialog_default < 0)
-                                                        state.dialog_default = 0;
-                                                    state.dialog_edit_index = -1;
+                                                } else {
+                                                    snprintf(state.dialog_model_err,
+                                                             sizeof state.dialog_model_err, "%s",
+                                                             "check start failed");
                                                 }
                                             }
                                         }
                                     }
-                                    if (state.dialog_model_err[0]) {
+                                    if (state.model_check) {
+                                        cui_text_ex(ui, T(&state, UI_MODEL_CHECKING),
+                                            &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                .size = 12.0f, .width = CUI_FILL });
+                                    } else if (state.dialog_model_err[0]) {
                                         char vbuf[320];
                                         snprintf(vbuf, sizeof vbuf,
                                                  T(&state, UI_MODEL_VALIDATE_FAIL),

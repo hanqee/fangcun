@@ -95,7 +95,7 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "上下文窗口（token）", "已省略较早的 %d 条消息",
     "模型", "+ 添加模型", "显示名称", "默认", "设为默认", "编辑", "删除", "保存模型",
     "尚未添加大模型：添加并设为默认后即可对话",
-    "模型校验失败：%s"
+    "模型校验失败：%s", "正在校验模型可用性，请稍候…"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -177,7 +177,7 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Context window (tokens)", "Omitted %d earlier messages",
     "Models", "+ Add model", "Display name", "Default", "Set as default", "Edit", "Delete", "Save model",
     "No model configured: add one and set it as default to start chatting",
-    "Model check failed: %s"
+    "Model check failed: %s", "Checking model availability, please wait…"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
