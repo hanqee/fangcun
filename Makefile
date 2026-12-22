@@ -44,40 +44,43 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h src/log.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
-$(BUILD)/single_file.o: src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
+$(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/single_file.c -o $@
 
-$(BUILD)/project.o: src/project.c src/project.h src/process.h src/single_file.h | $(BUILD)
+$(BUILD)/project.o: src/log.h src/project.c src/project.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/project.c -o $@
 
-$(BUILD)/process.o: src/process.c src/process.h src/single_file.h | $(BUILD)
+$(BUILD)/process.o: src/process.c src/process.h src/single_file.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/process.c -o $@
 
-$(BUILD)/ui_settings.o: src/ui_settings.c src/ui_settings.h src/single_file.h src/toolchain.h third_party/cjson/cJSON.h | $(BUILD)
+$(BUILD)/log.o: src/log.c src/log.h src/process.h src/toolchain.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/log.c -o $@
+
+$(BUILD)/ui_settings.o: src/log.h src/ui_settings.c src/ui_settings.h src/single_file.h src/toolchain.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/ui_settings.c -o $@
 
-$(BUILD)/font_support.o: src/font_support.c src/font_support.h src/single_file.h src/toolchain.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/font_support.o: src/log.h src/font_support.c src/font_support.h src/single_file.h src/toolchain.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/font_support.c -o $@
 
 $(BUILD)/shortcuts.o: src/shortcuts.c src/shortcuts.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/shortcuts.c -o $@
 
-$(BUILD)/toolchain.o: src/toolchain.c src/toolchain.h src/process.h src/single_file.h | $(BUILD)
+$(BUILD)/toolchain.o: src/log.h src/toolchain.c src/toolchain.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/toolchain.c -o $@
 
 $(BUILD)/cJSON.o: third_party/cjson/cJSON.c third_party/cjson/cJSON.h third_party/cjson/LICENSE | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c third_party/cjson/cJSON.c -o $@
 
-$(BUILD)/agent.o: src/agent.c src/agent.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
+$(BUILD)/agent.o: src/log.h src/agent.c src/agent.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -Ithird_party/cjson -pthread -c src/agent.c -o $@
 
-$(BUILD)/git.o: src/git.c src/git.h src/process.h src/single_file.h | $(BUILD)
+$(BUILD)/git.o: src/log.h src/git.c src/git.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -pthread -c src/git.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:

@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "process.h"
+#include "log.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,35 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+
+/* One diagnostic line per finished child process. Never active unless the log
+   is on: fc_log_write drops the record while disabled. */
+static void log_process_call(char *const argv[], const char *cwd, fc_result result,
+                             int exit_code, int tool_missing, long long elapsed_ms,
+                             const char *output) {
+    if (!fc_log_enabled()) return;
+    char joined[900];
+    size_t used = 0;
+    int truncated = 0;
+    joined[0] = 0;
+    for (char *const *a = argv; a && *a; ++a) {
+        int n = snprintf(joined + used, sizeof joined - used, used ? " \"%s\"" : "\"%s\"", *a);
+        if (n < 0 || (size_t)n >= sizeof joined - used) { truncated = 1; break; }
+        used += (size_t)n;
+    }
+    fc_log_level level;
+    if (tool_missing || result == FC_IO || result == FC_INVALID) level = FC_LOG_ERROR;
+    else if (result != FC_OK || exit_code != 0) level = FC_LOG_WARN;
+    else level = FC_LOG_INFO;
+    if (result == FC_OK && exit_code == 0)
+        fc_log_write(level, "proc", "exec %s%s cwd=\"%s\" -> ok code=%d %lldms",
+                     joined, truncated ? " ..." : "", cwd ? cwd : ".", exit_code, elapsed_ms);
+    else
+        fc_log_write(level, "proc", "exec %s%s cwd=\"%s\" -> %s code=%d missing=%d %lldms out=\"%.400s\"",
+                     joined, truncated ? " ..." : "", cwd ? cwd : ".",
+                     tool_missing ? "missing" : fc_result_name(result),
+                     exit_code, tool_missing, elapsed_ms, output ? output : "");
+}
 
 #ifndef _WIN32
 static long long now_ms(void) {
@@ -102,8 +132,19 @@ fc_result fc_process_run_live(const char *file, char *const argv[], const char *
                               int *tool_missing, const volatile int *cancel,
                               void (*on_chunk)(const char *data, size_t len, void *user),
                               void *user) {
-    return posix_spawn_capture(file, argv, cwd, output, cap, timeout_ms, exit_code, tool_missing,
-                               cancel, on_chunk, user);
+    if (!fc_log_enabled())
+        return posix_spawn_capture(file, argv, cwd, output, cap, timeout_ms, exit_code,
+                                   tool_missing, cancel, on_chunk, user);
+    /* Logged path keeps outputs in locals so a never-set exit code cannot leak
+       garbage into the record; FC_OK is the only result that fills them. */
+    int code = -1, missing = 0;
+    long long start = now_ms();
+    fc_result result = posix_spawn_capture(file, argv, cwd, output, cap, timeout_ms, &code,
+                                           &missing, cancel, on_chunk, user);
+    log_process_call(argv, cwd, result, code, missing, now_ms() - start, output);
+    *exit_code = code;
+    *tool_missing = missing;
+    return result;
 }
 
 fc_result fc_process_run(const char *file, char *const argv[], const char *cwd,
@@ -301,9 +342,13 @@ fc_result fc_process_run_live(const char *file, char *const argv[], const char *
         wide_cwd = fc_wide(cwd);
         if (!wide_cwd) result = FC_INVALID;
     }
-    if (result == FC_OK)
+    if (result == FC_OK) {
+        ULONGLONG start = GetTickCount64();
         result = win_spawn((const wchar_t *const *)wide_argv, wide_cwd, output, cap, timeout_ms,
                            exit_code, tool_missing, cancel, on_chunk, user);
+        log_process_call(argv, cwd, result, result == FC_OK ? *exit_code : -1, *tool_missing,
+                         (long long)(GetTickCount64() - start), output);
+    }
     for (size_t i = 0; i < converted; ++i) free(wide_argv[i]);
     free(wide_argv);
     free(wide_cwd);
