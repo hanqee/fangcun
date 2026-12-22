@@ -75,7 +75,7 @@ $(BUILD)/agent.o: src/agent.c src/agent.h src/single_file.h third_party/cjson/cJ
 	$(CC) $(CFLAGS) $(CUIFLAGS) -Ithird_party/cjson -pthread -c src/agent.c -o $@
 
 $(BUILD)/git.o: src/git.c src/git.h src/process.h src/single_file.h | $(BUILD)
-	$(CC) $(CFLAGS) -c src/git.c -o $@
+	$(CC) $(CFLAGS) -pthread -c src/git.c -o $@
 
 $(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)

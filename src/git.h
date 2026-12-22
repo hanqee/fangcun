@@ -78,10 +78,27 @@ fc_result fc_git_push(const char *git, const char *dir, char *output, size_t cap
 /* git pull */
 fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap);
 
-/* git clone -- url into dir (dir must not exist). Synchronous; may take
-   minutes for large repositories. */
-fc_result fc_git_clone(const char *git, const char *url, const char *dir,
-                       char *output, size_t cap);
+/* Background clone: runs `git clone --progress -- url dir` on a worker thread
+   (dir must not exist) so the UI can poll live progress. Opaque job. */
+typedef struct fc_git_clone_job fc_git_clone_job;
+
+/* Returns NULL when the job could not start. */
+fc_git_clone_job *fc_git_clone_start(const char *git, const char *url, const char *dir);
+
+/* Reads job state: 0 running, 1 succeeded, 2 failed, 3 cancelled. percent is
+   the latest git progress (0..100), phase the stage label (e.g. "Receiving
+   objects"); err receives the failure line when done==2 and err_cap > 0. */
+int fc_git_clone_poll(fc_git_clone_job *job, int *percent, char *phase, size_t phase_cap,
+                      char *err, size_t err_cap);
+
+/* Ask a running clone to abort: the worker kills git, then deletes the whole
+   partial target directory before the job reports done==3 via poll. No-op
+   once the job finished. */
+void fc_git_clone_cancel(fc_git_clone_job *job);
+
+/* Release the job. When the clone is still running the job frees itself once
+   the worker finishes; the clone itself is NOT aborted. */
+void fc_git_clone_free(fc_git_clone_job *job);
 
 /* Cheap branch label for a folder: reads <dir>/.git/HEAD directly (no process).
    Returns 1 with the branch name, or a short hash for detached HEAD; 0 when the

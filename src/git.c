@@ -4,9 +4,16 @@
 #endif
 #include "git.h"
 #include "process.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <unistd.h>
+#endif
 
 static fc_result run_git(const char *git, char *const argv[], const char *cwd,
                         char *output, size_t cap, int timeout_ms) {
@@ -238,11 +245,182 @@ fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap
     return run_git(git, argv, dir, output, cap, 30000);
 }
 
-fc_result fc_git_clone(const char *git, const char *url, const char *dir,
-                       char *output, size_t cap) {
-    char *argv[] = { (char *)git, (char *)"clone", (char *)"--",
-                     (char *)url, (char *)dir, NULL };
-    return run_git(git, argv, NULL, output, cap, 300000);
+#define FC_CLONE_TIMEOUT_MS 900000
+
+struct fc_git_clone_job {
+    char git[FC_PATH_CAP];
+    char url[512];
+    char dir[FC_PATH_CAP];
+    char phase[128];
+    char err[512];
+    char tail[512];
+    size_t tail_len;
+    volatile int percent;
+    volatile int cancel;
+    volatile int done;      /* 0 running, 1 ok, 2 failed, 3 cancelled */
+    volatile int orphaned;
+};
+
+#ifdef _WIN32
+/* Recursive delete on wide paths: clones may sit under non-ASCII directories,
+   and git stores read-only object files that must be unlocked before unlink. */
+static void remove_tree_w(const wchar_t *w) {
+    size_t wlen = wcslen(w);
+    wchar_t *pattern = malloc((wlen + 3) * sizeof *pattern);
+    if (!pattern) return;
+    memcpy(pattern, w, wlen * sizeof *pattern);
+    pattern[wlen] = L'\\'; pattern[wlen + 1] = L'*'; pattern[wlen + 2] = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        SetFileAttributesW(w, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(w); /* the path itself is a file (or already gone) */
+        free(pattern);
+        return;
+    }
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        wchar_t *child = malloc((wlen + 2 + wcslen(fd.cFileName)) * sizeof *child);
+        if (!child) continue;
+        memcpy(child, w, wlen * sizeof *child);
+        child[wlen] = L'\\';
+        wcscpy(child + wlen + 1, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree_w(child);
+        else {
+            SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(child);
+        }
+        free(child);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    free(pattern);
+    RemoveDirectoryW(w);
+}
+
+static void remove_tree(const char *path) {
+    wchar_t *w = fc_wide(path);
+    if (!w) return;
+    remove_tree_w(w);
+    free(w);
+}
+#else
+static void remove_tree(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) { remove(path); return; } /* not a directory (or already gone) */
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[FC_PATH_CAP];
+        if (snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= (int)sizeof child)
+            continue;
+        remove_tree(child);
+    }
+    closedir(d);
+    rmdir(path);
+}
+#endif
+
+/* Keep a rolling tail of raw output and track the latest "Phase: NN%" that
+   git clone --progress rewrites in place with \r separators. */
+static void clone_on_chunk(const char *data, size_t len, void *user) {
+    fc_git_clone_job *j = user;
+    size_t cap = sizeof j->tail - 1;
+    if (len > cap) { data += len - cap; len = cap; }
+    if (j->tail_len + len > cap) {
+        size_t drop = j->tail_len + len - cap;
+        memmove(j->tail, j->tail + drop, j->tail_len - drop);
+        j->tail_len -= drop;
+    }
+    memcpy(j->tail + j->tail_len, data, len);
+    j->tail_len += len;
+    j->tail[j->tail_len] = 0;
+    const char *end = j->tail + j->tail_len;
+    const char *start = j->tail, *pct = NULL, *pct_line = NULL;
+    for (const char *p = j->tail; p < end; p++) {
+        if (*p == '\r' || *p == '\n') { start = p + 1; continue; }
+        if (*p == '%') { pct = p; pct_line = start; }
+    }
+    if (!pct) return;
+    const char *q = pct;
+    while (q > pct_line && q[-1] == ' ') q--;
+    const char *digits = q;
+    while (digits > pct_line && digits[-1] >= '0' && digits[-1] <= '9') digits--;
+    if (digits == q) return;
+    const char *colon = digits; /* git writes "Phase:  NN%" with loose spacing */
+    while (colon > pct_line && colon[-1] == ' ') colon--;
+    if (colon == pct_line || colon[-1] != ':') return;
+    int value = 0;
+    for (const char *d = digits; d < q; d++) value = value * 10 + (*d - '0');
+    if (value > 100) return;
+    j->percent = value;
+    size_t n = (size_t)(colon - pct_line); /* phase = text before the colon */
+    while (n && (pct_line[n - 1] == ' ' || pct_line[n - 1] == ':')) n--;
+    if (n >= sizeof j->phase) n = sizeof j->phase - 1;
+    memcpy(j->phase, pct_line, n);
+    j->phase[n] = 0;
+}
+
+static void *clone_thread(void *arg) {
+    fc_git_clone_job *j = arg;
+    char output[8192];
+    char *argv[] = { j->git, (char *)"clone", (char *)"--progress", (char *)"--",
+                     j->url, j->dir, NULL };
+    int code = -1, missing = 0;
+    fc_result r = fc_process_run_live(j->git, argv, NULL, output, sizeof output,
+                                      FC_CLONE_TIMEOUT_MS, &code, &missing, &j->cancel,
+                                      clone_on_chunk, j);
+    if (r == FC_CANCELLED) {
+        remove_tree(j->dir); /* git is dead here, nothing can write again */
+        j->done = 3;
+    } else {
+        int ok = (r == FC_OK && !missing && code == 0);
+        if (!ok) {
+            if (r == FC_TIMED_OUT) snprintf(j->err, sizeof j->err, "git clone timed out");
+            else if (missing) snprintf(j->err, sizeof j->err, "%s", output);
+            else {
+                const char *last = "";
+                for (const char *s = output; *s;) {
+                    size_t n = strcspn(s, "\n");
+                    if (n && *s != '\r') last = s;
+                    s += n + (s[n] ? 1 : 0);
+                }
+                snprintf(j->err, sizeof j->err, "%.*s", (int)strcspn(last, "\r\n"), last);
+            }
+        }
+        j->done = ok ? 1 : 2;
+    }
+    if (j->orphaned) free(j);
+    return NULL;
+}
+
+fc_git_clone_job *fc_git_clone_start(const char *git, const char *url, const char *dir) {
+    fc_git_clone_job *j = calloc(1, sizeof *j);
+    if (!j) return NULL;
+    snprintf(j->git, sizeof j->git, "%s", git);
+    snprintf(j->url, sizeof j->url, "%s", url);
+    snprintf(j->dir, sizeof j->dir, "%s", dir);
+    pthread_t th;
+    if (pthread_create(&th, NULL, clone_thread, j) != 0) { free(j); return NULL; }
+    pthread_detach(th);
+    return j;
+}
+
+int fc_git_clone_poll(fc_git_clone_job *j, int *percent, char *phase, size_t phase_cap,
+                      char *err, size_t err_cap) {
+    if (percent) *percent = j->percent;
+    if (phase && phase_cap) snprintf(phase, phase_cap, "%s", j->phase);
+    if (j->done == 2 && err && err_cap) snprintf(err, err_cap, "%s", j->err);
+    return j->done;
+}
+
+void fc_git_clone_cancel(fc_git_clone_job *j) {
+    if (j && !j->done) j->cancel = 1;
+}
+
+void fc_git_clone_free(fc_git_clone_job *j) {
+    if (!j) return;
+    if (j->done) free(j);
+    else j->orphaned = 1;
 }
 
 int fc_git_branch_of(const char *dir, char *out, size_t cap) {
