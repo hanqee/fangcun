@@ -49,6 +49,10 @@ typedef struct {
     fc_model models[FC_MODEL_MAX];
     int model_count;
     int default_model;
+    /* logging: hidden developer mode state. dev_mode 0/1; log_level indexes
+       fc_log_level (0 error .. 3 debug). Absent keys keep the defaults. */
+    int dev_mode;
+    int log_level;
 } ui_settings;
 
 typedef enum {
@@ -121,6 +125,9 @@ typedef enum {
     UI_MODEL_EDIT, UI_MODEL_DELETE, UI_MODEL_FORM_SAVE, UI_MODEL_EMPTY_HINT,
     UI_MODEL_VALIDATE_FAIL, UI_MODEL_CHECKING,
     UI_CLONE_RUNNING, UI_CLONE_CANCEL, UI_CLONE_CANCELLING, UI_RESULT_CANCELLED,
+    UI_DEVELOPER, UI_DEV_ON, UI_DEV_OFF, UI_DEV_HINT, UI_LOG_LEVEL,
+    UI_LEVEL_ERROR, UI_LEVEL_WARN, UI_LEVEL_INFO, UI_LEVEL_DEBUG,
+    UI_OPEN_LOG_FOLDER, UI_DEV_DISABLE,
     UI_TEXT_COUNT
 } ui_text_key;
 

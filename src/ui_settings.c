@@ -4,6 +4,7 @@
 #endif
 #include "ui_settings.h"
 #include "toolchain.h"
+#include "log.h"
 #include "cJSON.h"
 #include <errno.h>
 #include <stdio.h>
@@ -97,7 +98,10 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "模型", "+ 添加模型", "显示名称", "默认", "设为默认", "编辑", "删除", "保存模型",
     "尚未添加大模型：添加并设为默认后即可对话",
     "模型校验失败：%s", "正在校验模型可用性，请稍候…",
-    "正在克隆仓库…", "取消克隆", "正在取消…", "已取消"
+    "正在克隆仓库…", "取消克隆", "正在取消…", "已取消",
+    "开发者", "开发者模式已开启，诊断日志写入 logs/fangcun.log", "开发者模式已关闭",
+    "再点 %d 次开启开发者模式", "日志级别",
+    "错误", "警告", "信息", "调试", "打开日志位置", "关闭开发者模式"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -180,7 +184,11 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Models", "+ Add model", "Display name", "Default", "Set as default", "Edit", "Delete", "Save model",
     "No model configured: add one and set it as default to start chatting",
     "Model check failed: %s", "Checking model availability, please wait…",
-    "Cloning repository…", "Cancel clone", "Cancelling…", "Cancelled"
+    "Cloning repository…", "Cancel clone", "Cancelling…", "Cancelled",
+    "Developer", "Developer mode is on; the diagnostic log is written to logs/fangcun.log",
+    "Developer mode is off",
+    "%d more clicks to enable developer mode", "Log Level",
+    "Error", "Warn", "Info", "Debug", "Open Log Folder", "Disable developer mode"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -209,6 +217,7 @@ ui_settings ui_default_settings(void) {
     s.soft_wrap = 1;
     s.auto_close_brackets = 1;
     s.default_model = -1;
+    s.log_level = 2; /* FC_LOG_INFO */
     return s;
 }
 
@@ -261,6 +270,7 @@ static const char *const ui_theme_names[3] = { "system", "light", "dark" };
 static const char *const ui_provider_names[3] = { "anthropic", "openai", "custom" };
 static const char *const ui_encoding_names[2] = { "utf8", "gbk" };
 static const char *const ui_eol_names[2] = { "lf", "crlf" };
+static const char *const ui_log_level_names[4] = { "error", "warn", "info", "debug" };
 
 /* Whole-file read into a malloc'd NUL-terminated buffer; NULL on missing,
    I/O error or oversize. The caller frees. */
@@ -646,6 +656,14 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
             if (!json_string_array(recent, out->recent_folders, FC_RECENT_MAX, &n, 1)) break;
             out->recent_count = n;
         }
+        const cJSON *dv = cJSON_GetObjectItemCaseSensitive(root, "developer");
+        if (dv) {
+            if (!cJSON_IsObject(dv)) break;
+            if (!json_bool(dv, "devMode", &out->dev_mode)) break;
+            v = out->log_level;
+            if (!json_enum(dv, "logLevel", ui_log_level_names, 4, &v)) break;
+            out->log_level = v;
+        }
         ok = 1;
     } while (0);
     cJSON_Delete(root);
@@ -682,6 +700,8 @@ int ui_save_settings(const char *path, ui_settings settings) {
         settings.use_tabs < 0 || settings.use_tabs > 1 ||
         settings.soft_wrap < 0 || settings.soft_wrap > 1 ||
         settings.auto_close_brackets < 0 || settings.auto_close_brackets > 1 ||
+        settings.dev_mode < 0 || settings.dev_mode > 1 ||
+        settings.log_level < 0 || settings.log_level > 3 ||
         settings.recent_count < 0 || settings.recent_count > FC_RECENT_MAX) return 0;
     if (settings.model_count < 0 || settings.model_count > FC_MODEL_MAX ||
         settings.default_model >= settings.model_count ||
@@ -739,6 +759,9 @@ int ui_save_settings(const char *path, ui_settings settings) {
     cJSON *recent = cJSON_AddArrayToObject(root, "recentFolders");
     for (int i = 0; i < settings.recent_count; i++)
         cJSON_AddItemToArray(recent, cJSON_CreateString(settings.recent_folders[i]));
+    cJSON *dv = cJSON_AddObjectToObject(root, "developer");
+    cJSON_AddBoolToObject(dv, "devMode", settings.dev_mode);
+    cJSON_AddStringToObject(dv, "logLevel", ui_log_level_names[settings.log_level]);
 
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
@@ -861,12 +884,18 @@ int ui_load_settings_migrating(const char *path, ui_settings *out) {
             memcpy(bak, txt, len);
             memcpy(bak + len, ".bak", 5);
             rename_settings_file(txt, bak);   /* best effort; JSON wins anyway */
+            FC_LOGI("cfg", "upgraded config/ui-settings.txt to json");
+        } else {
+            FC_LOGW("cfg", "saving json after txt upgrade failed");
         }
         return 1;
     }
     char legacy[FC_PATH_CAP];
     if (!legacy_settings_path(legacy, sizeof legacy)) return 0;
     if (!ui_load_settings(legacy, out)) return 0;
-    ui_save_settings(path, *out);   /* best effort; exit-time save retries */
+    if (!ui_save_settings(path, *out))
+        FC_LOGW("cfg", "migrating home settings failed to save");
+    else
+        FC_LOGI("cfg", "migrated settings from home location");
     return 1;
 }

@@ -8,12 +8,14 @@
 #include "toolchain.h"
 #include "git.h"
 #include "process.h"
+#include "log.h"
 #include "agent.h"
 #include "cJSON.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -66,6 +68,8 @@ typedef struct {
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
     bool clone_dialog_open;          /* welcome page 克隆仓库 dialog */
+    int about_clicks;                /* 连点“关于方寸”的开发者模式手势计数 */
+    long long about_last_ms;         /* 上一次连点时刻，超 3 秒窗口清零 */
     char clone_url[512];
     char clone_dir[FC_PATH_CAP];
     char clone_status[256];
@@ -157,8 +161,65 @@ static void apply_theme(cui_app *app, cui_ctx *ui, ui_theme theme) {
 }
 
 static void persist_preferences(app_state *a) {
-    if (a->preferences_ready && !ui_save_settings(a->preferences_path, a->preferences))
+    if (a->preferences_ready && !ui_save_settings(a->preferences_path, a->preferences)) {
         fprintf(stderr, "Fangcun: could not save UI settings\n");
+        FC_LOGE("cfg", "could not save UI settings to %s", a->preferences_path);
+    }
+}
+
+/* Diagnostic log state: developer-mode settings plus environment overrides
+   (FANGCUN_DEV=1, FANGCUN_LOG_LEVEL) which always win for remote debugging. */
+static void log_apply(app_state *a) {
+    int on = a->preferences.dev_mode;
+    int level = a->preferences.log_level;
+    const char *env = getenv("FANGCUN_DEV");
+    const char *env_level = getenv("FANGCUN_LOG_LEVEL");
+    if (env && !strcmp(env, "1")) on = 1;
+    if (env_level) {
+        int parsed = fc_log_level_from_name(env_level);
+        if (parsed >= 0) level = parsed;
+    }
+    fc_log_init(on, (fc_log_level)level);
+    FC_LOGI("cfg", "config=%s dev=%d level=%s", a->preferences_path,
+            a->preferences.dev_mode, fc_log_level_name((fc_log_level)level));
+}
+
+static long long app_now_ms(void) {
+#ifdef _WIN32
+    return (long long)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+/* Android-style hidden toggle: seven 关于方寸 clicks within a rolling 3s
+   window enable developer mode; switching off is an explicit menu item. */
+static void message_text(app_state *a, ui_text_key key);
+
+static void about_clicked(app_state *a) {
+    long long now = app_now_ms();
+    if (now - a->about_last_ms > 3000) a->about_clicks = 0;
+    a->about_last_ms = now;
+    a->about_clicks++;
+    if (!a->preferences.dev_mode && a->about_clicks >= 7) {
+        a->about_clicks = 0;
+        a->preferences.dev_mode = 1;
+        if (a->preferences.log_level < 0 || a->preferences.log_level > 3)
+            a->preferences.log_level = FC_LOG_INFO;
+        persist_preferences(a);
+        log_apply(a);
+        message_text(a, UI_DEV_ON);
+        return;
+    }
+    if (!a->preferences.dev_mode && a->about_clicks >= 3) {
+        snprintf(a->message, sizeof a->message, T(a, UI_DEV_HINT), 7 - a->about_clicks);
+        a->last_message_key = UI_TEXT_COUNT; /* formatted: skip re-derivation */
+        a->has_result_message = false;
+        return;
+    }
+    message_text(a, UI_ABOUT_MESSAGE);
 }
 
 static void change_language(app_state *a, ui_language language) {
@@ -1756,7 +1817,7 @@ static void compute_window_geometry(cui_window_placement *pl,
 #endif
 }
 
-int main(void) {
+static int fangcun_main(void) {
     state.active = -1;
     state.pending_close = -1;
     state.sidebar_ratio = 0.22f;
@@ -1773,6 +1834,9 @@ int main(void) {
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
     if (state.preferences_ready)
         state.preferences_ready = ui_load_settings_migrating(state.preferences_path, &state.preferences);
+    /* Diagnostic log: developer mode setting plus environment overrides. */
+    log_apply(&state);
+    FC_LOGI("app", "start");
     welcome_refresh_branches(&state);
     if (!state.preferences.cc_path[0] && !state.preferences.cxx_path[0] &&
         !state.preferences.cmake_path[0])
@@ -1895,6 +1959,12 @@ int main(void) {
     return 0;
 }
 
+int main(void) {
+    int rc = fangcun_main();
+    fc_log_close();
+    return rc;
+}
+
 /* Also runs from inside the backend's modal resize loop (cui_app_set_frame_callback):
    while the main loop is blocked there, CUI re-runs this frame with the new viewport
    instead of replaying stale draw data, so the picture follows the window being dragged. */
@@ -1997,7 +2067,27 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     git_pull(&state);
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
-                if (cui_menu_item(ui, T(&state, UI_ABOUT))) message_text(&state, UI_ABOUT_MESSAGE);
+                if (cui_menu_item(ui, T(&state, UI_ABOUT))) about_clicked(&state);
+                if (state.preferences.dev_mode) {
+                    cui_menu_separator(ui);
+                    cui_menu_item(ui, T(&state, UI_LOG_LEVEL), .disabled = true);
+                    static const ui_text_key level_keys[4] = {
+                        UI_LEVEL_ERROR, UI_LEVEL_WARN, UI_LEVEL_INFO, UI_LEVEL_DEBUG };
+                    for (int i = 0; i < 4; i++)
+                        if (cui_menu_item(ui, T(&state, level_keys[i]),
+                                          .checked = state.preferences.log_level == i)) {
+                            state.preferences.log_level = i;
+                            persist_preferences(&state);
+                            log_apply(&state);
+                        }
+                    if (cui_menu_item(ui, T(&state, UI_OPEN_LOG_FOLDER))) fc_log_open_folder();
+                    if (cui_menu_item(ui, T(&state, UI_DEV_DISABLE))) {
+                        state.preferences.dev_mode = 0;
+                        persist_preferences(&state);
+                        log_apply(&state);
+                        message_text(&state, UI_DEV_OFF);
+                    }
+                }
             }
         }
         cui_toolbar(ui, "toolbar", .style = CUI_TOOLBAR_PLAIN) {
