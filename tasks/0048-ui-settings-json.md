@@ -93,7 +93,8 @@
 
 - 2026-12-22：调研现有 v12 行格式与迁移机制（`src/ui_settings.c`），确认 cJSON 已链入主程序；对比 YAML/TOML 后选定 JSON；定稿格式草案与迁移链，未改代码。
 - 2026-12-22：实现完成。`src/ui_settings.c` 新增内容分派加载、JSON 解析器（json_string/int/bool/enum/array/model）、cJSON 建树保存与 bak 回滚原子写、同目录 txt 迁移；`ui_settings_path` 改 `.json`；Makefile 补 include；测试扩充（JSON 往返、容错、越界拒绝、txt 兄弟迁移）；`ui_settings_test` 通过；`make` 与 `make CROSS=win` 通过；macOS 冒烟启动 3 秒无报错、生成 `ui-settings.json` 与 `.bak`。
-- 实现修正一处：`json_enum` 键缺省不写出参，调用方须先以当前值播种，否则缺省字段会被临时变量旧值覆盖（语言/主题/编码/换行符四处已按此处理并有测试覆盖）。
+- 2026-12-22：实现修正一处：`json_enum` 键缺省不写出参，调用方须先以当前值播种，否则缺省字段会被临时变量旧值覆盖（语言/主题/编码/换行符四处已按此处理并有测试覆盖）。
+- 2026-12-22：提交 `d2d413b`（feat 实现）与 `ab4d5b0`（docs 记录）后，经用户要求执行 `git push <remote> main` 推送 GitHub（origin）、Gitee（gitee）、GitCode（gitcode）三远程，均为 `9f1f934..ab4d5b0` 快进成功；推送后 `git ls-remote` 核对三处 `main` 均为 `ab4d5b0`，无部分失败。
 
 ## 产物清单
 
