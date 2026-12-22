@@ -34,7 +34,7 @@
    to the last assistant block; a TOOL event becomes its own pending block. */
 typedef struct {
     int kind;                 /* 0=user, 1=assistant, 2=tool, 3=note */
-    char text[2048];          /* accumulated text (kind 1/3) or note */
+    char text[4096];          /* accumulated text (kind 1/3) or note */
     char tool[64];            /* kind 2: tool name */
     char args[FC_AGENT_ARGS_MAX]; /* kind 2: JSON arguments */
     bool pending;             /* kind 2: awaiting approve/reject */
@@ -93,10 +93,16 @@ typedef struct {
     char wizard_name[FC_PROJECT_NAME_MAX];
     char wizard_dir[FC_PATH_CAP];
     int wizard_lang, wizard_shared;
-    int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=Agent */
-    /* Agent page drafts; applied to preferences on 应用. */
-    int dialog_agent_provider;
-    char dialog_agent_url[256], dialog_agent_key[256], dialog_agent_model[128];
+    int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=模型 */
+    /* 模型页草稿：列表副本 + 行内编辑表单，应用按钮统一回写 preferences。 */
+    fc_model dialog_models[FC_MODEL_MAX];
+    int dialog_model_count, dialog_default;
+    int dialog_edit_index;         /* -1 无, 0..MAX-1 编辑, FC_MODEL_MAX 新增 */
+    char dialog_model_name[64];
+    int dialog_model_provider;     /* fc_agent_provider, 1..3 */
+    char dialog_model_url[256], dialog_model_key[256], dialog_model_id[128];
+    char dialog_model_ctx[16];
+    char dialog_model_err[256];   /* 保存前的模型校验失败原因，空为无 */
     fc_git_state git_state;
     bool git_panel_visible;        /* changes panel in sidebar */
     bool git_log_visible;          /* log panel at bottom */
@@ -105,6 +111,8 @@ typedef struct {
     float agent_ratio;             /* editor:agent split, session-only like sidebar_ratio */
     char agent_input[256];         /* draft line of the chat input */
     fc_agent_session *agent;       /* BYOK session; created on first send */
+    int agent_model_sel;           /* preferences.models index of the active model */
+    int agent_mode;                /* 0=Chat (conversation only), 1=Agent (tools) */
     bool agent_busy;               /* a turn is in flight */
     int agent_block_count;
     agent_block agent_blocks[FC_AGENT_BLOCK_MAX];
@@ -804,10 +812,10 @@ static void open_options(app_state *a) {
     snprintf(a->dialog_cmake, sizeof a->dialog_cmake, "%s", a->preferences.cmake_path);
     snprintf(a->dialog_git, sizeof a->dialog_git, "%s", a->preferences.git_path);
     snprintf(a->dialog_generator, sizeof a->dialog_generator, "%s", a->preferences.generator);
-    snprintf(a->dialog_agent_url, sizeof a->dialog_agent_url, "%s", a->preferences.agent_base_url);
-    snprintf(a->dialog_agent_key, sizeof a->dialog_agent_key, "%s", a->preferences.agent_api_key);
-    snprintf(a->dialog_agent_model, sizeof a->dialog_agent_model, "%s", a->preferences.agent_model);
-    a->dialog_agent_provider = a->preferences.agent_provider;
+    memcpy(a->dialog_models, a->preferences.models, sizeof a->dialog_models);
+    a->dialog_model_count = a->preferences.model_count;
+    a->dialog_default = a->preferences.default_model;
+    a->dialog_edit_index = -1;
     sync_dialog_choices(a);
     a->options_dialog_open = true;
 }
@@ -996,20 +1004,29 @@ static void agent_execute_tool(app_state *a, const char *name,
     cJSON_Delete(args);
 }
 
-/* Start the session on first use; returns NULL when Agent is not configured. */
+/* The model the panel talks to: the picker selection, falling back to the
+   configured default. NULL when no model exists. */
+static const fc_model *active_model(app_state *a) {
+    if (a->preferences.model_count <= 0) return NULL;
+    int i = a->agent_model_sel;
+    if (i < 0 || i >= a->preferences.model_count) i = a->preferences.default_model;
+    if (i < 0 || i >= a->preferences.model_count) return NULL;
+    return &a->preferences.models[i];
+}
+
+/* Start the session on first use; returns NULL when no usable model. */
 static fc_agent_session *agent_session(app_state *a) {
     if (a->agent) return a->agent;
-    if (a->preferences.agent_provider == FC_AGENT_NONE || !a->preferences.agent_api_key[0])
-        return NULL;
-    const char *provider = a->preferences.agent_provider == FC_AGENT_ANTHROPIC
-        ? "anthropic" : "openai";
+    const fc_model *m = active_model(a);
+    if (!m || !m->api_key[0]) return NULL;
+    bool anthropic = m->provider == FC_AGENT_ANTHROPIC;
+    const char *base = m->base_url;
+    if (!base[0]) base = anthropic ? "https://api.anthropic.com" : "https://api.openai.com/v1";
     char system[4096];
     agent_system_prompt(a, system, sizeof system);
-    a->agent = fc_agent_start(provider,
-                              a->preferences.agent_base_url[0] ? a->preferences.agent_base_url : NULL,
-                              a->preferences.agent_api_key,
-                              a->preferences.agent_model[0] ? a->preferences.agent_model : NULL,
-                              system);
+    a->agent = fc_agent_start(anthropic ? "anthropic" : "openai", base,
+                              m->api_key, m->model, system, m->context_window);
+    if (a->agent) fc_agent_set_mode(a->agent, a->agent_mode == 1);
     return a->agent;
 }
 
@@ -1026,12 +1043,24 @@ static void agent_send_message(app_state *a) {
     fc_agent_send(s, b->text);
 }
 
+/* 聊天气泡头像：圆形描边小图标。 */
+static void chat_avatar(cui_ctx *ui, const char *icon) {
+    cui_column(ui, .width = CUI_PX(26), .height = CUI_PX(26), .border = 1,
+               .radius = 13, .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+        cui_text(ui, icon, .size = 13);
+    }
+}
+
 /* Right-docked Agent chat panel: streams the model reply, renders tool
-   proposals with approve/reject, and sends the user's draft line. */
+   proposals with approve/reject, and sends the user's draft line. Input and
+   send stay disabled until at least one model is configured. */
 static void draw_agent_panel(cui_ctx *ui, app_state *a) {
+    bool can_chat = active_model(a) != NULL;
+    int got = 0; /* events drained this frame; drives auto-scroll */
     if (a->agent) {
         fc_agent_event evs[32];
         int n = fc_agent_pump(a->agent, evs, 32);
+        got = n;
         for (int i = 0; i < n; i++) {
             switch (evs[i].type) {
             case FC_AGENT_EV_TEXT: {
@@ -1067,6 +1096,16 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                 }
                 a->agent_busy = false;
                 break;
+            case FC_AGENT_EV_NOTE: {
+                int omitted = 0;
+                if (a->agent_block_count < FC_AGENT_BLOCK_MAX &&
+                    sscanf(evs[i].text, "trim:%d", &omitted) == 1 && omitted > 0) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    b->kind = 3;
+                    snprintf(b->text, sizeof b->text, T(a, UI_AGENT_TRIMMED), omitted);
+                }
+                break;
+            }
             }
         }
     }
@@ -1078,17 +1117,36 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
             if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_AGENT_CLOSE)))
                 a->agent_panel_visible = false;
         }
-        cui_column(ui, .id = "agent-messages", .width = CUI_FILL, .height = CUI_FILL,
-                   .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+        /* 消息区：滚动容器限高，长回复不会把输入卡片挤出面板；用户消息右侧
+           气泡、模型回复左侧 Markdown、工具与提示靠左。 */
+        cui_scroll(ui, .id = "agent-scroll", .width = CUI_FILL, .height = CUI_FILL,
+                   .gap = 8, .fade_edges = true) {
             if (a->agent_block_count == 0) {
-                cui_muted(ui, T(a, UI_AGENT_NOT_READY));
+                cui_muted(ui, can_chat ? T(a, UI_AGENT_INPUT) : T(a, UI_AGENT_NOT_READY));
             }
             for (int i = 0; i < a->agent_block_count; i++) {
                 agent_block *b = &a->agent_blocks[i];
-                if (b->kind <= 1) {
-                    cui_text(ui, b->text, .size = 13);
+                if (b->kind == 0) {
+                    cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_END,
+                            .align = CUI_ALIGN_END, .gap = 6) {
+                        cui_column(ui, .border = 1, .radius = 10, .pad = 8) {
+                            cui_text(ui, b->text, .size = 13);
+                        }
+                        chat_avatar(ui, CUI_ICON_USER);
+                    }
+                } else if (b->kind == 1) {
+                    char mdid[32];
+                    snprintf(mdid, sizeof mdid, "agent-md-%d", i);
+                    cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_START, .gap = 6) {
+                        chat_avatar(ui, CUI_ICON_SPARKLES);
+                        cui_markdown(ui, mdid, b->text, .compact = true,
+                                     .fit_content = true,
+                                     .streaming = a->agent_busy &&
+                                                  i == a->agent_block_count - 1);
+                    }
                 } else if (b->kind == 2) {
-                    cui_column(ui, .pad = 6, .gap = 4) {
+                    cui_column(ui, .width = CUI_FILL, .border = 1, .radius = 10,
+                               .pad = 6, .gap = 4) {
                         cui_text(ui, b->tool, .size = 13);
                         cui_muted(ui, b->args);
                         if (b->pending) {
@@ -1107,15 +1165,46 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                         }
                     }
                 } else {
-                    cui_text(ui, b->text, .size = 12);
+                    cui_muted(ui, b->text);
                 }
             }
         }
-        cui_row(ui, .width = CUI_FILL, .gap = 6) {
+        if (got > 0) cui_scroll_to(ui, "agent-scroll", 1e9f);
+        /* 输入卡片：上沿多行输入，下沿模型选择 + 发送，向通用 Agent 对话布局靠拢。 */
+        cui_column(ui, .id = "agent-input-card", .width = CUI_FILL, .gap = 6,
+                   .pad = 8, .border = 1, .radius = 8) {
             cui_input(ui, "agent-input", a->agent_input, sizeof a->agent_input,
-                      .placeholder = T(a, UI_AGENT_INPUT), .height = 30);
-            if (cui_button(ui, T(a, UI_AGENT_SEND), .size = CUI_SIZE_SM))
-                agent_send_message(a);
+                      .placeholder = T(a, UI_AGENT_INPUT), .height = 30,
+                      .disabled = !can_chat);
+            cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                const char *modes[2] = { "Chat", "Agent" };
+                int m = a->agent_mode;
+                if (cui_select(ui, "agent-mode-pick", modes, 2, &m)) {
+                    a->agent_mode = m;
+                    fc_agent_set_mode(a->agent, m == 1);
+                }
+                if (can_chat) {
+                    const char *names[FC_MODEL_MAX];
+                    for (int i = 0; i < a->preferences.model_count; i++)
+                        names[i] = a->preferences.models[i].name;
+                    int sel = a->agent_model_sel;
+                    if (sel < 0 || sel >= a->preferences.model_count) sel = a->preferences.default_model;
+                    if (sel < 0) sel = 0;
+                    if (cui_select(ui, "agent-model-pick", names, a->preferences.model_count, &sel)) {
+                        if (sel != a->agent_model_sel) {
+                            /* the session is bound to one model: rebuild on switch */
+                            fc_agent_destroy(a->agent);
+                            a->agent = NULL;
+                            a->agent_busy = false;
+                            a->agent_model_sel = sel;
+                        }
+                    }
+                }
+                cui_spacer(ui);
+                if (cui_button(ui, T(a, UI_AGENT_SEND), .size = CUI_SIZE_SM,
+                               .disabled = !can_chat || a->agent_busy))
+                    agent_send_message(a);
+            }
         }
     }
 }
@@ -1637,6 +1726,7 @@ int main(void) {
         !state.preferences.cmake_path[0])
         rescan_toolchains(&state);
     state.text_zoom_step = state.preferences.text_zoom;
+    state.agent_model_sel = state.preferences.default_model;
     state.wrap_view = -1;   /* the View-menu toggle starts by following settings */
     /* Test hook: a screenshot run can force a page/kind for visual smoke. */
     if (getenv("FC_SMOKE_PAGE")) {
@@ -2293,7 +2383,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE), .icon = CUI_ICON_FILE,
                                          .selected = state.options_page == 2))
                             state.options_page = 2;
-                        if (cui_nav_item(ui, T(&state, UI_AGENT_PAGE), .icon = CUI_ICON_SPARKLES,
+                        if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
                                          .selected = state.options_page == 3))
                             state.options_page = 3;
                     }
@@ -2575,45 +2665,188 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 }
                             }
                         } else {
-                            /* Agent 页：BYOK 草稿，应用按钮统一回写 preferences 并持久化。 */
-                            cui_text_ex(ui, T(&state, UI_AGENT_PROVIDER),
-                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                            .size = 13.0f, .width = CUI_FILL });
-                            const char *providers[] = {
-                                T(&state, UI_AGENT_PROVIDER_ANTHROPIC),
-                                T(&state, UI_AGENT_PROVIDER_OPENAI),
-                                T(&state, UI_AGENT_PROVIDER_CUSTOM)
-                            };
-                            int sel = state.dialog_agent_provider == FC_AGENT_NONE ? 0 :
-                                state.dialog_agent_provider - 1;
-                            if (sel < 0) sel = 0;
-                            if (sel > 2) sel = 2;
-                            if (cui_select(ui, "options-agent-provider", providers, 3, &sel,
-                                           .width = CUI_FILL)) {
-                                state.dialog_agent_provider = sel == 0 ? FC_AGENT_NONE : sel + 1;
+                            /* 模型页：多模型草稿列表 + 行内编辑表单，应用按钮统一回写。 */
+                            for (int i = 0; i < state.dialog_model_count; i++) {
+                                fc_model *m = &state.dialog_models[i];
+                                cui_row(ui, .id = "model-row", .width = CUI_FILL, .gap = 8,
+                                        .align = CUI_ALIGN_CENTER) {
+                                    if (cui_button(ui, i == state.dialog_default
+                                                   ? T(&state, UI_MODEL_IS_DEFAULT)
+                                                   : T(&state, UI_MODEL_SET_DEFAULT),
+                                                   .size = CUI_SIZE_SM))
+                                        state.dialog_default = i;
+                                    cui_column(ui, .width = CUI_FILL, .gap = 0) {
+                                        cui_text(ui, m->name[0] ? m->name : m->model, .size = 13);
+                                        cui_muted(ui, m->model);
+                                    }
+                                    if (cui_button(ui, T(&state, UI_MODEL_EDIT), .size = CUI_SIZE_SM)) {
+                                        state.dialog_edit_index = i;
+                                        state.dialog_model_err[0] = 0;
+                                        snprintf(state.dialog_model_name,
+                                                 sizeof state.dialog_model_name, "%s", m->name);
+                                        state.dialog_model_provider = m->provider;
+                                        snprintf(state.dialog_model_url,
+                                                 sizeof state.dialog_model_url, "%s", m->base_url);
+                                        snprintf(state.dialog_model_key,
+                                                 sizeof state.dialog_model_key, "%s", m->api_key);
+                                        snprintf(state.dialog_model_id,
+                                                 sizeof state.dialog_model_id, "%s", m->model);
+                                        snprintf(state.dialog_model_ctx,
+                                                 sizeof state.dialog_model_ctx, "%d", m->context_window);
+                                    }
+                                    if (cui_button(ui, T(&state, UI_MODEL_DELETE), .size = CUI_SIZE_SM)) {
+                                        for (int j = i; j < state.dialog_model_count - 1; j++)
+                                            state.dialog_models[j] = state.dialog_models[j + 1];
+                                        state.dialog_model_count--;
+                                        if (state.dialog_default >= state.dialog_model_count)
+                                            state.dialog_default = state.dialog_model_count - 1;
+                                        if (state.dialog_edit_index == i) state.dialog_edit_index = -1;
+                                        else if (state.dialog_edit_index > i) state.dialog_edit_index--;
+                                        i--;
+                                    }
+                                }
                             }
-                            if (state.dialog_agent_provider == FC_AGENT_CUSTOM) {
-                                cui_input(ui, "dialog-agent-url", state.dialog_agent_url,
-                                          sizeof state.dialog_agent_url, .size = 13.0f,
-                                          .placeholder = T(&state, UI_AGENT_BASE_URL));
-                            }
-                            cui_row(ui, .id = "opt-agent-key", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                cui_label(ui, T(&state, UI_AGENT_API_KEY));
-                                cui_spacer(ui);
-                                if (cui_button(ui, T(&state, UI_AGENT_CLEAR_KEY), .size = CUI_SIZE_SM))
-                                    state.dialog_agent_key[0] = 0;
-                            }
-                            /* password=true shows dots with a reveal eye; the real key
-                               stays in the draft so 应用 keeps it. */
-                            cui_input(ui, "dialog-agent-key", state.dialog_agent_key,
-                                      sizeof state.dialog_agent_key, .size = 13.0f,
-                                      .password = true, .placeholder = T(&state, UI_AGENT_API_KEY));
-                            cui_input(ui, "dialog-agent-model", state.dialog_agent_model,
-                                      sizeof state.dialog_agent_model, .size = 13.0f,
-                                      .placeholder = T(&state, UI_AGENT_MODEL));
-                            cui_text_ex(ui, T(&state, UI_AGENT_KEY_HINT),
+                            if (state.dialog_model_count == 0)
+                                cui_muted(ui, T(&state, UI_MODEL_EMPTY_HINT));
+                            if (state.dialog_edit_index < 0) {
+                                if (cui_button(ui, T(&state, UI_MODEL_ADD)) &&
+                                    state.dialog_model_count < FC_MODEL_MAX) {
+                                    state.dialog_edit_index = FC_MODEL_MAX; /* 新增 */
+                                    state.dialog_model_err[0] = 0;
+                                    state.dialog_model_name[0] = 0;
+                                    state.dialog_model_provider = FC_AGENT_OPENAI;
+                                    state.dialog_model_url[0] = 0;
+                                    state.dialog_model_key[0] = 0;
+                                    state.dialog_model_id[0] = 0;
+                                    snprintf(state.dialog_model_ctx, sizeof state.dialog_model_ctx,
+                                             "%d", 200000);
+                                }
+                            } else {
+                                cui_column(ui, .id = "model-form", .width = CUI_FILL, .gap = 8,
+                                           .pad = 10, .border = 1, .radius = 8) {
+                                    cui_input(ui, "dialog-model-name", state.dialog_model_name,
+                                              sizeof state.dialog_model_name, .size = 13.0f,
+                                              .placeholder = T(&state, UI_MODEL_NAME));
+                                    const char *providers[] = {
+                                        T(&state, UI_AGENT_PROVIDER_ANTHROPIC),
+                                        T(&state, UI_AGENT_PROVIDER_OPENAI),
+                                        T(&state, UI_AGENT_PROVIDER_CUSTOM)
+                                    };
+                                    int sel = state.dialog_model_provider - 1;
+                                    if (sel < 0) sel = 0;
+                                    if (sel > 2) sel = 2;
+                                    if (cui_select(ui, "dialog-model-provider", providers, 3, &sel,
+                                                   .width = CUI_FILL))
+                                        state.dialog_model_provider = sel + 1;
+                                    if (state.dialog_model_provider == FC_AGENT_CUSTOM) {
+                                        cui_input(ui, "dialog-model-url", state.dialog_model_url,
+                                                  sizeof state.dialog_model_url, .size = 13.0f,
+                                                  .placeholder = T(&state, UI_AGENT_BASE_URL));
+                                    }
+                                    cui_row(ui, .id = "opt-model-key", .width = CUI_FILL,
+                                            .align = CUI_ALIGN_CENTER) {
+                                        cui_label(ui, T(&state, UI_AGENT_API_KEY));
+                                        cui_spacer(ui);
+                                        if (cui_button(ui, T(&state, UI_AGENT_CLEAR_KEY),
+                                                       .size = CUI_SIZE_SM))
+                                            state.dialog_model_key[0] = 0;
+                                    }
+                                    /* password=true shows dots with a reveal eye; the real key
+                                       stays in the draft so 应用 keeps it. */
+                                    cui_input(ui, "dialog-model-key", state.dialog_model_key,
+                                              sizeof state.dialog_model_key, .size = 13.0f,
+                                              .password = true,
+                                              .placeholder = T(&state, UI_AGENT_API_KEY));
+                                    cui_input(ui, "dialog-model-id", state.dialog_model_id,
+                                              sizeof state.dialog_model_id, .size = 13.0f,
+                                              .placeholder = T(&state, UI_AGENT_MODEL));
+                                    cui_label(ui, T(&state, UI_AGENT_CONTEXT));
+                                    cui_input(ui, "dialog-model-ctx", state.dialog_model_ctx,
+                                              sizeof state.dialog_model_ctx, .size = 13.0f,
+                                              .placeholder = "200000");
+                                    cui_row(ui, .width = CUI_FILL, .gap = 8) {
+                                        cui_spacer(ui);
+                                        if (cui_button(ui, T(&state, UI_CANCEL))) {
+                                            state.dialog_edit_index = -1;
+                                            state.dialog_model_err[0] = 0;
+                                        }
+                                        if (cui_button(ui, T(&state, UI_MODEL_FORM_SAVE),
+                                                       .variant = CUI_BUTTON_PRIMARY)) {
+                                            int ctx_tokens = 200000;
+                                            sscanf(state.dialog_model_ctx, "%d", &ctx_tokens);
+                                            if (ctx_tokens < 0 || ctx_tokens > 100000000)
+                                                ctx_tokens = 200000;
+                                            bool ok = state.dialog_model_id[0] &&
+                                                state.dialog_model_key[0] &&
+                                                (state.dialog_model_provider != FC_AGENT_CUSTOM ||
+                                                 state.dialog_model_url[0]);
+                                            if (ok) {
+                                                /* 可用后才允许保存：向端点发一条 1 token 的测试请求 */
+                                                bool anth = state.dialog_model_provider == FC_AGENT_ANTHROPIC;
+                                                char vbase[256];
+                                                const char *base = state.dialog_model_url;
+                                                if (!base[0]) {
+                                                    snprintf(vbase, sizeof vbase, "%s",
+                                                             anth ? "https://api.anthropic.com"
+                                                                  : "https://api.openai.com/v1");
+                                                    base = vbase;
+                                                }
+                                                char verr[256] = "";
+                                                if (!fc_agent_validate(anth ? "anthropic" : "openai",
+                                                                       base, state.dialog_model_key,
+                                                                       state.dialog_model_id,
+                                                                       verr, sizeof verr)) {
+                                                    snprintf(state.dialog_model_err,
+                                                             sizeof state.dialog_model_err,
+                                                             "%s", verr);
+                                                    ok = false;
+                                                } else {
+                                                    state.dialog_model_err[0] = 0;
+                                                }
+                                            }
+                                            if (ok) {
+                                                int idx = state.dialog_edit_index == FC_MODEL_MAX
+                                                    ? state.dialog_model_count
+                                                    : state.dialog_edit_index;
+                                                if (idx < FC_MODEL_MAX) {
+                                                    fc_model *nm = &state.dialog_models[idx];
+                                                    memset(nm, 0, sizeof *nm);
+                                                    snprintf(nm->name, sizeof nm->name, "%s",
+                                                             state.dialog_model_name[0]
+                                                                 ? state.dialog_model_name
+                                                                 : state.dialog_model_id);
+                                                    nm->provider =
+                                                        (fc_agent_provider)state.dialog_model_provider;
+                                                    snprintf(nm->base_url, sizeof nm->base_url, "%s",
+                                                             state.dialog_model_url);
+                                                    snprintf(nm->api_key, sizeof nm->api_key, "%s",
+                                                             state.dialog_model_key);
+                                                    snprintf(nm->model, sizeof nm->model, "%s",
+                                                             state.dialog_model_id);
+                                                    nm->context_window = ctx_tokens;
+                                                    if (idx == state.dialog_model_count)
+                                                        state.dialog_model_count++;
+                                                    if (state.dialog_default < 0)
+                                                        state.dialog_default = 0;
+                                                    state.dialog_edit_index = -1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (state.dialog_model_err[0]) {
+                                        char vbuf[320];
+                                        snprintf(vbuf, sizeof vbuf,
+                                                 T(&state, UI_MODEL_VALIDATE_FAIL),
+                                                 state.dialog_model_err);
+                                        cui_text_ex(ui, vbuf,
+                                            &(cui_text_opts){ .color = CUI_COLOR_DANGER,
+                                                .size = 12.0f, .width = CUI_FILL });
+                                    }
+                                    cui_text_ex(ui, T(&state, UI_AGENT_KEY_HINT),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 12.0f, .width = CUI_FILL });
+                                }
+                            }
                         }
                     }
                 }
@@ -2642,17 +2875,16 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         snprintf(state.preferences.git_path, sizeof state.preferences.git_path, "%s", state.dialog_git);
                         snprintf(state.preferences.generator, sizeof state.preferences.generator,
                                  "%s", state.dialog_generator);
-                        snprintf(state.preferences.agent_base_url, sizeof state.preferences.agent_base_url,
-                                 "%s", state.dialog_agent_url);
-                        snprintf(state.preferences.agent_api_key, sizeof state.preferences.agent_api_key,
-                                 "%s", state.dialog_agent_key);
-                        snprintf(state.preferences.agent_model, sizeof state.preferences.agent_model,
-                                 "%s", state.dialog_agent_model);
-                        state.preferences.agent_provider = state.dialog_agent_provider;
+                        memcpy(state.preferences.models, state.dialog_models,
+                               sizeof state.preferences.models);
+                        state.preferences.model_count = state.dialog_model_count;
+                        state.preferences.default_model = state.dialog_default;
                         persist_preferences(&state);
-                        /* credentials or provider changed: drop the running session */
+                        /* model list changed: drop the running session */
                         fc_agent_destroy(state.agent);
                         state.agent = NULL;
+                        state.agent_busy = false;
+                        state.agent_model_sel = state.dialog_default;
                         state.agent_block_count = 0;
                         state.options_dialog_open = false;
                     }
