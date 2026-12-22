@@ -321,7 +321,7 @@ static const char *const agent_tool_defs[] = {
     /* name, description, parameters JSON (shared shape) */
     "ide_read_file", "Read a file from the current workspace", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
     "ide_build_run", "Build and run the current project or single file", "{\"type\":\"object\",\"properties\":{},\"required\":[]}",
-    "ide_apply_patch", "Propose edits to a file as a patch", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"path\",\"old\",\"new\"]}"
+    "ide_apply_patch", "Propose edits to a file as a patch; pass empty old to create a new file with the new content", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"path\",\"old\",\"new\"]}"
 };
 #define FC_AGENT_DEF_COUNT 3
 
@@ -661,6 +661,50 @@ int fc_agent_validate(const char *provider, const char *base_url,
     return 0;
 }
 #endif
+
+/* ---------- async availability check (shared, runs fc_agent_validate off-thread) ---------- */
+
+struct fc_agent_check {
+    char provider[16], base_url[256], api_key[256], model[128];
+    char err[256];
+    volatile int done;     /* 0 running, 1 usable, 2 failed */
+    volatile int orphaned; /* UI released the handle before done; thread frees */
+};
+
+static void *agent_check_thread(void *arg) {
+    fc_agent_check *c = arg;
+    c->err[0] = 0;
+    c->done = fc_agent_validate(c->provider, c->base_url, c->api_key, c->model,
+                                c->err, sizeof c->err) ? 1 : 2;
+    if (c->orphaned) free(c);
+    return NULL;
+}
+
+fc_agent_check *fc_agent_check_start(const char *provider, const char *base_url,
+                                     const char *api_key, const char *model) {
+    fc_agent_check *c = calloc(1, sizeof *c);
+    if (!c) return NULL;
+    snprintf(c->provider, sizeof c->provider, "%s", provider ? provider : "openai");
+    snprintf(c->base_url, sizeof c->base_url, "%s", base_url ? base_url : "");
+    snprintf(c->api_key, sizeof c->api_key, "%s", api_key ? api_key : "");
+    snprintf(c->model, sizeof c->model, "%s", model ? model : "");
+    pthread_t th;
+    if (pthread_create(&th, NULL, agent_check_thread, c) != 0) { free(c); return NULL; }
+    pthread_detach(th);
+    return c;
+}
+
+int fc_agent_check_poll(fc_agent_check *c, char *err, size_t cap) {
+    if (!c || !c->done) return 0;
+    if (err && cap) snprintf(err, cap, "%s", c->err);
+    return c->done;
+}
+
+void fc_agent_check_free(fc_agent_check *c) {
+    if (!c) return;
+    if (c->done) free(c);
+    else c->orphaned = 1; /* the worker thread frees it when the request lands */
+}
 
 #ifdef _WIN32
 /* Blocking WinHTTP stream: feeds SSE chunks into the normalizer. */

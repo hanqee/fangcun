@@ -75,6 +75,18 @@ int fc_agent_validate(const char *provider, const char *base_url,
                       const char *api_key, const char *model,
                       char *err, size_t cap);
 
+/* Non-blocking wrapper around fc_agent_validate for UI use: the check runs on
+   a detached thread. fc_agent_check_start returns NULL on allocation or
+   thread-spawn failure. fc_agent_check_poll returns 0 while running, 1 when
+   the model is usable, 2 when it failed (reason copied into err).
+   fc_agent_check_free is safe to call at any time; if the thread is still
+   running the job frees itself on completion. */
+typedef struct fc_agent_check fc_agent_check;
+fc_agent_check *fc_agent_check_start(const char *provider, const char *base_url,
+                                     const char *api_key, const char *model);
+int fc_agent_check_poll(fc_agent_check *c, char *err, size_t cap);
+void fc_agent_check_free(fc_agent_check *c);
+
 /* Drop the oldest non-system messages until the estimated size (4 bytes per
    token) fits budget_tokens; orphaned tool results at the head are dropped
    with them. Keeps at least the newest message. Returns the dropped count. */
