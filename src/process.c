@@ -260,7 +260,8 @@ fc_result fc_process_run(const char *file, char *const argv[], const char *cwd,
     *tool_missing = 0;
     size_t count = 0;
     for (char *const *a = argv; *a; ++a) count++;
-    wchar_t **wide_argv = calloc(count, sizeof *wide_argv);
+    /* win_spawn/fc_command walk args[] until NULL: reserve the terminator. */
+    wchar_t **wide_argv = calloc(count + 1, sizeof *wide_argv);
     if (!wide_argv) return FC_IO;
     wchar_t *wide_cwd = NULL;
     fc_result result = FC_OK;
