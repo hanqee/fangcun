@@ -46,6 +46,7 @@ typedef struct {
     fc_document doc;
     fc_execution execution;
     unsigned id;
+    bool md_preview;          /* Markdown tab: editor pane paired with a preview */
 } editor_tab;
 
 typedef struct {
@@ -96,7 +97,7 @@ typedef struct {
     bool project_mode;             /* workspace root has a CMakeLists.txt */
     fc_project_execution project_exec;
     bool new_page_open;            /* the merged 新建 page (files + projects) */
-    int new_kind;                  /* 0=C file, 1=C++ file, 2=app project, 3=library project */
+    int new_kind;                  /* 0=C file, 1=C++ file, 2=app project, 3=library project, 4=Markdown file */
     char wizard_name[FC_PROJECT_NAME_MAX];
     char wizard_dir[FC_PATH_CAP];
     int wizard_lang, wizard_shared;
@@ -117,6 +118,7 @@ typedef struct {
     int git_panel_tab;             /* 0=changes, 1=log (for sidebar tab switch) */
     bool agent_panel_visible;      /* right-docked Agent chat panel */
     float agent_ratio;             /* editor:agent split, session-only like sidebar_ratio */
+    float md_ratio;                /* editor:preview split for Markdown tabs, session-only */
     char agent_input[256];         /* draft line of the chat input */
     fc_agent_session *agent;       /* BYOK session; created on first send */
     int agent_model_sel;           /* preferences.models index of the active model */
@@ -251,7 +253,8 @@ static const char *base_name(const char *path) {
 
 static const char *tab_name(const app_state *a, const editor_tab *tab) {
     return tab->doc.has_path ? base_name(tab->doc.path) :
-        T(a, tab->doc.language == FC_C ? UI_UNTITLED_C : UI_UNTITLED_CPP);
+        T(a, tab->doc.language == FC_C ? UI_UNTITLED_C :
+          tab->doc.language == FC_CPP ? UI_UNTITLED_CPP : UI_UNTITLED_MD);
 }
 
 static editor_tab *current(app_state *a) {
@@ -722,9 +725,9 @@ static void project_root(char *out, size_t cap, const char *dir, const char *nam
 /* Create from the merged 新建 page. File kinds open an untitled tab; project
    kinds follow decision 0002: switch the workspace and open entry files. */
 static void create_from_page(app_state *a) {
-    if (a->new_kind < 2) {
+    if (a->new_kind < 2 || a->new_kind == 4) {
         a->new_page_open = false;
-        new_file(a, a->new_kind == 0 ? FC_C : FC_CPP);
+        new_file(a, a->new_kind == 0 ? FC_C : a->new_kind == 1 ? FC_CPP : FC_MD);
         a->message[0] = 0;
         a->has_result_message = false;
         a->last_message_key = UI_TEXT_COUNT;
@@ -914,6 +917,79 @@ static void draw_empty_editor(cui_ctx *ui, const app_state *a) {
     }
 }
 
+/* The editor pane shared by the plain editor and the Markdown split. */
+static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
+    cui_push_id_int(ui, (int)tab->id);
+    cui_code_editor_result edit = cui_code_editor(ui, "source",
+        tab->doc.text, sizeof tab->doc.text,
+        .lang = fc_editor_lang(tab->doc.language), .height = -1,
+        .size = (float)a->preferences.font_size,
+        .tab_size = a->preferences.tab_size,
+        .use_tabs = a->preferences.use_tabs != 0,
+        .wrap = wrap_active(a) != 0,
+        .auto_close = a->preferences.auto_close_brackets != 0,
+        .no_line_numbers = !a->preferences.show_line_numbers);
+    if (edit.changed) tab->doc.dirty = 1;
+    if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
+    a->editor_line = edit.line;
+    a->editor_column = edit.column;
+    cui_pop_id(ui);
+}
+
+/* Preview links: hand http(s)/mailto/file URLs to the OS handler through an
+   argv call (no shell string building); other schemes only reach the bar. */
+static bool url_openable(const char *url) {
+    return !strncmp(url, "http://", 7) || !strncmp(url, "https://", 8) ||
+           !strncmp(url, "mailto:", 7) || !strncmp(url, "file://", 7);
+}
+
+static void open_url(app_state *a, const char *url) {
+    if (!url_openable(url)) {
+        a->last_message_key = UI_TEXT_COUNT;
+        a->has_result_message = false;
+        snprintf(a->message, sizeof a->message, "%s: %s", T(a, UI_MD_PREVIEW), url);
+        return;
+    }
+    char out[512];
+    int exit_code = 0, missing = 0;
+#ifdef _WIN32
+    char *args[] = { "cmd", "/c", "start", "", (char *)url, NULL };
+    fc_result r = fc_process_run("cmd", args, NULL, out, sizeof out, 5000,
+                                &exit_code, &missing);
+#else
+    const char *prog =
+#ifdef __APPLE__
+        "open";
+#else
+        "xdg-open";
+#endif
+    char *args[] = { (char *)prog, (char *)url, NULL };
+    fc_result r = fc_process_run(prog, args, NULL, out, sizeof out, 5000,
+                                 &exit_code, &missing);
+#endif
+    if (r != FC_OK || missing) message_text(a, UI_RESULT_IO);
+}
+
+/* Markdown preview pane: re-parses the live buffer every frame (CUI frame
+   arena), reports link activations and task-box toggles back into the doc. */
+static void draw_md_preview(cui_ctx *ui, app_state *a, editor_tab *tab) {
+    cui_column(ui, .pad = 8, .gap = 6, .width = CUI_FILL, .height = CUI_FILL) {
+        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+            cui_text(ui, T(a, UI_MD_PREVIEW), .size = 13);
+            cui_spacer(ui);
+            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_MD_PREVIEW)))
+                tab->md_preview = false;
+        }
+        cui_scroll(ui, .id = "md-preview-scroll", .width = CUI_FILL, .height = CUI_FILL) {
+            cui_markdown_result r = cui_markdown(ui, "md-preview", tab->doc.text,
+                .size = (float)a->preferences.font_size);
+            if (r.link) open_url(a, r.link);
+            if (r.task_offset >= 0 && cui_markdown_apply_task(tab->doc.text, &r))
+                tab->doc.dirty = 1;
+        }
+    }
+}
+
 static void toggle_project_panel(app_state *a) {
     a->project_panel_visible = !a->project_panel_visible;
     if (a->project_panel_visible) a->git_panel_visible = false;
@@ -921,6 +997,13 @@ static void toggle_project_panel(app_state *a) {
 
 static void toggle_agent_panel(app_state *a) {
     a->agent_panel_visible = !a->agent_panel_visible;
+}
+
+/* Enabling the preview seeds the split ratio once; afterwards the user's
+   drag position is kept for the session. */
+static void set_md_preview(app_state *a, editor_tab *tab, bool on) {
+    tab->md_preview = on;
+    if (on && (a->md_ratio < 0.05f || a->md_ratio > 0.95f)) a->md_ratio = 0.5f;
 }
 
 /* IDEA-style left tool window slot: the Git commit panel replaces the project
@@ -1501,6 +1584,11 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                             new_file(a, FC_CPP);
                             a->welcome_page = false;
                         }
+                        if (cui_button(ui, T(a, UI_NEW_MD), .size = CUI_SIZE_SM,
+                                       .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE_TEXT)) {
+                            new_file(a, FC_MD);
+                            a->welcome_page = false;
+                        }
                     }
                     cui_spacer(ui);
                 }
@@ -2041,6 +2129,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 /* OpenIDEA: soft wrap toggles here without persisting the choice */
                 if (cui_menu_item(ui, T(&state, UI_SOFT_WRAP_LABEL), .checked = wrap_active(&state) != 0))
                     state.wrap_view = wrap_active(&state) ? 0 : 1;
+                editor_tab *menu_tab = current(&state);
+                if (menu_tab && menu_tab->doc.language == FC_MD &&
+                    cui_menu_item(ui, T(&state, UI_MD_PREVIEW),
+                                  .checked = menu_tab->md_preview))
+                    set_md_preview(&state, menu_tab, !menu_tab->md_preview);
             }
             cui_menu_bar_menu(ui, T(&state, UI_WINDOW_MENU)) {
                 if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) switch_tab(&state, 1);
@@ -2188,6 +2281,15 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         }
                         cui_pop_id(ui);
                     }
+                    editor_tab *active_tab = current(&state);
+                    if (active_tab && active_tab->doc.language == FC_MD) {
+                        if (cui_button(ui, T(&state, UI_MD_PREVIEW), .size = CUI_SIZE_SM,
+                                       .variant = CUI_BUTTON_GHOST,
+                                       .selected = active_tab->md_preview,
+                                       .tooltip = T(&state, UI_MD_PREVIEW))) {
+                            set_md_preview(&state, active_tab, !active_tab->md_preview);
+                        }
+                    }
                 }
                 cui_separator(ui);
                 if (state.output_visible) {
@@ -2195,23 +2297,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                               .vertical = true, .min_first = 200, .min_second = 100,
                               .width = CUI_FILL, .height = CUI_FILL) {
                         editor_tab *tab = current(&state);
-                        if (tab) {
-                            cui_push_id_int(ui, (int)tab->id);
-                            cui_code_editor_result edit = cui_code_editor(ui, "source",
-                                tab->doc.text, sizeof tab->doc.text,
-                                .lang = fc_editor_lang(tab->doc.language), .height = -1,
-                                .size = (float)state.preferences.font_size,
-                                .tab_size = state.preferences.tab_size,
-                                .use_tabs = state.preferences.use_tabs != 0,
-                                .wrap = wrap_active(&state) != 0,
-                                .auto_close = state.preferences.auto_close_brackets != 0,
-                                .no_line_numbers = !state.preferences.show_line_numbers);
-                            if (edit.changed) tab->doc.dirty = 1;
-                            if (edit.refused) message_text(&state, UI_EDITOR_LIMIT);
-                            state.editor_line = edit.line;
-                            state.editor_column = edit.column;
-                            cui_pop_id(ui);
-                        } else draw_empty_editor(ui, &state);
+                        if (tab) draw_editor(ui, &state, tab);
+                        else draw_empty_editor(ui, &state);
                         cui_split_next(ui);
                         cui_column(ui, .pad = 8, .gap = 4, .width = CUI_FILL, .height = CUI_FILL) {
                             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
@@ -2241,23 +2328,18 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     }
                 } else {
                     editor_tab *tab = current(&state);
-                    if (tab) {
-                        cui_push_id_int(ui, (int)tab->id);
-                        cui_code_editor_result edit = cui_code_editor(ui, "source",
-                            tab->doc.text, sizeof tab->doc.text,
-                            .lang = fc_editor_lang(tab->doc.language), .height = -1,
-                            .size = (float)state.preferences.font_size,
-                            .tab_size = state.preferences.tab_size,
-                            .use_tabs = state.preferences.use_tabs != 0,
-                            .wrap = wrap_active(&state) != 0,
-                            .auto_close = state.preferences.auto_close_brackets != 0,
-                            .no_line_numbers = !state.preferences.show_line_numbers);
-                        if (edit.changed) tab->doc.dirty = 1;
-                        if (edit.refused) message_text(&state, UI_EDITOR_LIMIT);
-                        state.editor_line = edit.line;
-                        state.editor_column = edit.column;
-                        cui_pop_id(ui);
-                    } else draw_empty_editor(ui, &state);
+                    if (tab && tab->doc.language == FC_MD && tab->md_preview) {
+                        /* Markdown tabs pair the live editor with a re-rendered
+                           preview pane; the split ratio is session-only. */
+                        cui_split(ui, "md-split", &state.md_ratio,
+                                  .min_first = 260, .min_second = 260,
+                                  .width = CUI_FILL, .height = CUI_FILL) {
+                            draw_editor(ui, &state, tab);
+                            cui_split_next(ui);
+                            draw_md_preview(ui, &state, tab);
+                        }
+                    } else if (tab) draw_editor(ui, &state, tab);
+                    else draw_empty_editor(ui, &state);
                 }
             }
                     if (show_agent) {
@@ -3074,7 +3156,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
            project flow (0002). 计算放正文内，关闭时不做文件系统探测。 */
         cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.new_page_open, .width = 720,
                    .persistent = true) {
-            bool file_kind = state.new_kind < 2;
+            bool file_kind = state.new_kind < 2 || state.new_kind == 4;
             fc_project_type page_type = state.new_kind == 3 ? FC_PROJECT_LIB : FC_PROJECT_APP;
             bool name_ok = fc_project_name_valid(state.wizard_name) == FC_OK;
             bool dir_ok = state.wizard_dir[0] != 0;
@@ -3117,6 +3199,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                          .selected = state.new_kind == 0)) state.new_kind = 0;
                         if (cui_nav_item(ui, T(&state, UI_NEW_CPP), .icon = CUI_ICON_CODE,
                                          .selected = state.new_kind == 1)) state.new_kind = 1;
+                        if (cui_nav_item(ui, T(&state, UI_NEW_MD), .icon = CUI_ICON_FILE_TEXT,
+                                         .selected = state.new_kind == 4)) state.new_kind = 4;
                         cui_nav_section(ui, T(&state, UI_SECTION_PROJECT));
                         if (cui_nav_item(ui, T(&state, UI_APP_TYPE_TITLE), .icon = CUI_ICON_ROCKET,
                                          .selected = state.new_kind == 2)) state.new_kind = 2;
@@ -3126,14 +3210,17 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     cui_column(ui, .gap = 12, .width = CUI_FILL, .max_width = detail_width) {
                         const char *icon = state.new_kind == 0 ? CUI_ICON_FILE :
                             state.new_kind == 1 ? CUI_ICON_CODE :
+                            state.new_kind == 4 ? CUI_ICON_FILE_TEXT :
                             state.new_kind == 2 ? CUI_ICON_ROCKET : CUI_ICON_LAYERS;
                         const char *title = T(&state,
                             state.new_kind == 0 ? UI_NEW_C :
                             state.new_kind == 1 ? UI_NEW_CPP :
+                            state.new_kind == 4 ? UI_NEW_MD :
                             state.new_kind == 2 ? UI_APP_TYPE_TITLE : UI_LIB_TYPE_TITLE);
                         const char *intro = T(&state,
                             state.new_kind == 0 ? UI_C_FILE_DESC :
                             state.new_kind == 1 ? UI_CPP_FILE_DESC :
+                            state.new_kind == 4 ? UI_MD_FILE_DESC :
                             state.new_kind == 2 ? UI_APP_TYPE_DESC : UI_LIB_TYPE_DESC);
                         cui_row(ui, .id = "new-heading", .gap = 8, .align = CUI_ALIGN_CENTER) {
                             cui_icon(ui, icon, 18.0f, CUI_COLOR_ACCENT);
@@ -3148,7 +3235,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_column(ui, .gap = 6, .width = CUI_FILL) {
                                     cui_muted(ui, T(&state, UI_TEMPLATE_PREVIEW));
                                     cui_code(ui, fc_template_text(
-                                        state.new_kind == 0 ? FC_C : FC_CPP));
+                                        state.new_kind == 0 ? FC_C :
+                                        state.new_kind == 1 ? FC_CPP : FC_MD));
                                 }
                             }
                         } else {

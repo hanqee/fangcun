@@ -29,6 +29,7 @@ fc_language fc_lang_of(const char *path) {
             language_ext_eq(dot, ".cxx") || language_ext_eq(dot, ".c++")) return FC_CPP;
         if (language_ext_eq(dot, ".h") || language_ext_eq(dot, ".hpp") ||
             language_ext_eq(dot, ".hh") || language_ext_eq(dot, ".hxx")) return FC_HEADER;
+        if (language_ext_eq(dot, ".md") || language_ext_eq(dot, ".markdown")) return FC_MD;
     }
     return FC_TEXT;
 }
@@ -37,6 +38,7 @@ const char *fc_editor_lang(fc_language language) {
     switch (language) {
     case FC_C: return "c";
     case FC_CPP: case FC_HEADER: return "cpp";
+    case FC_MD: return "text"; /* CUI lexicon has no markdown key yet */
     default: return "text";
     }
 }
@@ -46,9 +48,14 @@ int fc_lang_buildable(fc_language language) {
 }
 
 const char *fc_template_text(fc_language language) {
-    return language == FC_C
-        ? "#include <stdio.h>\n\nint main(void) {\n    puts(\"Hello, Fangcun!\");\n    return 0;\n}\n"
-        : "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, Fangcun!\\n\";\n    return 0;\n}\n";
+    switch (language) {
+    case FC_MD:
+        return "# Markdown 文档\n\n正文……\n\n- 列表项\n";
+    case FC_C:
+        return "#include <stdio.h>\n\nint main(void) {\n    puts(\"Hello, Fangcun!\");\n    return 0;\n}\n";
+    default:
+        return "#include <iostream>\n\nint main() {\n    std::cout << \"Hello, Fangcun!\\n\";\n    return 0;\n}\n";
+    }
 }
 
 void fc_new(fc_document *doc, fc_language language) {

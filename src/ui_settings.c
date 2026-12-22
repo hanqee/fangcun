@@ -101,7 +101,10 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "正在克隆仓库…", "取消克隆", "正在取消…", "已取消",
     "开发者", "开发者模式已开启，诊断日志写入 logs/fangcun.log", "开发者模式已关闭",
     "再点 %d 次开启开发者模式", "日志级别",
-    "错误", "警告", "信息", "调试", "打开日志位置", "关闭开发者模式"
+    "错误", "警告", "信息", "调试", "打开日志位置", "关闭开发者模式",
+    "Markdown 文件", "未命名 Markdown",
+    "创建未命名的 Markdown 标签页，适合写笔记、README 与说明文档；保存时再选择位置。",
+    "预览"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -188,7 +191,10 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Developer", "Developer mode is on; the diagnostic log is written to logs/fangcun.log",
     "Developer mode is off",
     "%d more clicks to enable developer mode", "Log Level",
-    "Error", "Warn", "Info", "Debug", "Open Log Folder", "Disable developer mode"
+    "Error", "Warn", "Info", "Debug", "Open Log Folder", "Disable developer mode",
+    "Markdown file", "Untitled Markdown",
+    "An untitled Markdown tab for notes, READMEs and documentation; pick a location when saving.",
+    "Preview"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

@@ -8,7 +8,7 @@
 #define FC_OUTPUT_CAP 32768
 #define FC_PATH_CAP 4096
 
-typedef enum { FC_C, FC_CPP, FC_HEADER, FC_TEXT } fc_language;
+typedef enum { FC_C, FC_CPP, FC_HEADER, FC_TEXT, FC_MD } fc_language;
 typedef enum { FC_ENC_UTF8 = 0, FC_ENC_GBK = 1 } fc_encoding;
 typedef enum { FC_EOL_LF = 0, FC_EOL_CRLF = 1 } fc_eol;
 typedef enum { FC_OK, FC_INVALID, FC_IO, FC_CONFLICT, FC_TOO_LARGE,
