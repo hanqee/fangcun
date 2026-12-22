@@ -727,10 +727,11 @@ static bool agent_http_stream(fc_agent_session *s, const char *body) {
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) return false;
     HINTERNET con = WinHttpConnect(ses, host, (INTERNET_PORT)port, 0);
+    HINTERNET req = NULL; /* done: closes it unconditionally if set below */
     if (!con) goto done;
-    HINTERNET req = WinHttpOpenRequest(con, L"POST", path, NULL, WINHTTP_NO_REFERER,
-                                       WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                       !strcmp(scheme, "https") ? WINHTTP_FLAG_SECURE : 0);
+    req = WinHttpOpenRequest(con, L"POST", path, NULL, WINHTTP_NO_REFERER,
+                             WINHTTP_DEFAULT_ACCEPT_TYPES,
+                             !strcmp(scheme, "https") ? WINHTTP_FLAG_SECURE : 0);
     if (!req) goto done;
     /* auth + content type: Anthropic uses x-api-key, OpenAI-compatible uses Bearer. */
     char auth_hdr[320], ctype[64];
