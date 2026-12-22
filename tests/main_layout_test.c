@@ -82,6 +82,44 @@ static void check(int visible, int output, int zoom, float w, float h) {
     }
 }
 
+/* Walk up from the title text to the first ancestor flush with the right
+   edge: that is the panel container itself. */
+static cui_rect agent_panel_rect(const char *title, float w) {
+    int i = -1;
+    for (int n = 0; n < ui->node_count; n++)
+        if (ui->nodes[n].text && !strcmp(ui->nodes[n].text, title)) { i = n; break; }
+    assert(i >= 0);
+    cui_rect t = ui->nodes[i].rect;
+    for (;;) {
+        /* the first flush-right ancestor of the title is the panel itself;
+           narrow windows compress the panes, so no width floor here */
+        cui_rect r = ui->nodes[i].rect;
+        if (r.x + r.w >= w - 1 && r.x <= t.x && r.x + r.w >= t.x + t.w) return r;
+        i = ui->nodes[i].parent;
+        assert(i >= 0);
+    }
+}
+
+/* Agent panel: docked right of the editor, and its visibility toggles. */
+static void check_agent(int visible, float w, float h) {
+    cui_set_viewport(ui, w, h, 1);
+    state.agent_panel_visible = visible != 0;
+    for (int i = 0; i < 4; i++) frame();
+    cui_rect title, tab = tab_rect();
+    bool has = rect_for_text(T(&state, UI_AGENT_PANEL), &title);
+    assert(has == (visible != 0));
+    if (visible) {
+        cui_rect panel = agent_panel_rect(T(&state, UI_AGENT_PANEL), w);
+        assert(panel.x > tab.x + tab.w - 1);   /* panel starts right of the editor */
+        assert(panel.x + panel.w <= w + 1);   /* inside the viewport */
+        assert(title.x >= panel.x && title.x + title.w <= panel.x + panel.w + 1);
+        cui_rect send;
+        assert(rect_for_text(T(&state, UI_AGENT_SEND), &send));
+        assert(send.x >= panel.x && send.x + send.w <= panel.x + panel.w + 1);
+        assert(send.y > title.y);
+    }
+}
+
 int main(void) {
     cui_ctx_desc d = {0};
     ui = cui_create(&d);
@@ -92,8 +130,12 @@ int main(void) {
     state.last_message_key = UI_TEXT_COUNT;
     state.sidebar_ratio = 0.22f;
     state.editor_ratio = 0.72f;
+    state.agent_ratio = 0.70f;
     new_file(&state, FC_C);
     check(1, 0, 0, 1200, 780);
+    check_agent(1, 1200, 780);
+    check_agent(0, 1200, 780);
+    check_agent(1, 932, 581);
     {   /* status bar indent widget renders with the default tab size */
         cui_rect r;
         assert(rect_for_text("4 空格", &r) && r.w > 0);

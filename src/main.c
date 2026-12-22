@@ -85,6 +85,9 @@ typedef struct {
     bool git_panel_visible;        /* changes panel in sidebar */
     bool git_log_visible;          /* log panel at bottom */
     int git_panel_tab;             /* 0=changes, 1=log (for sidebar tab switch) */
+    bool agent_panel_visible;      /* right-docked Agent chat panel */
+    float agent_ratio;             /* editor:agent split, session-only like sidebar_ratio */
+    char agent_input[256];         /* draft line of the chat input */
     bool git_commit_dialog_open;
     char git_commit_msg[FC_GIT_MSG_MAX];
     char git_diff_path[FC_PATH_CAP]; /* selected file for diff preview */
@@ -803,6 +806,10 @@ static void toggle_project_panel(app_state *a) {
     if (a->project_panel_visible) a->git_panel_visible = false;
 }
 
+static void toggle_agent_panel(app_state *a) {
+    a->agent_panel_visible = !a->agent_panel_visible;
+}
+
 /* IDEA-style left tool window slot: the Git commit panel replaces the project
    panel while open, and restores it when closed. The log is a separate bottom
    window. */
@@ -844,10 +851,39 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
                                 .selected = a->git_log_visible))
                 toggle_git_log(a);
         }
+        if (cui_icon_button(ui, CUI_ICON_SPARKLES,
+                            .tooltip = T(a, a->agent_panel_visible ?
+                                         UI_AGENT_CLOSE : UI_AGENT_PANEL),
+                            .selected = a->agent_panel_visible))
+            toggle_agent_panel(a);
     }
 }
 
 static void remove_recent_folder(app_state *a, int index);
+
+/* Right-docked Agent chat shell (phase 1: no network). The conversation,
+   tool-call approvals and streaming land here in phase 2. */
+static void draw_agent_panel(cui_ctx *ui, app_state *a) {
+    cui_column(ui, .id = "agent-panel", .pad = 8, .gap = 6,
+               .width = CUI_FILL, .height = CUI_FILL) {
+        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+            cui_text(ui, T(a, UI_AGENT_PANEL), .size = 15);
+            cui_spacer(ui);
+            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_AGENT_CLOSE)))
+                a->agent_panel_visible = false;
+        }
+        cui_column(ui, .id = "agent-messages", .width = CUI_FILL, .height = CUI_FILL,
+                   .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+            cui_muted(ui, T(a, UI_AGENT_NOT_READY));
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 6) {
+            cui_input(ui, "agent-input", a->agent_input, sizeof a->agent_input,
+                      .placeholder = T(a, UI_AGENT_INPUT), .height = 30);
+            if (cui_button(ui, T(a, UI_AGENT_SEND), .size = CUI_SIZE_SM))
+                message_text(a, UI_AGENT_NOT_READY);
+        }
+    }
+}
 
 /* Branch labels for the welcome list are read from .git/HEAD once per list
    change, never per frame. */
@@ -1350,6 +1386,8 @@ int main(void) {
     state.sidebar_ratio = 0.22f;
     state.editor_ratio = 0.72f;
     state.bottom_ratio = 0.68f; /* content-v split: fraction of the top pane */
+    state.agent_ratio = 0.70f; /* editor:agent split; ratio is the editor pane's share */
+    state.agent_panel_visible = true;
     state.project_panel_visible = true;
     state.git_panel_visible = false;
     state.git_log_visible = false;
@@ -1630,6 +1668,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 bool show_bottom_panel = state.git_log_visible && state.git_state.is_repo;
                 bool git_in_left_slot = state.git_panel_visible && state.git_state.is_repo;
                 bool show_left_panel = git_in_left_slot || state.project_panel_visible;
+                bool show_agent = state.agent_panel_visible;
                 if (show_bottom_panel) {
                     /* IDEA-style vertical split: the three-pane workspace above, the
                        bottom tool window spanning the content width below. */
@@ -1647,6 +1686,13 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (git_in_left_slot) draw_git_changes_panel(ui, &state);
                         else draw_project_panel(ui, &state);
                         cui_split_next(ui);
+                    }
+                    if (show_agent) {
+                        /* Right-docked chat pane: the editor column is pane one,
+                           the Agent panel pane two of a horizontal split. */
+                        cui_split_begin(ui, "agent", &state.agent_ratio,
+                                        &(cui_split_opts){ .min_first = 380, .min_second = 280,
+                                                          .width = CUI_FILL, .height = CUI_FILL });
                     }
             cui_column(ui, .id = "editor-workspace", .gap = 0,
                        .width = CUI_FILL, .height = CUI_FILL) {
@@ -1744,6 +1790,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     } else draw_empty_editor(ui, &state);
                 }
             }
+                    if (show_agent) {
+                        cui_split_next(ui);
+                        draw_agent_panel(ui, &state);
+                        cui_split_end(ui);
+                    }
                     if (show_left_panel) cui_split_end(ui);
                 }
                 /* Bottom Git log panel: second pane of the content vertical split, so the
