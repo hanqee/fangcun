@@ -135,6 +135,14 @@ typedef struct {
     char agent_attach[FC_AGENT_ATTACH_MAX][FC_PATH_CAP]; /* staged image paths, send 时并入消息 */
     int agent_attach_count;
     char agent_attach_msg[256];  /* 拒收提示，一次显示，改动附件后清除 */
+    /* 会话持久化（决策 0002 一期，Adam 后端）：sid 空＝当前对话尚未保存 */
+    char agent_sid[40];
+    fc_agent_store *agent_store;             /* 惰性打开，进程期缓存 */
+    char agent_sess_msg[128];                /* 保存/恢复/删除结果，显示一次 */
+    char agent_sess_ids[16][40];             /* 历史会话列表缓存 */
+    char agent_sess_names[16][64];
+    int agent_sess_count;
+    int agent_sess_scanned;      /* 本开板周期已扫过存储，避免每帧重开/重查 */
     bool image_view_open;        /* 气泡缩略图点开放大查看 */
     char image_view_path[FC_PATH_CAP];
     cui_image_view image_view;   /* 查看器缩放/平移状态，打开时重置 */
@@ -1108,6 +1116,7 @@ static void toggle_project_panel(app_state *a) {
 
 static void toggle_agent_panel(app_state *a) {
     a->agent_panel_visible = !a->agent_panel_visible;
+    if (a->agent_panel_visible) a->agent_sess_scanned = 0;
 }
 
 /* Enabling the preview seeds the split ratio once; afterwards the user's
@@ -1348,6 +1357,142 @@ static void agent_send_message(app_state *a) {
     agent_clear_attachments(a);
     a->agent_busy = true;
     fc_agent_send_attach(s, b->text, paths, b->img_count);
+}
+
+/* ---------- 会话持久化（决策 0002 一期，仅 Adam 后端；自研后端为 stub） ----------
+   当前对话与存储的关联靠 agent_sid：空＝尚未保存过，保存一次后原地更新。
+   历史列表缓存在 agent_sess_ids/names（最近 16 条），保存/删除/新建后刷新。 */
+
+#define FC_AGENT_SESS_CACHE 16
+
+static int agent_sessions_refresh(app_state *a) {
+    a->agent_sess_scanned = 1;
+    if (!a->agent_store) a->agent_store = fc_agent_store_open();
+    a->agent_sess_count = 0;
+    if (!a->agent_store) return 0;
+    char **ids = NULL, **titles = NULL;
+    int n = fc_agent_store_list(a->agent_store, &ids, &titles);
+    if (n < 0) return 0;
+    int keep = n > FC_AGENT_SESS_CACHE ? FC_AGENT_SESS_CACHE : n;
+    for (int i = 0; i < keep; i++) {
+        snprintf(a->agent_sess_ids[i], sizeof a->agent_sess_ids[i], "%s", ids[i]);
+        snprintf(a->agent_sess_names[i], sizeof a->agent_sess_names[i], "%s", titles[i]);
+    }
+    a->agent_sess_count = keep;
+    fc_agent_store_list_free(ids, titles, n);
+    return 1;
+}
+
+/* 保存当前对话。sid 为空时由存储生成并记回，之后同一对话反复保存是更新。 */
+static void agent_save_session(app_state *a) {
+    if (!a->agent_store) a->agent_store = fc_agent_store_open();
+    if (!a->agent_store) {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 T(a, UI_AGENT_SESSION_UNSUPPORTED));
+        return;
+    }
+    if (!a->agent) {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 T(a, UI_AGENT_SESSION_FAIL));
+        return;
+    }
+    if (fc_agent_store_save(a->agent_store, a->agent, a->agent_sid,
+                            sizeof a->agent_sid, NULL)) {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 T(a, UI_AGENT_SESSION_SAVED));
+        agent_sessions_refresh(a);
+    } else {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 T(a, UI_AGENT_SESSION_FAIL));
+    }
+}
+
+/* 新会话：先尽力保存当前对话，再销毁会话并清空面板，不让内容静默丢失。 */
+static void agent_new_session(app_state *a) {
+    if (a->agent && a->agent_block_count > 0) agent_save_session(a);
+    if (a->agent) { fc_agent_destroy(a->agent); a->agent = NULL; }
+    a->agent_busy = false;
+    a->agent_block_count = 0;
+    a->agent_sid[0] = 0;
+    agent_clear_attachments(a);
+    a->agent_input[0] = 0;
+}
+
+static void agent_delete_session(app_state *a) {
+    if (!a->agent_sid[0]) return;
+    if (!a->agent_store) a->agent_store = fc_agent_store_open();
+    if (!a->agent_store || !fc_agent_store_remove(a->agent_store, a->agent_sid)) {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 T(a, UI_AGENT_SESSION_FAIL));
+        return;
+    }
+    a->agent_sid[0] = 0;
+    snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+             T(a, UI_AGENT_SESSION_DELETED));
+    agent_sessions_refresh(a);
+}
+
+/* 恢复历史会话：载入存储替换当前会话历史，再用 JSON 快照重建消息块。
+   图片附件不入库，恢复的消息块不含缩略图。 */
+static void agent_restore_saved(app_state *a, int idx) {
+    if (idx < 0 || idx >= a->agent_sess_count || a->agent_busy) return;
+    if (!a->agent_store) a->agent_store = fc_agent_store_open();
+    fc_agent_session *s = agent_session(a);
+    if (!s) {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 a->agent_store ? T(a, UI_AGENT_NOT_READY)
+                                : T(a, UI_AGENT_SESSION_UNSUPPORTED));
+        return;
+    }
+    if (!fc_agent_store_load(a->agent_store, s, a->agent_sess_ids[idx])) {
+        snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+                 T(a, UI_AGENT_SESSION_FAIL));
+        return;
+    }
+    snprintf(a->agent_sid, sizeof a->agent_sid, "%s", a->agent_sess_ids[idx]);
+    a->agent_block_count = 0;
+    char *json = fc_agent_history_json(s);
+    if (json) {
+        cJSON *arr = cJSON_Parse(json);
+        free(json);
+        if (cJSON_IsArray(arr)) {
+            int n = cJSON_GetArraySize(arr);
+            for (int i = 0; i < n && a->agent_block_count < FC_AGENT_BLOCK_MAX; i++) {
+                const cJSON *item = cJSON_GetArrayItem(arr, i);
+                const cJSON *role = cJSON_GetObjectItemCaseSensitive(item, "role");
+                const cJSON *text = cJSON_GetObjectItemCaseSensitive(item, "text");
+                const cJSON *tool = cJSON_GetObjectItemCaseSensitive(item, "tool");
+                const cJSON *args = cJSON_GetObjectItemCaseSensitive(item, "args");
+                if (!cJSON_IsString(role)) continue;
+                int has_text = cJSON_IsString(text) && text->valuestring[0];
+                int has_tool = cJSON_IsString(tool) && tool->valuestring[0];
+                if (!strcmp(role->valuestring, "user") && has_text) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    memset(b, 0, sizeof *b);
+                    b->kind = 0;
+                    snprintf(b->text, sizeof b->text, "%s", text->valuestring);
+                } else if (!strcmp(role->valuestring, "assistant")) {
+                    if (has_tool && a->agent_block_count < FC_AGENT_BLOCK_MAX) {
+                        agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                        memset(b, 0, sizeof *b);
+                        b->kind = 2;
+                        snprintf(b->tool, sizeof b->tool, "%s", tool->valuestring);
+                        if (cJSON_IsString(args))
+                            snprintf(b->args, sizeof b->args, "%s", args->valuestring);
+                    }
+                    if (has_text && a->agent_block_count < FC_AGENT_BLOCK_MAX) {
+                        agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                        memset(b, 0, sizeof *b);
+                        b->kind = 1;
+                        snprintf(b->text, sizeof b->text, "%s", text->valuestring);
+                    }
+                }
+            }
+        }
+        cJSON_Delete(arr);
+    }
+    snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
+             T(a, UI_AGENT_SESSION_RESTORED));
 }
 
 /* 附件缩略图纹理缓存：按路径查找；窗口重建后旧 cui_ctx 的纹理 ID 已失效，
@@ -1737,6 +1882,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                             a->agent = NULL;
                             a->agent_busy = false;
                             a->agent_model_sel = sel;
+                            a->agent_sid[0] = 0; /* 会话与新模型无关，保存另起一条 */
                         }
                     }
                 }
@@ -1755,6 +1901,34 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                 if (cui_button(ui, T(a, UI_AGENT_SEND), .size = CUI_SIZE_SM,
                                .disabled = !can_chat || a->agent_busy))
                     agent_send_message(a);
+            }
+            /* 会话操作行：保存/新建/历史列表/删除；状态提示显示一次。 */
+            cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                if (cui_button(ui, T(a, UI_AGENT_SESSION_SAVE), .size = CUI_SIZE_SM,
+                               .disabled = a->agent_busy || !a->agent ||
+                                           !a->agent_block_count))
+                    agent_save_session(a);
+                if (cui_button(ui, T(a, UI_AGENT_SESSION_NEW), .size = CUI_SIZE_SM,
+                               .disabled = a->agent_busy))
+                    agent_new_session(a);
+                if (!a->agent_sess_scanned) agent_sessions_refresh(a);
+                const char *sess_names[FC_AGENT_SESS_CACHE];
+                for (int i = 0; i < a->agent_sess_count; i++)
+                    sess_names[i] = a->agent_sess_names[i];
+                int sess_sel = -1;
+                if (cui_select(ui, "agent-sess-pick", sess_names, a->agent_sess_count,
+                               &sess_sel, .placeholder = T(a, UI_AGENT_SESSIONS),
+                               .disabled = a->agent_busy || a->agent_sess_count <= 0))
+                    agent_restore_saved(a, sess_sel);
+                cui_spacer(ui);
+                if (cui_icon_button(ui, CUI_ICON_TRASH_2,
+                                    .tooltip = T(a, UI_AGENT_SESSION_DEL),
+                                    .disabled = a->agent_busy || !a->agent_sid[0]))
+                    agent_delete_session(a);
+            }
+            if (a->agent_sess_msg[0]) {
+                cui_muted(ui, a->agent_sess_msg);
+                a->agent_sess_msg[0] = 0;
             }
         }
     }
@@ -2397,6 +2571,8 @@ static int fangcun_main(void) {
     for (int i = 0; i < state.count; i++) free(state.tabs[i]);
     fc_agent_destroy(state.agent);
     state.agent = NULL;
+    fc_agent_store_close(state.agent_store);
+    state.agent_store = NULL;
     cui_app_destroy(app);
     return 0;
 }
@@ -3531,6 +3707,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         state.agent_busy = false;
                         state.agent_model_sel = state.dialog_default;
                         state.agent_block_count = 0;
+                        state.agent_sid[0] = 0;
                         agent_clear_attachments(&state);
                         state.options_dialog_open = false;
                     }
