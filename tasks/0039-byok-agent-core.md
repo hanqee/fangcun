@@ -64,3 +64,12 @@
 ## 外部参考（如适用）
 
 - 引入外部内容：cJSON v1.7.18（MIT），来源 github.com/DaveGamble/cJSON，SSH 克隆，LICENSE 随附至 third_party/cjson/LICENSE。仅作 JSON 解析库，未复制其他内容。
+
+## Git 锚点（自研 Agent 核心定位，2026-12-23 记录）
+
+- 自研范围文件：`src/agent.c`、`src/agent.h`（核心）；面板集成在 `src/main.c` 的 `draw_agent_panel` 等函数；配置在 `src/ui_settings.*` 的 `fc_model`。
+- 引入提交：`9cee8f9` feat(agent): 新增 BYOK Agent 核心，SSE 流式解析与工具批准握手。
+- 关键演进提交：`7bb76d1`（上下文截断/双模式/模型校验）→ `2d9f3a6`（异步校验/补丁新建文件）→ `ae004bd`（图片附件多模态，任务 0051）。
+- 记录时 HEAD：`c52292fc3c8aeef4f2ad5acd0d95e898c4b12473`（main，已推三远程）。
+- 该 HEAD 下文件 blob：`src/agent.c` = `76eb97e3e65cfeeb1508c81215d947c253175e75`，`src/agent.h` = `d7bfbbd4f859e97d03373bb6806924fd97c4f6c8`。
+- 取回方式：`git show c52292f:src/agent.c`，或 `git checkout c52292f -- src/agent.c src/agent.h`（后者会改动工作区，慎用）。
