@@ -115,7 +115,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "加入 .gitignore", "不加入",
     "保存会话", "新会话", "历史会话", "删除会话",
     "会话已保存", "会话已恢复", "会话已删除",
-    "当前 Agent 后端不支持会话持久化", "会话操作失败（详见日志）"
+    "当前 Agent 后端不支持会话持久化", "会话操作失败（详见日志）",
+    "刷新工作区"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -217,7 +218,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Save Session", "New Session", "Saved Sessions", "Delete Session",
     "Session saved", "Session restored", "Session deleted",
     "The current Agent backend does not support session persistence",
-    "Session operation failed (see log)"
+    "Session operation failed (see log)",
+    "Refresh workspace"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

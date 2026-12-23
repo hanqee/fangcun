@@ -946,6 +946,46 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
     if (count == MAX_ENTRIES) cui_muted(ui, T(a, UI_ENTRY_LIMIT));
 }
 
+/* 刷新时的目录状态校验：路径必须仍是工作区内的可读目录。
+   非 Windows 用 realpath 校验归属，与 draw_folder 的越界符号链接拦截一致。 */
+static bool folder_state_valid(const app_state *a, const char *path) {
+    if (!path[0] || !a->workspace[0]) return false;
+#ifdef _WIN32
+    wchar_t *w = fc_wide(path);
+    DWORD attrs = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    free(w);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    struct stat st;
+    if (stat(path, &st) || !S_ISDIR(st.st_mode)) return false;
+    char root[FC_PATH_CAP], physical[FC_PATH_CAP];
+    if (!realpath(a->workspace, root) || !realpath(path, physical)) return false;
+    size_t root_len = strlen(root);
+    return !strncmp(physical, root, root_len) &&
+           (!physical[root_len] || physical[root_len] == '/');
+#endif
+}
+
+/* 清理失效的目录展开状态（目录已删、不再是目录或越出工作区），
+   保留其余条目的原顺序与展开状态，回收 MAX_FOLDERS 槽位。 */
+static void prune_workspace_folders(app_state *a) {
+    int kept = 0;
+    for (int i = 0; i < a->folder_count; i++) {
+        if (!folder_state_valid(a, a->folders[i].path)) continue;
+        if (kept != i) a->folders[kept] = a->folders[i];
+        kept++;
+    }
+    a->folder_count = kept;
+}
+
+/* 工作区面板的刷新按钮：清理失效目录状态并把目录树滚回顶部；
+   目录内容由下一帧 draw_folder 从磁盘重新枚举（立即模式）。 */
+static void refresh_workspace(cui_ctx *ui, app_state *a) {
+    if (!a->workspace[0]) return;
+    prune_workspace_folders(a);
+    cui_scroll_to(ui, "workspace-tree", 0);
+}
+
 static void switch_tab(app_state *a, int step) {
     if (!a->count) { message_text(a, UI_NO_FILE); return; }
     a->active = (a->active + step + a->count) % a->count;
@@ -2364,6 +2404,9 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
             cui_label(ui, T(a, UI_EXPLORER));
             cui_spacer(ui);
+            if (a->workspace[0] &&
+                cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_WORKSPACE)))
+                refresh_workspace(ui, a);
             if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_HIDE_PROJECT_PANEL)))
                 a->project_panel_visible = false;
         }

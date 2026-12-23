@@ -2,8 +2,9 @@
    two buttons sharing icon+tooltip in the same frame are ONE control: a click
    on the commit-log X also fired the project-panel X. The Git commit panel now
    shares the left slot with the project panel (never both in one frame), but
-   its X and refresh buttons still sit beside the log panel's; this test
-   renders that frame and asserts the ids stay pairwise distinct. */
+   its X and refresh buttons still sit beside the log panel's; the workspace
+   panel's refresh button shares the log panel's glyph too. This test renders
+   those frames and asserts the ids stay pairwise distinct. */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 cui_app *cui_app_create(const cui_app_desc *d) { (void)d; return NULL; }
@@ -126,7 +127,41 @@ int main(void) {
     frame();
     assert(!strcmp(state.workspace, "/tmp/fc_w_beta"));
 
+    /* === Workspace panel refresh button beside the bottom commit-log refresh:
+       same icon glyph, both in one frame, ids must stay pairwise distinct.
+       With no folder open the workspace panel header keeps only its X. === */
+    state.welcome_page = false;
+    state.project_panel_visible = true;
+    state.git_panel_visible = false;
+    state.git_log_visible = true;
+    state.git_state.is_repo = true;
+    state.git_state.git_available = true;
+    state.git_state.file_count = 0;
+    for (int i = 0; i < 3; i++) frame();
+    int prefresh = 0;
+    cui_id pids[4];
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, CUI_ICON_REFRESH_CW)) continue;
+        assert(prefresh < (int)(sizeof pids / sizeof pids[0]));
+        pids[prefresh++] = ui->nodes[n->parent].id;
+    }
+    assert(prefresh == 2); /* workspace panel refresh + commit log refresh */
+    assert(pids[0] != pids[1]);
+
+    state.workspace[0] = 0; /* no folder open: workspace refresh button is hidden */
+    for (int i = 0; i < 3; i++) frame();
+    int nobs = 0;
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, CUI_ICON_REFRESH_CW)) continue;
+        cui_id id = ui->nodes[n->parent].id;
+        assert(id == pids[0] || id == pids[1]);
+        nobs++;
+    }
+    assert(nobs == 1); /* only the commit log refresh remains */
+
     cui_destroy(ui);
-    puts("PASS: panel buttons and welcome rows keep distinct CUI ids; middle-row click opens its own folder");
+    puts("PASS: panel buttons and welcome rows keep distinct CUI ids; middle-row click opens its own folder; workspace refresh hides without a folder");
     return 0;
 }
