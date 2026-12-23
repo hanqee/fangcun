@@ -1,0 +1,62 @@
+# 任务：Agent 核心迁移到 Adam（一期：会话持久化＋结构化输出＋能力平移）
+
+状态：适配层已完成并通过 smoke（2026-12-23，macOS）；门禁②正式改写测试套件待做（决策见 docs/decisions/0002；本记录跟踪实施）
+
+## 目标、范围与验收条件
+
+- 目标：按决策 0002 将 Agent 核心迁移到 Adam 0.7.0（vendor 至 `third_party/adam`），对外 `fc_agent_*` API 与面板 UI 不变；一期交付会话持久化与结构化输出，现有流式/工具审批/图片/截断行为等价平移。
+- 范围：
+  - vendor：Adam 最小源集（云 API 核心 + 平台 net + session/json，保留 sqlite 并含 sqlite-vector＋sqlite-memory 扩展——Spike 证实会话依赖，关闭 LOCAL/VOICE/SHELL/FILESYSTEM），LICENSE 随附。
+  - 适配层：`src/agent_adam.c` 实现现有 `src/agent.h` 全部符号（工作线程跑 `adam_run`，回调转事件队列，工具回调承载审批握手，`adam_abort` 接中断）。
+  - 双后端：Makefile `AGENT_BACKEND=self|adam` 开关，自研版保留回退。
+  - 新能力：会话列表/恢复 UI（`<安装目录>/config/agent/` 存储）；结构化输出接入点。
+  - 不包含：长期记忆（二期）、插件化分发、删除自研后端。
+- 验收条件：决策 0002 的门禁①～④逐条留证据；`make` 与 `make CROSS=win` 零新增警告；既有套件不回归。
+
+## 实施记录
+
+- 2026-12-23：任务立项；决策文档 `docs/decisions/0002-agent-adam-migration.md` 完成（含 Adam 接口核实证据与两处硬约束）。未动代码。
+- 2026-12-23：Spike（门禁①）完成，位置 `.temp/adam_spike/`（临时目录，不入库）。`build.sh` 以最小源集在 macOS Intel（clang，`-DADAM_NO_LOCAL -DADAM_NO_VOICE -DADAM_NO_CURL -DADAM_NO_SHELL -DADAM_NO_FILESYSTEM`）编译 Adam 核心 15 个 `.c`＋`adam_net_apple.m`＋`adam_tts_system.m`＋sqlite3＋sqlite-vector（7 文件）＋sqlite-memory（5 文件，剔除 `dbmem-lembed.c`，加 `DBMEM_OMIT_LOCAL_ENGINE`/`DBMEM_OMIT_REMOTE_ENGINE`）；`spike.c` 六项断言＋`mock_sse.py`（本机 127.0.0.1 OpenAI 兼容 SSE，验 NSURLSession 真流式）。六项全部通过。
+- 关键发现（已回填决策 0002）：`adam_session_*` 全部绑定 `adam_memory_t*`，会话持久化需 sqlite3＋sqlite-vector＋sqlite-memory 三件套，非原假设的"仅 SQLite 单文件"；sqlite-memory 无 llama 时可编译，会话读写不需要嵌入引擎。子模块 `modules/sqlite-memory`（`359e768`）、`modules/sqlite-vector`（`44c2329`）已在 `references/adam` 内初始化（HTTP/2 故障改经 SSH insteadOf 拉取）。本机裸二进制经默认 NSURLSession 配置访问 `http://127.0.0.1` 未被 ATS 拦截；真实服务商为 HTTPS，不构成额外门禁。
+- 2026-12-23：vendor 引入 `third_party/adam/`（61 文件，约 11MB），源集与 Spike 验证集一致；记账 `third_party/adam/UPSTREAM.md`（仓库、三处锁定提交、许可、排除文件理由、编译开关、"本地补丁：无"、升级需重跑门禁①）。
+- 2026-12-23：适配层 `src/agent_adam.c`（约 560 行）完成，实现 `agent.h` 全部会话 API：工作线程语义与事件队列/工具审批握手沿用自研结构；`on_stream` 增量转 TEXT、`final_response` 兜底补发（非流式路径）保持事件等价；三个 IDE 工具定义逐字复制，工具回调内做审批条件变量握手；预算式截断在适配层原地裁剪 `adam_history_t`（公开结构，无需补丁），NOTE 保持 `trim:<n>`/`imgskip:<n>` 语义；Chat 模式经 `adam_settings_remove_tool` 摘除工具；`fc_agent_stop` 走 `adam_abort`；`fc_agent_validate` 经 Adam 单 token 请求实现。测试钩子 `fc_agent_adam_llm_hook` 注入假 LLM 免网络。
+- 2026-12-23：踩坑记录——Adam 的 `adam_settings_set_base_url`/`set_provider`/`set_instructions` 只存指针不拷贝，适配层栈上 `endpoint` 悬垂导致 smoke8 段错误（表现为 NSURL -1002 空 URL）；修复为会话结构体持有 `char endpoint[320]`。其余字段（api_key/model/system_prompt）本就存活于堆上会话结构，安全。
+- 2026-12-23：Makefile 双后端接线完成：`AGENT_BACKEND=self|adam` 切换 `$(AGENT_OBJS)` 与 `$(ADAM_LIBS)`（六个 framework＋`-lz`）；vendor 源集单独 `-w` 静默编译，不套本项目 `-Wall -Wextra` 门槛；`CROSS=win`＋`adam` 组合直接报错拦截（门禁③未过）。验证：`make AGENT_BACKEND=adam` 全量通过；默认 `make`（self）重链通过、零告警；`make CROSS=win` 零告警。`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 仍仅自研后端提供，待门禁②改写测试。
+
+## 产物清单
+
+| 路径 | 用途 | 状态 |
+| --- | --- | --- |
+| `docs/decisions/0002-agent-adam-migration.md` | 迁移决策、依据、验证门槛（含 Spike 修正） | 已完成 |
+| `tasks/0055-agent-adam-migration.md` | 本记录 | 进行中 |
+| `.temp/adam_spike/build.sh` | Spike 最小源集编译脚本（临时，不入库） | 已验证 |
+| `.temp/adam_spike/spike.c` | Spike 六项断言控制台程序（临时，不入库） | 已验证 |
+| `.temp/adam_spike/mock_sse.py` | 本机 OpenAI 兼容 SSE mock（临时，不入库） | 已验证 |
+| `third_party/adam/` | Adam 0.7.0 vendor 最小源集（含 sqlite-vector＋sqlite-memory 子集，逐字节无补丁） | 已入库待提交 |
+| `third_party/adam/UPSTREAM.md` | 第四节外部源码引入记账 | 已完成 |
+| `src/agent_adam.c` | Adam 后端适配层，实现 `agent.h` 会话 API | smoke 通过，待门禁② |
+| `Makefile` | `AGENT_BACKEND=self|adam` 双后端开关＋adam 源集规则＋Windows 拦截 | 已验证三端构建 |
+| `.temp/adam_spike/build_smoke.sh` | 适配层 smoke 构建脚本（临时，不入库） | 已验证 |
+| `.temp/adam_spike/smoke_fc.c` | 8 项端到端断言（工具审批/拒绝/Chat 无工具/附件 imgskip/stop 收尾/trim NOTE/validate/真 SSE 流式）（临时，不入库） | 已验证 |
+
+## 验证结果
+
+| 验收项 | 方法与环境 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| 决策文档与代码事实一致 | 撰写时逐条核实 adam.h/adam.c/Makefile（行号见文档参考节） | 通过 | 2026-12-23 核实记录 |
+| Spike 门禁① | macOS Intel 控制台程序 `.temp/adam_spike/spike`，六项断言（工具循环/run_json/attach/abort/会话存取/真流式 SSE），流式经本机 `mock_sse.py` | 通过（6/6） | 输出 `spike1..spike6: OK`＋`all six gates passed`；会话项实测证明依赖 sqlite-vector＋sqlite-memory，已回填 0002 |
+| 适配层 smoke | macOS Intel，`.temp/adam_spike/smoke_fc`：经真实 `fc_agent_*` API 的 8 项断言（前 7 项经 `fc_agent_adam_llm_hook` 免网络，第 8 项真 HTTP SSE） | 通过（8/8） | 输出 `smoke1..smoke8: OK`＋`agent_adam smoke: all passed`；曾暴露 base_url 悬垂指针 bug 并修复 |
+| 三端构建 | `make AGENT_BACKEND=adam`／默认 `make`／`make CROSS=win`，macOS Intel llvm-mingw 交叉 | 通过 | adam 全量链接成功；self 与 win 零新增告警；`CROSS=win AGENT_BACKEND=adam` 按预期报错 |
+| GUI 面板实测（adam 后端） | 未启动带界面的方寸C 验证 Agent 面板 | 未执行 | 属门禁④范围，待真机回归 |
+| 其余门禁②～④ | 见决策 0002 | 未执行 | |
+
+## 遗留问题与下一步
+
+- 适配层已搭通并通过 smoke；下一步为门禁②：把 `agent_test`/`agent_img_test` 在 Adam 后端语义下改写（经 `fc_agent_adam_llm_hook`），`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 保持自研后端专属或迁移等价物。
+- vendor 时源集需含 sqlite-vector＋sqlite-memory（去 lembed），Windows 侧需验证两扩展的 llvm-mingw 交叉编译（并入门禁③）。
+- 截断策略已定案：`adam_history_t` 为公开透明结构，适配层原地裁剪、无需本地补丁（原 0002 硬约束 2 已在 Spike 后更正）。
+- 二期（记忆）与自研后端退役时机另行决策。
+
+## 外部参考（如适用）
+
+- sqliteai/adam（<https://github.com/sqliteai/adam>），提交 `d1b1d19`（0.7.0），MIT；子模块 sqlite-memory `359e768`、sqlite-vector `44c2329`（各自 LICENSE.md 随附）；sqlite3 amalgamation 公有领域声明随文件头。当前状态：**引入外部内容**——最小源集已 vendor 至 `third_party/adam`（逐字节拷贝、无本地补丁），记账见 `third_party/adam/UPSTREAM.md`。
