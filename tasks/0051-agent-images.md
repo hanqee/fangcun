@@ -57,6 +57,8 @@
 - gif/webp 无缩略图预览（stb 只编入 PNG/JPEG，结论已由配置核实，无需再真机验证），以图标卡片呈现；wire 发送四类全支持，服务商不接受时按 HTTP 错误原样提示。
 - Windows 下 `stat()` 走窄字符 API，含中文路径的 4MB 大小前置校验可能失效——仅软校验，发送时 worker 用 UTF-8 `fopen` 复核大小与魔数，不受影响。
 
+- 2026-12-23：按职责分三组提交并推送三远程（GitHub/Gitee/GitCode 均 `c6c0fec..e0c7568` 快进成功）：`ae004bd` feat(agent) 核心与测试、`7775d5b` feat(ide) 面板 UI 与文案、`e0c7568` docs(tasks) 本记录。工作区无遗留未提交项；GUI 端到端仍待 Windows 真机实测。
+
 ## 外部参考（如适用）
 
 - 无外部源码引入。交互形态参考 Qoder 聊天输入（附件卡片式，非文字流内嵌），属产品体验参考。
