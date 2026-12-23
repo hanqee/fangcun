@@ -1610,11 +1610,17 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
             cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
                 const char *modes[2] = { "Chat", "Agent" };
                 int m = a->agent_mode;
-                if (cui_select(ui, "agent-mode-pick", modes, 2, &m)) {
+                if (cui_select(ui, "agent-mode-pick", modes, 2, &m,
+                               .disabled = a->preferences.model_count <= 0)) {
                     a->agent_mode = m;
                     fc_agent_set_mode(a->agent, m == 1);
                 }
-                if (can_chat) {
+                if (a->preferences.model_count <= 0) {
+                    /* no model configured: gray placeholder, picker disabled */
+                    int none = -1;
+                    cui_select(ui, "agent-model-pick", NULL, 0, &none,
+                               .placeholder = T(a, UI_AGENT_MODEL_NONE), .disabled = true);
+                } else {
                     const char *names[FC_MODEL_MAX];
                     for (int i = 0; i < a->preferences.model_count; i++)
                         names[i] = a->preferences.models[i].name;
