@@ -40,6 +40,8 @@ typedef struct {
     char tool[64];            /* kind 2: tool name */
     char args[FC_AGENT_ARGS_MAX]; /* kind 2: JSON arguments */
     bool pending;             /* kind 2: awaiting approve/reject */
+    char imgs[FC_AGENT_ATTACH_MAX][FC_PATH_CAP]; /* kind 0: attached image paths */
+    int img_count;            /* kind 0: attached image count */
 } agent_block;
 
 typedef struct {
@@ -126,6 +128,12 @@ typedef struct {
     bool agent_busy;               /* a turn is in flight */
     int agent_block_count;
     agent_block agent_blocks[FC_AGENT_BLOCK_MAX];
+    char agent_attach[FC_AGENT_ATTACH_MAX][FC_PATH_CAP]; /* staged image paths, send 时并入消息 */
+    int agent_attach_count;
+    char agent_attach_msg[256];  /* 拒收提示，一次显示，改动附件后清除 */
+    bool image_view_open;        /* 气泡缩略图点开放大查看 */
+    char image_view_path[FC_PATH_CAP];
+    cui_image_view image_view;   /* 查看器缩放/平移状态，打开时重置 */
     bool git_commit_dialog_open;
     char git_commit_msg[FC_GIT_MSG_MAX];
     char git_diff_path[FC_PATH_CAP]; /* selected file for diff preview */
@@ -226,7 +234,7 @@ static void about_clicked(app_state *a) {
 
 static void change_language(app_state *a, ui_language language) {
     a->preferences.language = language;
-    cui_app_set_title(NULL, language == UI_EN ? "Fangcun IDE" : "方寸 IDE");
+    cui_app_set_title(NULL, language == UI_EN ? "Fangcun C" : "方寸C");
     if (a->has_result_message)
         snprintf(a->message, sizeof a->message, "%s", ui_result_text(language, a->last_result));
     else if (a->message[0] && a->last_message_key != UI_TEXT_COUNT) {
@@ -1216,17 +1224,177 @@ static fc_agent_session *agent_session(app_state *a) {
     return a->agent;
 }
 
+static void agent_clear_attachments(app_state *a);
+
 static void agent_send_message(app_state *a) {
     if (a->agent_busy) return;
     if (a->agent_block_count >= FC_AGENT_BLOCK_MAX) return;
     fc_agent_session *s = agent_session(a);
-    if (!s || !a->agent_input[0]) return;
+    if (!s || (!a->agent_input[0] && !a->agent_attach_count)) return;
     agent_block *b = &a->agent_blocks[a->agent_block_count++];
+    memset(b, 0, sizeof *b);
     b->kind = 0;
     snprintf(b->text, sizeof b->text, "%s", a->agent_input);
     a->agent_input[0] = 0;
+    const char *paths[FC_AGENT_ATTACH_MAX];
+    b->img_count = a->agent_attach_count;
+    for (int i = 0; i < b->img_count; i++) {
+        snprintf(b->imgs[i], sizeof b->imgs[i], "%s", a->agent_attach[i]);
+        paths[i] = b->imgs[i];
+    }
+    agent_clear_attachments(a);
     a->agent_busy = true;
-    fc_agent_send(s, b->text);
+    fc_agent_send_attach(s, b->text, paths, b->img_count);
+}
+
+/* 附件缩略图纹理缓存：按路径查找；窗口重建后旧 cui_ctx 的纹理 ID 已失效，
+   不尝试销毁，直接重载。tex 为 0 也算命中（缓存失败），坏文件不会逐帧重解。 */
+#define FC_TEX_CACHE 48
+typedef struct {
+    char path[FC_PATH_CAP];
+    cui_ctx *ui;
+    cui_texture tex;
+    int w, h;
+} fc_tex_slot;
+static fc_tex_slot fc_tex_cache[FC_TEX_CACHE];
+static int fc_tex_next;
+
+static cui_texture fc_tex_get(cui_ctx *ui, const char *path, int *w, int *h) {
+    for (int i = 0; i < FC_TEX_CACHE; i++) {
+        fc_tex_slot *e = &fc_tex_cache[i];
+        if (e->ui == ui && e->path[0] && !strcmp(e->path, path)) {
+            if (w) *w = e->w;
+            if (h) *h = e->h;
+            return e->tex;
+        }
+    }
+    fc_tex_slot *e = &fc_tex_cache[fc_tex_next];
+    fc_tex_next = (fc_tex_next + 1) % FC_TEX_CACHE;
+    if (e->ui == ui && e->tex) cui_image_destroy(ui, e->tex);
+    int iw = 0, ih = 0;
+    cui_texture t = cui_image_load(ui, path, &iw, &ih);
+    snprintf(e->path, sizeof e->path, "%s", path);
+    e->ui = ui; e->tex = t; e->w = iw; e->h = ih;
+    if (w) *w = iw;
+    if (h) *h = ih;
+    return t;
+}
+
+/* 小写化取出扩展名；空或异常长度返回 0。 */
+static int agent_image_ext_of(const char *path, char *ext, size_t cap) {
+    const char *dot = strrchr(path, '.');
+    if (!dot) return 0;
+    size_t n = strlen(dot + 1);
+    if (!n || n >= cap) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = dot[1 + i];
+        ext[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    ext[n] = 0;
+    return 1;
+}
+
+/* 可发送的图片，与 agent 核心的魔数嗅探一致（服务商接受的四类）。 */
+static int agent_image_ext(const char *path) {
+    char e[8];
+    if (!agent_image_ext_of(path, e, sizeof e)) return 0;
+    return !strcmp(e, "png") || !strcmp(e, "jpg") || !strcmp(e, "jpeg") ||
+           !strcmp(e, "gif") || !strcmp(e, "webp");
+}
+
+/* CUI 的 stb 只编入了 PNG/JPEG：这两类解码失败即拒收（所见即所发）；
+   gif/webp 允许以图标卡片发送，发送时由 agent 核心魔数复核。 */
+static int agent_image_thumbable(const char *path) {
+    char e[8];
+    if (!agent_image_ext_of(path, e, sizeof e)) return 0;
+    return !strcmp(e, "png") || !strcmp(e, "jpg") || !strcmp(e, "jpeg");
+}
+
+static void agent_attach_reject(app_state *a, ui_text_key key) {
+    snprintf(a->agent_attach_msg, sizeof a->agent_attach_msg, "%s", T(a, key));
+}
+
+/* 拖放与文件对话框共用的入口：大小、去重、解码三重校验后进暂存区。
+   解码失败即拒收，保证卡片可见的图一定发得出去。 */
+static void agent_add_attachment(cui_ctx *ui, app_state *a, const char *path) {
+    if (!path || !path[0] || strlen(path) >= FC_PATH_CAP) return;
+    for (int i = 0; i < a->agent_attach_count; i++)
+        if (!strcmp(a->agent_attach[i], path)) {
+            agent_attach_reject(a, UI_AGENT_IMG_DUP);
+            return;
+        }
+    if (a->agent_attach_count >= FC_AGENT_ATTACH_MAX) {
+        agent_attach_reject(a, UI_AGENT_IMG_LIMIT);
+        return;
+    }
+    if (!agent_image_ext(path)) {
+        agent_attach_reject(a, UI_AGENT_IMG_BAD);
+        return;
+    }
+    struct stat st;
+    if (stat(path, &st) == 0 && st.st_size > FC_AGENT_IMG_MAX_BYTES) {
+        agent_attach_reject(a, UI_AGENT_IMG_TOOLARGE);
+        return;
+    }
+    /* stat 在 Windows 上可能因窄字符 API 失败；发送时 agent 核心还会复核大小。 */
+    if (agent_image_thumbable(path) && !fc_tex_get(ui, path, NULL, NULL)) {
+        agent_attach_reject(a, UI_AGENT_IMG_BAD);
+        return;
+    }
+    snprintf(a->agent_attach[a->agent_attach_count++], FC_PATH_CAP, "%s", path);
+    a->agent_attach_msg[0] = 0;
+}
+
+static void agent_remove_attachment(app_state *a, int index) {
+    if (index < 0 || index >= a->agent_attach_count) return;
+    for (int i = index; i + 1 < a->agent_attach_count; i++)
+        snprintf(a->agent_attach[i], FC_PATH_CAP, "%s", a->agent_attach[i + 1]);
+    a->agent_attach_count--;
+    a->agent_attach_msg[0] = 0;
+}
+
+static void agent_clear_attachments(app_state *a) {
+    a->agent_attach_count = 0;
+    a->agent_attach_msg[0] = 0;
+}
+
+/* CUI 每帧清空未消费的拖放；只在面板可见时接住图片文件。 */
+static void agent_consume_drops(cui_ctx *ui, app_state *a) {
+    int n = cui_dropped_file_count(ui);
+    for (int i = 0; i < n; i++)
+        agent_add_attachment(ui, a, cui_dropped_file(ui, i));
+}
+
+typedef struct { cui_texture tex; int w, h; } thumb_paint;
+
+static void thumb_paint_cb(cui_ctx *ui, cui_rect r, void *user) {
+    const thumb_paint *p = user;
+    if (!p->tex || p->w <= 0 || p->h <= 0) {
+        /* gif/webp 等无法解码预览的类型：图标占位，仍可发送与查看由核心兜底 */
+        cui_draw_icon(ui, CUI_ICON_IMAGE, r, 18, CUI_COLOR_TEXT_MUTED);
+        return;
+    }
+    float scale = r.w / (float)p->w < r.h / (float)p->h ? r.w / (float)p->w
+                                                        : r.h / (float)p->h;
+    float dw = p->w * scale, dh = p->h * scale;
+    cui_rect dst = { r.x + (r.w - dw) / 2.0f, r.y + (r.h - dh) / 2.0f, dw, dh };
+    cui_rect uv = { 0, 0, 1, 1 };
+    cui_color white = { 255, 255, 255, 255 };
+    cui_draw_image(ui, p->tex, dst, uv, CUI_CORNERS(4), white);
+}
+
+/* 卡片标签只显示文件名，过长时掐头保尾。 */
+static const char *agent_short_name(const char *path, char *buf, size_t cap) {
+    const char *base = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    size_t n = strlen(base);
+    if (n < cap) return strcpy(buf, base), buf;
+    size_t keep = cap - 2;
+    buf[0] = '.';
+    memcpy(buf + 1, base + n - keep, keep);
+    buf[1 + keep] = 0;
+    return buf;
 }
 
 /* 聊天气泡头像：圆形描边小图标。 */
@@ -1242,6 +1410,7 @@ static void chat_avatar(cui_ctx *ui, const char *icon) {
    send stay disabled until at least one model is configured. */
 static void draw_agent_panel(cui_ctx *ui, app_state *a) {
     bool can_chat = active_model(a) != NULL;
+    agent_consume_drops(ui, a);
     int got = 0; /* events drained this frame; drives auto-scroll */
     if (a->agent) {
         fc_agent_event evs[32];
@@ -1257,6 +1426,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                              "%s", evs[i].text);
                 } else if (a->agent_block_count < FC_AGENT_BLOCK_MAX) {
                     agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    memset(b, 0, sizeof *b);
                     b->kind = 1;
                     snprintf(b->text, sizeof b->text, "%s", evs[i].text);
                 }
@@ -1265,6 +1435,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
             case FC_AGENT_EV_TOOL:
                 if (a->agent_block_count < FC_AGENT_BLOCK_MAX) {
                     agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    memset(b, 0, sizeof *b);
                     b->kind = 2;
                     b->pending = true;
                     snprintf(b->tool, sizeof b->tool, "%s", evs[i].tool);
@@ -1277,18 +1448,26 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
             case FC_AGENT_EV_ERROR:
                 if (a->agent_block_count < FC_AGENT_BLOCK_MAX) {
                     agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    memset(b, 0, sizeof *b);
                     b->kind = 3;
                     snprintf(b->text, sizeof b->text, "%s", evs[i].text);
                 }
                 a->agent_busy = false;
                 break;
             case FC_AGENT_EV_NOTE: {
-                int omitted = 0;
+                int omitted = 0, skipped = 0;
                 if (a->agent_block_count < FC_AGENT_BLOCK_MAX &&
                     sscanf(evs[i].text, "trim:%d", &omitted) == 1 && omitted > 0) {
                     agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    memset(b, 0, sizeof *b);
                     b->kind = 3;
                     snprintf(b->text, sizeof b->text, T(a, UI_AGENT_TRIMMED), omitted);
+                } else if (a->agent_block_count < FC_AGENT_BLOCK_MAX &&
+                           sscanf(evs[i].text, "imgskip:%d", &skipped) == 1 && skipped > 0) {
+                    agent_block *b = &a->agent_blocks[a->agent_block_count++];
+                    memset(b, 0, sizeof *b);
+                    b->kind = 3;
+                    snprintf(b->text, sizeof b->text, T(a, UI_AGENT_IMG_SKIPPED), skipped);
                 }
                 break;
             }
@@ -1315,8 +1494,29 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                 if (b->kind == 0) {
                     cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_END,
                             .align = CUI_ALIGN_END, .gap = 6) {
-                        cui_column(ui, .border = 1, .radius = 10, .pad = 8) {
-                            cui_text(ui, b->text, .size = 13);
+                        cui_column(ui, .border = 1, .radius = 10, .pad = 8, .gap = 4) {
+                            if (b->img_count) {
+                                cui_row(ui, .gap = 4) {
+                                    for (int j = 0; j < b->img_count; j++) {
+                                        int iw = 0, ih = 0;
+                                        thumb_paint p = { fc_tex_get(ui, b->imgs[j], &iw, &ih),
+                                                          iw, ih };
+                                        char cid[48];
+                                        snprintf(cid, sizeof cid, "agent-thumb-%d-%d", i, j);
+                                        cui_canvas_result cr = cui_canvas(
+                                            ui, cid, CUI_PX(96), CUI_PX(64),
+                                            thumb_paint_cb, &p, sizeof p);
+                                        if (cr.clicked && p.tex) {
+                                            a->image_view_open = true;
+                                            a->image_view = (cui_image_view){ 0 };
+                                            snprintf(a->image_view_path,
+                                                     sizeof a->image_view_path,
+                                                     "%s", b->imgs[j]);
+                                        }
+                                    }
+                                }
+                            }
+                            if (b->text[0]) cui_text(ui, b->text, .size = 13);
                         }
                         chat_avatar(ui, CUI_ICON_USER);
                     }
@@ -1368,9 +1568,42 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
             }
         }
         if (got > 0) cui_scroll_to(ui, "agent-scroll", 1e9f);
-        /* 输入卡片：上沿多行输入，下沿模型选择 + 发送，向通用 Agent 对话布局靠拢。 */
+        /* 输入卡片：上沿多行输入，下沿模式/模型/附图/发送，向通用 Agent 对话布局靠拢。
+           暂存的图片以缩略图卡片呈现，可直接删除；拖放与“+ 图片”共用同一校验入口。 */
         cui_column(ui, .id = "agent-input-card", .width = CUI_FILL, .gap = 6,
                    .pad = 8, .border = 1, .radius = 8) {
+            if (a->agent_attach_count) {
+                cui_row(ui, .width = CUI_FILL, .gap = 6) {
+                    for (int i = 0; i < a->agent_attach_count; i++) {
+                        char namebuf[24];
+                        cui_column(ui, .border = 1, .radius = 6, .pad = 4, .gap = 2,
+                                   .width = CUI_PX(110)) {
+                            cui_texture t = fc_tex_get(ui, a->agent_attach[i], NULL, NULL);
+                            if (t) {
+                                cui_image(ui, t, .width = CUI_PX(102), .height = CUI_PX(58),
+                                          .radius = 4);
+                            } else {
+                                cui_column(ui, .width = CUI_PX(102), .height = CUI_PX(58),
+                                           .align = CUI_ALIGN_CENTER,
+                                           .justify = CUI_JUSTIFY_CENTER) {
+                                    cui_text(ui, CUI_ICON_IMAGE, .size = 20);
+                                }
+                            }
+                            cui_row(ui, .width = CUI_FILL, .gap = 2,
+                                    .align = CUI_ALIGN_CENTER) {
+                                cui_text(ui, agent_short_name(a->agent_attach[i], namebuf,
+                                                              sizeof namebuf),
+                                         .size = 10);
+                                if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_CANCEL)))
+                                    agent_remove_attachment(a, i);
+                            }
+                        }
+                    }
+                }
+            }
+            if (a->agent_attach_msg[0])
+                cui_text_ex(ui, a->agent_attach_msg, &(cui_text_opts){
+                    .size = 12.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
             cui_input(ui, "agent-input", a->agent_input, sizeof a->agent_input,
                       .placeholder = T(a, UI_AGENT_INPUT), .height = 30,
                       .disabled = !can_chat);
@@ -1397,6 +1630,17 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                             a->agent_model_sel = sel;
                         }
                     }
+                }
+                if (cui_button(ui, T(a, UI_AGENT_IMG_ADD), .size = CUI_SIZE_SM,
+                               .icon = CUI_ICON_IMAGE, .tooltip = T(a, UI_AGENT_IMG_HINT),
+                               .disabled = !can_chat || a->agent_busy ||
+                                           a->agent_attach_count >= FC_AGENT_ATTACH_MAX)) {
+                    char path[FC_PATH_CAP] = "";
+                    if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                            .kind = CUI_FILE_OPEN, .title = T(a, UI_AGENT_IMG_VIEW),
+                            .filter_name = "Images", .filter = "png;jpg;jpeg;gif;webp" },
+                            path, sizeof path))
+                        agent_add_attachment(ui, a, path);
                 }
                 cui_spacer(ui);
                 if (cui_button(ui, T(a, UI_AGENT_SEND), .size = CUI_SIZE_SM,
@@ -1513,7 +1757,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
                 cui_icon(ui, CUI_ICON_CODE, 26.0f, CUI_COLOR_ACCENT);
                 cui_column(ui, .gap = 0) {
-                    cui_heading(ui, a->preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE", 3);
+                    cui_heading(ui, a->preferences.language == UI_EN ? "Fangcun C" : "方寸C", 3);
                     cui_muted(ui, T(a, UI_WELCOME_TAGLINE));
                 }
             }
@@ -1960,7 +2204,7 @@ static int fangcun_main(void) {
         cui_window_placement wpl;
         compute_window_geometry(&wpl, 960, 640, 640, 420);
         cui_app *wapp = cui_app_create(&(cui_app_desc){
-            .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
+            .title = state.preferences.language == UI_EN ? "Fangcun C" : "方寸C",
             .placement = &wpl,
             .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
             .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -1988,7 +2232,7 @@ static int fangcun_main(void) {
     compute_window_geometry(&placement, 1200, 780, 800, 500);
 
     app = cui_app_create(&(cui_app_desc){
-        .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
+        .title = state.preferences.language == UI_EN ? "Fangcun C" : "方寸C",
         .placement = &placement,
         .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
         .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -2014,7 +2258,7 @@ static int fangcun_main(void) {
             if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
 #endif
             cui_app *new_app = cui_app_create(&(cui_app_desc){
-                .title = state.preferences.language == UI_EN ? "Fangcun IDE" : "方寸 IDE",
+                .title = state.preferences.language == UI_EN ? "Fangcun C" : "方寸C",
                 .placement = &placement,
                 .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
                 .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -2543,6 +2787,17 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                .loading = state.clone_job != NULL))
                     welcome_start_clone(&state);
             }
+        }
+        /* 气泡缩略图点开：CUI 现成的可缩放平移图片查看器。 */
+        cui_dialog(ui, T(&state, UI_AGENT_IMG_VIEW), &state.image_view_open,
+                   .width = 680, .persistent = true) {
+            int iw = 0, ih = 0;
+            cui_texture tex = fc_tex_get(ui, state.image_view_path, &iw, &ih);
+            if (tex)
+                cui_image_viewer_ex(ui, "agent-image-viewer", tex, iw, ih,
+                                    &state.image_view, NULL);
+            else
+                cui_muted(ui, T(&state, UI_AGENT_IMG_BAD));
         }
         cui_dialog(ui, T(&state, UI_CLOSE_TITLE), &state.confirm_close,
                    .description = T(&state, UI_CLOSE_DESC)) {
@@ -3147,6 +3402,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         state.agent_busy = false;
                         state.agent_model_sel = state.dialog_default;
                         state.agent_block_count = 0;
+                        agent_clear_attachments(&state);
                         state.options_dialog_open = false;
                     }
                 }

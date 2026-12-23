@@ -104,7 +104,11 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "错误", "警告", "信息", "调试", "打开日志位置", "关闭开发者模式",
     "Markdown 文件", "未命名 Markdown",
     "创建未命名的 Markdown 标签页，适合写笔记、README 与说明文档；保存时再选择位置。",
-    "预览"
+    "预览",
+    "+ 图片", "支持拖入或添加图片（png/jpg/gif/webp，单张不超过 4MB，最多 3 张）",
+    "每条消息最多 3 张图片", "图片超过 4MB 上限",
+    "无法作为图片读取（格式不支持或文件损坏）", "这张图片已经附加过了",
+    "%d 张图片读取失败，已跳过", "查看图片"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -194,7 +198,11 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Error", "Warn", "Info", "Debug", "Open Log Folder", "Disable developer mode",
     "Markdown file", "Untitled Markdown",
     "An untitled Markdown tab for notes, READMEs and documentation; pick a location when saving.",
-    "Preview"
+    "Preview",
+    "+ Image", "Drop or add image files (png/jpg/gif/webp, up to 4MB each, max 3)",
+    "Up to 3 images per message", "Image exceeds the 4MB limit",
+    "Cannot be read as an image (unsupported or corrupt)", "This image is already attached",
+    "Skipped %d unreadable image(s)", "View Image"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
