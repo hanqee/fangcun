@@ -1,8 +1,38 @@
 # Minimal prototype build. CUI 1.5.0 amalgamation is pinned in third_party/cui.
 CROSS ?=
+# Agent 后端：self＝自研 src/agent.c；adam＝src/agent_adam.c＋vendor 的 Adam。
+# Windows 尚未过决策 0002 门禁③（curl＋mbedTLS 交叉构建），adam 后端仅限本机平台。
+AGENT_BACKEND ?= self
+ifeq ($(AGENT_BACKEND),adam)
+ifeq ($(CROSS),win)
+$(error AGENT_BACKEND=adam 暂不支持 Windows（决策 0002 门禁③ curl＋mbedTLS 交叉构建未过），CROSS=win 请用自研后端)
+endif
+endif
 CC = clang
 CFLAGS = -std=c99 -O2 -Wall -Wextra
 CUI = third_party/cui
+ADAM = third_party/adam
+
+# Adam vendor 源集与开关（与门禁① Spike 验证集一致；仅 AGENT_BACKEND=adam 使用）
+ADAM_CORE = arena adam adam_json adam_http adam_stream adam_voice adam_audio \
+            adam_session adam_local adam_stt_local adam_memory adam_evolve \
+            adam_research adam_tools adam_cache
+ADAM_M = adam_net_apple adam_tts_system
+ADAM_VEC = sqlite-vector distance-cpu distance-neon distance-avx2 distance-avx512 distance-sse2 distance-rvv
+ADAM_MEM = sqlite-memory dbmem-utils dbmem-parser dbmem-search md4c
+ADAM_CFLAGS = -std=gnu11 -O2 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE -D_DARWIN_C_SOURCE=1 \
+              -DADAM_NO_LOCAL -DADAM_NO_VOICE -DADAM_NO_CURL -DADAM_NO_SHELL -DADAM_NO_FILESYSTEM
+ADAM_INC = -I$(ADAM)/src -I$(ADAM)/modules/sqlite -I$(ADAM)/modules/sqlite-memory/src \
+           -I$(ADAM)/modules/sqlite-vector/src -I$(ADAM)/modules/sqlite-vector/libs
+ADAM_EXT = -DSQLITE_CORE -DDBMEM_OMIT_REMOTE_ENGINE -DDBMEM_OMIT_LOCAL_ENGINE
+# vendor 第三方源不套用本项目 -Wall -Wextra 门槛，单独静默编译
+ADAMW = -w
+ADAM_OBJS = $(ADAM_CORE:%=$(BUILD)/adam/%.o) $(ADAM_M:%=$(BUILD)/adam/%.o) \
+            $(BUILD)/adam/sqlite3.o $(ADAM_VEC:%=$(BUILD)/adam/vec_%.o) $(ADAM_MEM:%=$(BUILD)/adam/mem_%.o)
+AGENT_OBJS = $(if $(filter adam,$(AGENT_BACKEND)),$(BUILD)/agent_adam.o $(ADAM_OBJS),$(BUILD)/agent.o)
+ADAM_LIBS = $(if $(filter adam,$(AGENT_BACKEND)),-framework Foundation -framework AVFoundation \
+            -framework CoreAudio -framework AudioToolbox -framework Security \
+            -framework SystemConfiguration -lz)
 BUILD = $(if $(CROSS),build/win,build)
 SARASA = SarasaFixedSC-TTF-1.0.44/SarasaFixedSC-Regular.ttf
 SARASA_LICENSE = assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
@@ -77,14 +107,38 @@ $(BUILD)/cJSON.o: third_party/cjson/cJSON.c third_party/cjson/cJSON.h third_part
 $(BUILD)/agent.o: src/log.h src/agent.c src/agent.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -Ithird_party/cjson -pthread -c src/agent.c -o $@
 
+# Adam 后端适配层＋vendor 对象（AGENT_BACKEND=adam）
+$(BUILD)/agent_adam.o: src/agent_adam.c src/agent.h src/single_file.h $(ADAM)/src/adam.h $(ADAM)/src/arena.h | $(BUILD)
+	$(CC) $(ADAM_CFLAGS) $(ADAM_INC) -Wall -Wextra -Isrc -Ithird_party/cjson -c src/agent_adam.c -o $@
+
+$(BUILD)/adam/%.o: $(ADAM)/src/%.c | $(BUILD)
+	mkdir -p $(BUILD)/adam
+	$(CC) $(ADAM_CFLAGS) $(ADAMW) $(ADAM_INC) -c $< -o $@
+
+$(BUILD)/adam/%.o: $(ADAM)/src/%.m | $(BUILD)
+	mkdir -p $(BUILD)/adam
+	$(CC) $(ADAM_CFLAGS) $(ADAMW) $(ADAM_INC) -c $< -o $@
+
+$(BUILD)/adam/sqlite3.o: $(ADAM)/modules/sqlite/sqlite3.c | $(BUILD)
+	mkdir -p $(BUILD)/adam
+	$(CC) -O2 $(ADAMW) -I$(ADAM)/modules/sqlite -c $< -o $@
+
+$(BUILD)/adam/vec_%.o: $(ADAM)/modules/sqlite-vector/src/%.c | $(BUILD)
+	mkdir -p $(BUILD)/adam
+	$(CC) $(ADAM_CFLAGS) $(ADAM_EXT) $(ADAMW) $(ADAM_INC) -c $< -o $@
+
+$(BUILD)/adam/mem_%.o: $(ADAM)/modules/sqlite-memory/src/%.c | $(BUILD)
+	mkdir -p $(BUILD)/adam
+	$(CC) $(ADAM_CFLAGS) $(ADAM_EXT) $(ADAMW) $(ADAM_INC) -c $< -o $@
+
 $(BUILD)/git.o: src/log.h src/git.c src/git.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -pthread -c src/git.c -o $@
 
 $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/workspace_state.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/workspace_state.o $(BUILD)/cJSON.o $(BUILD)/cui.o
-	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:
 	rm -rf build build/win
