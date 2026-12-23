@@ -404,6 +404,29 @@ static void open_workspace(app_state *a, const char *path) {
     apply_workspace(a, path);
 }
 
+static bool path_is_dir(const char *p) {
+#ifdef _WIN32
+    wchar_t *w = fc_wide(p);
+    DWORD attrs = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    free(w);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    struct stat st;
+    return !stat(p, &st) && S_ISDIR(st.st_mode);
+#endif
+}
+
+/* “启动时打开上次项目”：开启设置且最近列表首项仍是现存目录时直接打开并
+   返回 true；否则返回 false，由启动流程回退欢迎页（不改动最近列表）。 */
+static bool startup_open_last_project(app_state *a) {
+    if (!a->preferences.open_last_project || a->preferences.recent_count <= 0) return false;
+    char path[FC_PATH_CAP];
+    snprintf(path, sizeof path, "%s", a->preferences.recent_folders[0]);
+    if (!path[0] || !path_is_dir(path)) return false;
+    open_workspace(a, path);
+    return true;
+}
+
 static void open_path(app_state *a, const char *path) {
     a->welcome_page = false;
     for (int i = 0; i < a->count; i++) {
@@ -2526,6 +2549,9 @@ static int fangcun_main(void) {
             state.git_log_visible = true;
         }
         if (getenv("FC_SMOKE_CLOSE_FOLDER")) close_folder(&state);
+    } else if (startup_open_last_project(&state)) {
+        /* 设置允许且上次项目仍存在：跳过欢迎窗口，直接进入主界面。 */
+        state.welcome_page = false;
     } else {
         cui_window_placement wpl;
         compute_window_geometry(&wpl, 960, 640, 640, 420);
@@ -3305,6 +3331,16 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                 .labels = zoom_labels) & CUI_WELL_CHANGED) {
                                 set_text_zoom(&state, ui, state.preferences.text_zoom);
                                 persist_preferences(&state);
+                            }
+                            cui_text_ex(ui, T(&state, UI_SECTION_STARTUP),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            {
+                                bool olp = state.preferences.open_last_project != 0;
+                                if (cui_switch(ui, T(&state, UI_OPEN_LAST_PROJECT), &olp)) {
+                                    state.preferences.open_last_project = olp;
+                                    persist_preferences(&state);
+                                }
                             }
                         } else if (state.options_page == 1) {
                             cui_text_ex(ui, T(&state, UI_TOOLCHAIN_HINT),

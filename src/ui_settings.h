@@ -33,7 +33,7 @@ typedef struct {
     char recent_folders[FC_RECENT_MAX][FC_PATH_CAP];
     int recent_count;
     /* v8: editor behavior */
-    int open_last_project;    /* reserved: startup always shows the welcome page */
+    int open_last_project;    /* reopen the most recent folder at startup when it still exists */
     int default_encoding;     /* fc_encoding: 0 UTF-8, 1 GBK */
     int default_eol;          /* fc_eol: 0 LF, 1 CRLF */
     int show_line_numbers;    /* 1: editor gutter (default) */
@@ -136,7 +136,7 @@ typedef enum {
     UI_AGENT_SESSION_SAVE, UI_AGENT_SESSION_NEW, UI_AGENT_SESSIONS,
     UI_AGENT_SESSION_DEL, UI_AGENT_SESSION_SAVED, UI_AGENT_SESSION_RESTORED,
     UI_AGENT_SESSION_DELETED, UI_AGENT_SESSION_UNSUPPORTED, UI_AGENT_SESSION_FAIL,
-    UI_REFRESH_WORKSPACE,
+    UI_REFRESH_WORKSPACE, UI_SECTION_STARTUP,
     UI_TEXT_COUNT
 } ui_text_key;
 
