@@ -1300,3 +1300,27 @@ void fc_agent_destroy(fc_agent_session *s) {
     pthread_cond_destroy(&s->done_cond);
     free(s);
 }
+
+/* ---------- 会话持久化：仅 Adam 后端提供（决策 0002），自研后端一律不支持 ---------- */
+fc_agent_store *fc_agent_store_open(void) { return NULL; }
+void fc_agent_store_close(fc_agent_store *st) { (void)st; }
+int fc_agent_store_save(fc_agent_store *st, fc_agent_session *s,
+                        char *id, size_t id_cap, const char *title) {
+    (void)st; (void)s; (void)id; (void)id_cap; (void)title; return 0;
+}
+int fc_agent_store_load(fc_agent_store *st, fc_agent_session *s, const char *id) {
+    (void)st; (void)s; (void)id; return 0;
+}
+int fc_agent_store_remove(fc_agent_store *st, const char *id) {
+    (void)st; (void)id; return 0;
+}
+int fc_agent_store_list(fc_agent_store *st, char ***ids, char ***titles) {
+    (void)st;
+    if (ids) *ids = NULL;
+    if (titles) *titles = NULL;
+    return -1;
+}
+void fc_agent_store_list_free(char **ids, char **titles, int count) {
+    (void)ids; (void)titles; (void)count;
+}
+char *fc_agent_history_json(fc_agent_session *s) { (void)s; return NULL; }

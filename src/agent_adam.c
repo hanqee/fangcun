@@ -8,11 +8,15 @@
 #include "agent.h"
 #include "adam.h"
 #include "arena.h"
+#include "toolchain.h"
+#include "cJSON.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define FC_AGENT_QUEUE_MAX 256
 #define FC_AGENT_DEF_COUNT 3
@@ -661,4 +665,296 @@ void fc_agent_check_free(fc_agent_check *c) {
     if (!c) return;
     if (c->done) free(c);
     else c->orphaned = 1;
+}
+
+/* ---------- 会话持久化（决策 0002 一期） ----------
+   历史落在 Adam 记忆库 sessions.db 的 sessions/messages 表；标题与模型名不在
+   Adam 表结构里，另记同目录 index.json。Adam 契约：load 会把 system 轮转写成
+   user，且存的是 identity＋instructions 组合文本、无法按原文剥离，因此 save
+   前先摘掉头部 SYSTEM 轮（跑完这轮后它由 adam_run 注入），恢复后由会话自身的
+   instructions 再注入，不会重复堆积。图片附件不落库（表无 attachments 列），
+   恢复的会话不含图，与 agent.h 注释一致。 */
+
+struct fc_agent_store {
+    adam_memory_t *mem;
+    char index_path[FC_PATH_CAP + 16];
+};
+
+#define FC_STORE_ID_CAP 40
+#define FC_AGENT_SEP "/"
+#ifdef _WIN32
+#undef FC_AGENT_SEP
+#define FC_AGENT_SEP "\\"
+#endif
+
+static int fc_store_ensure_dir(const char *dir) {
+#ifdef _WIN32 /* adam 后端 Windows 侧归门禁③，宽字符路径届时一并核 */
+    return _mkdir(dir) == 0 || errno == EEXIST;
+#else
+    return mkdir(dir, 0700) == 0 || errno == EEXIST;
+#endif
+}
+
+static char *fc_file_read(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long n = ftell(f);
+    if (n < 0) { fclose(f); return NULL; }
+    rewind(f);
+    char *buf = malloc((size_t)n + 1);
+    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        free(buf); fclose(f); return NULL;
+    }
+    buf[n] = 0;
+    fclose(f);
+    if (len) *len = (size_t)n;
+    return buf;
+}
+
+static int fc_file_write(const char *path, const char *data) {
+    char tmp[FC_PATH_CAP + 24];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    int ok = fwrite(data, 1, strlen(data), f) == strlen(data);
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(tmp); return 0; }
+    remove(path); /* rename 不覆盖已存在文件（Windows） */
+    return rename(tmp, path) == 0;
+}
+
+/* index.json：{"sessions":[{"id":"..","title":"..","model":".."}..]} */
+static cJSON *fc_index_load(const fc_agent_store *st) {
+    size_t len = 0;
+    char *txt = fc_file_read(st->index_path, &len);
+    cJSON *root = txt ? cJSON_Parse(txt) : NULL;
+    free(txt);
+    if (!root || !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        root = cJSON_CreateObject();
+    }
+    if (!cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(root, "sessions"))) {
+        cJSON_DeleteItemFromObjectCaseSensitive(root, "sessions"); /* 丢坏值 */
+        cJSON_AddItemToObject(root, "sessions", cJSON_CreateArray());
+    }
+    return root;
+}
+
+static void fc_index_flush(const fc_agent_store *st, cJSON *root) {
+    char *txt = cJSON_PrintUnformatted(root);
+    if (txt) {
+        fc_file_write(st->index_path, txt);
+        cJSON_free(txt);
+    }
+}
+
+static void fc_index_upsert(const fc_agent_store *st, const char *id,
+                            const char *title, const char *model) {
+    cJSON *root = fc_index_load(st);
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "sessions");
+    cJSON *hit = NULL;
+    cJSON *it;
+    cJSON_ArrayForEach(it, arr) {
+        const cJSON *iid = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (iid && cJSON_IsString(iid) && !strcmp(iid->valuestring, id)) { hit = it; break; }
+    }
+    if (!hit) {
+        hit = cJSON_CreateObject();
+        cJSON_AddItemToObject(hit, "id", cJSON_CreateString(id));
+        cJSON_InsertItemInArray(arr, 0, hit); /* 新记录靠前，列表按更新排序兜底 */
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(hit, "title");
+    cJSON_AddItemToObject(hit, "title", cJSON_CreateString(title ? title : ""));
+    cJSON_DeleteItemFromObjectCaseSensitive(hit, "model");
+    cJSON_AddItemToObject(hit, "model", cJSON_CreateString(model ? model : ""));
+    fc_index_flush(st, root);
+    cJSON_Delete(root);
+}
+
+static void fc_index_drop(const fc_agent_store *st, const char *id) {
+    cJSON *root = fc_index_load(st);
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "sessions");
+    int idx = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, arr) {
+        const cJSON *iid = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (iid && cJSON_IsString(iid) && !strcmp(iid->valuestring, id)) {
+            cJSON_DeleteItemFromArray(arr, idx);
+            break;
+        }
+        idx++;
+    }
+    fc_index_flush(st, root);
+    cJSON_Delete(root);
+}
+
+/* 从历史里取首条用户消息做标题（按 cap UTF-8 安全截断） */
+static void fc_first_user_title(const adam_history_t *h, char *out, size_t cap) {
+    out[0] = 0;
+    for (size_t i = 0; i < h->count; i++) {
+        const adam_message_t *m = &h->items[i];
+        if (m->role != ADAM_ROLE_USER || !m->content || !m->content[0]) continue;
+        size_t n = strlen(m->content);
+        if (n >= cap) {
+            n = cap - 1;
+            while (n > 0 && ((unsigned char)m->content[n] & 0xC0) == 0x80) n--; /* 回退到字符边界 */
+        }
+        memcpy(out, m->content, n);
+        out[n] = 0;
+        return;
+    }
+}
+
+fc_agent_store *fc_agent_store_open(void) {
+    char install[FC_PATH_CAP];
+    if (!fc_install_dir(install, sizeof install)) return NULL;
+    char dir[FC_PATH_CAP];
+    int n = snprintf(dir, sizeof dir, "%sconfig", install);
+    if (n < 0 || (size_t)n >= sizeof dir) return NULL;
+    if (!fc_store_ensure_dir(dir)) return 0;
+    n = snprintf(dir, sizeof dir, "%sconfig" FC_AGENT_SEP "agent", install);
+    if (n < 0 || (size_t)n >= sizeof dir) return NULL;
+    if (!fc_store_ensure_dir(dir)) return NULL;
+    fc_agent_store *st = calloc(1, sizeof *st);
+    if (!st) return NULL;
+    snprintf(st->index_path, sizeof st->index_path, "%s" FC_AGENT_SEP "index.json", dir);
+    char db[FC_PATH_CAP + 16];
+    snprintf(db, sizeof db, "%s" FC_AGENT_SEP "sessions.db", dir);
+    st->mem = adam_memory_open(db);
+    if (!st->mem) { free(st); return NULL; }
+    return st;
+}
+
+void fc_agent_store_close(fc_agent_store *st) {
+    if (!st) return;
+    if (st->mem) adam_memory_close(st->mem);
+    free(st);
+}
+
+int fc_agent_store_save(fc_agent_store *st, fc_agent_session *s,
+                        char *id, size_t id_cap, const char *title) {
+    if (!st || !s || !id || id_cap < FC_STORE_ID_CAP) return 0;
+    pthread_mutex_lock(&s->lock);
+    if (!id[0]) {
+        char nid[FC_STORE_ID_CAP];
+        if (adam_session_create(st->mem, nid, sizeof nid) != ADAM_OK) {
+            pthread_mutex_unlock(&s->lock);
+            return 0;
+        }
+        snprintf(id, id_cap, "%s", nid);
+    }
+    adam_status_t r;
+    adam_message_t sys_saved;
+    int sys_removed = 0;
+    /* Adam 会把 SYSTEM 轮持久化为 USER（adam_session.c load 映射），且存的是
+       identity＋instructions 的组合文本，恢复时无法按原文剥离。落库前先摘掉
+       头部 SYSTEM 轮，恢复后由会话自身的 system_prompt 顶回去。 */
+    if (s->h->count > 0 && s->h->items[0].role == ADAM_ROLE_SYSTEM) {
+        sys_saved = s->h->items[0];
+        memmove(&s->h->items[0], &s->h->items[1],
+                (s->h->count - 1) * sizeof(adam_message_t));
+        s->h->count--;
+        sys_removed = 1;
+    }
+    r = adam_session_save(st->mem, id, s->h);
+    if (sys_removed) {
+        memmove(&s->h->items[1], &s->h->items[0],
+                s->h->count * sizeof(adam_message_t));
+        s->h->items[0] = sys_saved;
+        s->h->count++;
+    }
+    char fallback[64]; /* 与 UI 缓存/索引显示同宽：≤63 字节，杜绝二次截断断字符 */
+    if (!title || !title[0]) fc_first_user_title(s->h, fallback, sizeof fallback);
+    char model_copy[128];
+    snprintf(model_copy, sizeof model_copy, "%s", s->model);
+    pthread_mutex_unlock(&s->lock);
+    if (r != ADAM_OK) return 0;
+    fc_index_upsert(st, id, (title && title[0]) ? title : fallback, model_copy);
+    return 1;
+}
+
+int fc_agent_store_load(fc_agent_store *st, fc_agent_session *s, const char *id) {
+    if (!st || !s || !id || !id[0]) return 0;
+    pthread_mutex_lock(&s->lock);
+    /* save 端已不落 SYSTEM 轮，load 得到的是纯 user/assistant/tool 序列 */
+    adam_status_t r = adam_session_load(st->mem, id, s->h);
+    pthread_mutex_unlock(&s->lock);
+    return r == ADAM_OK;
+}
+
+int fc_agent_store_remove(fc_agent_store *st, const char *id) {
+    if (!st || !id || !id[0]) return 0;
+    if (adam_session_delete(st->mem, id) != ADAM_OK) return 0;
+    fc_index_drop(st, id);
+    return 1;
+}
+
+int fc_agent_store_list(fc_agent_store *st, char ***out_ids, char ***out_titles) {
+    if (!st || !out_ids || !out_titles) return -1;
+    char **ids = NULL;
+    size_t n = 0;
+    if (adam_session_list(st->mem, &ids, &n) != ADAM_OK) return -1;
+    if (n == 0) { *out_ids = NULL; *out_titles = NULL; return 0; }
+    char **titles = calloc(n, sizeof *titles);
+    if (!titles) {
+        for (size_t i = 0; i < n; i++) free(ids[i]);
+        free(ids);
+        return -1;
+    }
+    cJSON *root = fc_index_load(st);
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "sessions");
+    for (size_t i = 0; i < n; i++) {
+        char t[64] = "";
+        cJSON *it;
+        cJSON_ArrayForEach(it, arr) {
+            const cJSON *iid = cJSON_GetObjectItemCaseSensitive(it, "id");
+            const cJSON *itt = cJSON_GetObjectItemCaseSensitive(it, "title");
+            if (iid && cJSON_IsString(iid) && !strcmp(iid->valuestring, ids[i]) &&
+                itt && cJSON_IsString(itt)) {
+                snprintf(t, sizeof t, "%s", itt->valuestring);
+                break;
+            }
+        }
+        if (!t[0]) snprintf(t, sizeof t, "%.8s", ids[i]); /* 无索引记录时退化为 id 前缀 */
+        titles[i] = strdup(t);
+    }
+    cJSON_Delete(root);
+    *out_ids = ids;
+    *out_titles = titles;
+    return (int)n;
+}
+
+void fc_agent_store_list_free(char **ids, char **titles, int count) {
+    for (int i = 0; i < count; i++) {
+        if (ids) free(ids[i]);
+        if (titles) free(titles[i]);
+    }
+    free(ids);
+    free(titles);
+}
+
+char *fc_agent_history_json(fc_agent_session *s) {
+    if (!s) return NULL;
+    pthread_mutex_lock(&s->lock);
+    cJSON *arr = cJSON_CreateArray();
+    for (size_t i = 0; i < s->h->count; i++) {
+        const adam_message_t *m = &s->h->items[i];
+        if (m->role == ADAM_ROLE_SYSTEM || m->role == ADAM_ROLE_TOOL) continue;
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "role",
+            m->role == ADAM_ROLE_USER ? "user" : m->role == ADAM_ROLE_ASSISTANT ? "assistant" : "other");
+        cJSON_AddStringToObject(o, "text", m->content ? m->content : "");
+        if (m->role == ADAM_ROLE_ASSISTANT && m->tool_call_count > 0 && m->tool_calls) {
+            cJSON_AddStringToObject(o, "tool",
+                m->tool_calls[0].name ? m->tool_calls[0].name : "");
+            cJSON_AddStringToObject(o, "args",
+                m->tool_calls[0].arguments_json ? m->tool_calls[0].arguments_json : "");
+        }
+        cJSON_AddItemToArray(arr, o);
+    }
+    pthread_mutex_unlock(&s->lock);
+    char *out = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    return out;
 }

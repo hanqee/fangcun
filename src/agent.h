@@ -79,6 +79,32 @@ int fc_agent_image_block_test(const char *provider, const char *path,
 int fc_agent_history_count(fc_agent_session *s);
 const char *fc_agent_history_role(fc_agent_session *s, int index);
 
+/* ---------- 会话持久化（决策 0002 一期；仅 Adam 后端实现，自研后端为 stub） ----------
+   存储位置：<安装目录>/config/agent/sessions.db（Adam 记忆库，含会话表）
+   ＋同目录 index.json（方寸自维护的 id→标题/模型 索引，Adam 表结构没有标题列）。 */
+typedef struct fc_agent_store fc_agent_store;
+
+fc_agent_store *fc_agent_store_open(void);   /* 失败返回 NULL */
+void fc_agent_store_close(fc_agent_store *st);
+
+/* 把会话当前历史存到 id 之下；id 为空串时生成新 id 并写回（容量 ≥40）。
+   title 可为 NULL（索引用首条用户消息截取）。返回 1 成功。 */
+int fc_agent_store_save(fc_agent_store *st, fc_agent_session *s,
+                        char *id, size_t id_cap, const char *title);
+/* 载入会话历史替换 s 的当前历史（不含图片附件：Adam 会话表不存 attachments）。
+   返回 1 成功；会话里的 system 轮由 s 自身设置恢复，不重复堆积。 */
+int fc_agent_store_load(fc_agent_store *st, fc_agent_session *s, const char *id);
+int fc_agent_store_remove(fc_agent_store *st, const char *id);
+/* 列表按最近更新倒序。ids/titles 为 malloc 数组（titles 缺省空串），用
+   fc_agent_store_list_free 释放。返回条数，0 无会话，-1 失败。 */
+int fc_agent_store_list(fc_agent_store *st, char ***ids, char ***titles);
+void fc_agent_store_list_free(char **ids, char **titles, int count);
+/* 会话历史的 JSON 快照：malloc 出 [{"role":"user","text":"..."},
+   {"role":"assistant","text":"...","tool":"名","args":"JSON"},...]（tool 轮与
+   system 省略，assistant 仅有 tool_calls 时 text 为空串）。失败或自研后端返回
+   NULL，调用方 free。恢复会话后 UI 用它重建消息块。 */
+char *fc_agent_history_json(fc_agent_session *s);
+
 /* Map a configured base URL to the chat endpoint for the provider
    ("anthropic" or anything else = OpenAI-compatible). Returns 0 on overflow. */
 int fc_agent_endpoint(const char *base_url, const char *provider, char *out, size_t cap);
