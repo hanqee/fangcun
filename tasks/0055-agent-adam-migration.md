@@ -22,6 +22,7 @@
 - 2026-12-23：适配层 `src/agent_adam.c`（约 560 行）完成，实现 `agent.h` 全部会话 API：工作线程语义与事件队列/工具审批握手沿用自研结构；`on_stream` 增量转 TEXT、`final_response` 兜底补发（非流式路径）保持事件等价；三个 IDE 工具定义逐字复制，工具回调内做审批条件变量握手；预算式截断在适配层原地裁剪 `adam_history_t`（公开结构，无需补丁），NOTE 保持 `trim:<n>`/`imgskip:<n>` 语义；Chat 模式经 `adam_settings_remove_tool` 摘除工具；`fc_agent_stop` 走 `adam_abort`；`fc_agent_validate` 经 Adam 单 token 请求实现。测试钩子 `fc_agent_adam_llm_hook` 注入假 LLM 免网络。
 - 2026-12-23：踩坑记录——Adam 的 `adam_settings_set_base_url`/`set_provider`/`set_instructions` 只存指针不拷贝，适配层栈上 `endpoint` 悬垂导致 smoke8 段错误（表现为 NSURL -1002 空 URL）；修复为会话结构体持有 `char endpoint[320]`。其余字段（api_key/model/system_prompt）本就存活于堆上会话结构，安全。
 - 2026-12-23：Makefile 双后端接线完成：`AGENT_BACKEND=self|adam` 切换 `$(AGENT_OBJS)` 与 `$(ADAM_LIBS)`（六个 framework＋`-lz`）；vendor 源集单独 `-w` 静默编译，不套本项目 `-Wall -Wextra` 门槛；`CROSS=win`＋`adam` 组合直接报错拦截（门禁③未过）。验证：`make AGENT_BACKEND=adam` 全量通过；默认 `make`（self）重链通过、零告警；`make CROSS=win` 零告警。`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 仍仅自研后端提供，待门禁②改写测试。
+- 2026-12-23：分五组提交（`16d60c3` gitignore、`2be9021` 0039 锚点、`681bb8e` 决策 0002＋本记录、`766f730` vendor、`9f2be47` 适配层＋Makefile），并推送 origin（GitHub）、gitee、gitcode 三远程 `main`，三处均 `441668a..9f2be47` 快进成功，远端最终指针核对一致。
 
 ## 产物清单
 
