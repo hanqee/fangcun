@@ -1,6 +1,6 @@
 # 任务：Agent 核心迁移到 Adam（一期：会话持久化＋结构化输出＋能力平移）
 
-状态：适配层已完成并通过 smoke（2026-12-23，macOS）；门禁②正式改写测试套件待做（决策见 docs/decisions/0002；本记录跟踪实施）
+状态：门禁② 行为等价测试已通过（2026-12-23，`tests/agent_adam_test.c` 10/10）；待 macOS 默认切换与门禁④ GUI 回归（决策见 docs/decisions/0002；本记录跟踪实施）
 
 ## 目标、范围与验收条件
 
@@ -23,6 +23,9 @@
 - 2026-12-23：踩坑记录——Adam 的 `adam_settings_set_base_url`/`set_provider`/`set_instructions` 只存指针不拷贝，适配层栈上 `endpoint` 悬垂导致 smoke8 段错误（表现为 NSURL -1002 空 URL）；修复为会话结构体持有 `char endpoint[320]`。其余字段（api_key/model/system_prompt）本就存活于堆上会话结构，安全。
 - 2026-12-23：Makefile 双后端接线完成：`AGENT_BACKEND=self|adam` 切换 `$(AGENT_OBJS)` 与 `$(ADAM_LIBS)`（六个 framework＋`-lz`）；vendor 源集单独 `-w` 静默编译，不套本项目 `-Wall -Wextra` 门槛；`CROSS=win`＋`adam` 组合直接报错拦截（门禁③未过）。验证：`make AGENT_BACKEND=adam` 全量通过；默认 `make`（self）重链通过、零告警；`make CROSS=win` 零告警。`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 仍仅自研后端提供，待门禁②改写测试。
 - 2026-12-23：分五组提交（`16d60c3` gitignore、`2be9021` 0039 锚点、`681bb8e` 决策 0002＋本记录、`766f730` vendor、`9f2be47` 适配层＋Makefile），并推送 origin（GitHub）、gitee、gitcode 三远程 `main`，三处均 `441668a..9f2be47` 快进成功，远端最终指针核对一致。
+- 2026-12-23：门禁② 完成。新增 `tests/agent_adam_test.c`（仅 adam 后端可构建）：经 `fc_agent_adam_llm_hook` 假 LLM＋逐调用快照走真实 `fc_agent_*` API，十项断言复现既有套件语义——端点映射（与自研共用实现，断言照抄 `agent_test`）、工具批准/拒绝握手与 `system,user,assistant,tool,assistant` 历史序列、Chat 模式零工具、无 key 报错且历史不动、附件嗅探/顺序透传/`imgskip:2`/纯图成轮（`FC_AGENT_ATTACH_MAX=3` 内）、0040 截断语义（trim NOTE、system 恒首、安全头纯 user、图片平摊 1600 token 挤掉上轮）、兜底 TEXT 分片 ≤511 字节且 UTF-8 边界完整、validate 三条格式、审批挂起时 stop/destroy 不死锁。十项全过、连跑三轮无抖动；`agent_test`/`agent_img_test` 回归通过（self 后端未动）。
+- 门禁② 边界说明：`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 贴着自研内部实现（SSE 分片解析、base64 块形状、JSON 历史裁剪），Adam 下对应能力归 vendor 内部（`adam_stream` 解析＋序列化、`adam_run` 历史管理），本层不再重复覆盖；SSE 行为经真 HTTP mock（smoke8）间接验证。
+- 2026-12-23：macOS 默认后端切换为 adam（`AGENT_BACKEND ?= adam`）；`CROSS=win` 未显式指定时静默落回 self（保 `package-win` 可用），显式 `AGENT_BACKEND=adam CROSS=win` 仍报错。验证：`make` 链接走 `agent_adam.o`＋vendor 对象、零告警；`make CROSS=win -n` 无 adam 引用；adam 版 `build/fangcun` 启动存活 3 秒无崩溃（窗口内 Agent 面板操作归门禁④人工回归）。
 
 ## 产物清单
 
@@ -39,6 +42,7 @@
 | `Makefile` | `AGENT_BACKEND=self|adam` 双后端开关＋adam 源集规则＋Windows 拦截 | 已验证三端构建 |
 | `.temp/adam_spike/build_smoke.sh` | 适配层 smoke 构建脚本（临时，不入库） | 已验证 |
 | `.temp/adam_spike/smoke_fc.c` | 8 项端到端断言（工具审批/拒绝/Chat 无工具/附件 imgskip/stop 收尾/trim NOTE/validate/真 SSE 流式）（临时，不入库） | 已验证 |
+| `tests/agent_adam_test.c` | 门禁②行为等价测试（十项，仅 adam 后端构建） | 已验证 10/10 |
 
 ## 验证结果
 
@@ -47,13 +51,14 @@
 | 决策文档与代码事实一致 | 撰写时逐条核实 adam.h/adam.c/Makefile（行号见文档参考节） | 通过 | 2026-12-23 核实记录 |
 | Spike 门禁① | macOS Intel 控制台程序 `.temp/adam_spike/spike`，六项断言（工具循环/run_json/attach/abort/会话存取/真流式 SSE），流式经本机 `mock_sse.py` | 通过（6/6） | 输出 `spike1..spike6: OK`＋`all six gates passed`；会话项实测证明依赖 sqlite-vector＋sqlite-memory，已回填 0002 |
 | 适配层 smoke | macOS Intel，`.temp/adam_spike/smoke_fc`：经真实 `fc_agent_*` API 的 8 项断言（前 7 项经 `fc_agent_adam_llm_hook` 免网络，第 8 项真 HTTP SSE） | 通过（8/8） | 输出 `smoke1..smoke8: OK`＋`agent_adam smoke: all passed`；曾暴露 base_url 悬垂指针 bug 并修复 |
+| 门禁② 行为等价 | macOS Intel，`tests/agent_adam_test.c` 十项断言（假 LLM 快照＋事件流）；构建：clang `gnu11 -Wall -Wextra`＋Adam 开关集，链 `agent_adam.o`＋vendor 对象＋六 framework。自研 `agent_test`/`agent_img_test` 同步回归 | 通过（10/10，连跑三轮无抖动；self 套件通过） | `adam1..adam10: OK`＋`agent_adam_test: all assertions passed` |
 | 三端构建 | `make AGENT_BACKEND=adam`／默认 `make`／`make CROSS=win`，macOS Intel llvm-mingw 交叉 | 通过 | adam 全量链接成功；self 与 win 零新增告警；`CROSS=win AGENT_BACKEND=adam` 按预期报错 |
 | GUI 面板实测（adam 后端） | 未启动带界面的方寸C 验证 Agent 面板 | 未执行 | 属门禁④范围，待真机回归 |
-| 其余门禁②～④ | 见决策 0002 | 未执行 | |
+| 其余门禁③④（Windows 交叉、GUI 回归） | 见决策 0002 | 未执行 | |
 
 ## 遗留问题与下一步
 
-- 适配层已搭通并通过 smoke；下一步为门禁②：把 `agent_test`/`agent_img_test` 在 Adam 后端语义下改写（经 `fc_agent_adam_llm_hook`），`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 保持自研后端专属或迁移等价物。
+- 门禁② 已通过。下一步：macOS 默认切换 `AGENT_BACKEND=adam`（self 保留回退）＋门禁④ GUI 面板实测；会话持久化 UI（`adam_session_*`，`config/agent/` 存储）与结构化输出接入点随后；`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 定为自研后端专属，不再迁移。
 - vendor 时源集需含 sqlite-vector＋sqlite-memory（去 lembed），Windows 侧需验证两扩展的 llvm-mingw 交叉编译（并入门禁③）。
 - 截断策略已定案：`adam_history_t` 为公开透明结构，适配层原地裁剪、无需本地补丁（原 0002 硬约束 2 已在 Spike 后更正）。
 - 二期（记忆）与自研后端退役时机另行决策。
