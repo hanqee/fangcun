@@ -1,6 +1,6 @@
 # 任务：Agent 核心迁移到 Adam（一期：会话持久化＋结构化输出＋能力平移）
 
-状态：门禁② 行为等价测试已通过（2026-12-23，`tests/agent_adam_test.c` 10/10）；待 macOS 默认切换与门禁④ GUI 回归（决策见 docs/decisions/0002；本记录跟踪实施）
+状态：门禁② 行为等价测试已通过（2026-12-23，`tests/agent_adam_test.c` 10/10）；macOS 默认后端已切 adam；一期会话持久化（存储＋面板 UI＋`tests/agent_store_test.c` 8/8）已实现并回归通过；待门禁④ GUI 回归（决策见 docs/decisions/0002；本记录跟踪实施）
 
 ## 目标、范围与验收条件
 
@@ -26,6 +26,10 @@
 - 2026-12-23：门禁② 完成。新增 `tests/agent_adam_test.c`（仅 adam 后端可构建）：经 `fc_agent_adam_llm_hook` 假 LLM＋逐调用快照走真实 `fc_agent_*` API，十项断言复现既有套件语义——端点映射（与自研共用实现，断言照抄 `agent_test`）、工具批准/拒绝握手与 `system,user,assistant,tool,assistant` 历史序列、Chat 模式零工具、无 key 报错且历史不动、附件嗅探/顺序透传/`imgskip:2`/纯图成轮（`FC_AGENT_ATTACH_MAX=3` 内）、0040 截断语义（trim NOTE、system 恒首、安全头纯 user、图片平摊 1600 token 挤掉上轮）、兜底 TEXT 分片 ≤511 字节且 UTF-8 边界完整、validate 三条格式、审批挂起时 stop/destroy 不死锁。十项全过、连跑三轮无抖动；`agent_test`/`agent_img_test` 回归通过（self 后端未动）。
 - 门禁② 边界说明：`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 贴着自研内部实现（SSE 分片解析、base64 块形状、JSON 历史裁剪），Adam 下对应能力归 vendor 内部（`adam_stream` 解析＋序列化、`adam_run` 历史管理），本层不再重复覆盖；SSE 行为经真 HTTP mock（smoke8）间接验证。
 - 2026-12-23：macOS 默认后端切换为 adam（`AGENT_BACKEND ?= adam`）；`CROSS=win` 未显式指定时静默落回 self（保 `package-win` 可用），显式 `AGENT_BACKEND=adam CROSS=win` 仍报错。验证：`make` 链接走 `agent_adam.o`＋vendor 对象、零告警；`make CROSS=win -n` 无 adam 引用；adam 版 `build/fangcun` 启动存活 3 秒无崩溃（窗口内 Agent 面板操作归门禁④人工回归）。
+- 2026-12-23：Makefile 后端回退 bug 修复——`?=` 赋值后 `$(origin AGENT_BACKEND)` 即为 `file` 而非 `default`，导致上一条的"CROSS=win 静默落回 self"分支永不命中，裸 `make CROSS=win` 直接报错。改为在设默认值之前先记 `FC_BACKEND_ORIGIN := $(origin AGENT_BACKEND)`，据 `undefined` 判定"未显式指定"。验证四情形：裸 `CROSS=win` 落回 self（编译 `src/agent.c`）；`CROSS=win AGENT_BACKEND=adam` 命令行与环境变量两种传入均报错；`CROSS=win AGENT_BACKEND=self` 通过；`make CROSS=win` 全量链接零告警。另记踩坑：GNU make 只比对时间戳不比对命令，改 `AGENT_BACKEND` 后需 `rm build/fangcun` 强制重链；`git stash` 往返会让 `build/agent_adam.o` 比恢复后的源文件更新而跳过重编，出现"链接用了旧对象"的假象，需删 `.o` 重编。
+- 2026-12-23：一期会话持久化完成。`src/agent.h` 新增 `fc_agent_store` 八函数＋`fc_agent_history_json`；`src/agent_adam.c` 实装：`<安装目录>/config/agent/sessions.db` 走 `adam_session_*`（save 前先摘头部 SYSTEM 轮，见下），标题/模型名另记同目录 `index.json`（cJSON，新记录插数组头部），列表标题缺省回退 `%.8s` of id；`src/agent.c` 自研后端全套 stub（open 返回 NULL）。`src/main.c` Agent 面板输入卡片下新增会话行：保存会话（无会话或空对话禁用）、新会话（先尝试保存当前对话再销毁重建）、历史会话 `cui_select`（选择即恢复，恢复时以 `fc_agent_history_json` 快照重建消息块）、删除会话（仅当前对话已保存时启用）、状态行一次性提示；`agent_sid` 在模型切换与设置保存两个销毁点清空；存储句柄进程期惰性打开、退出时关闭；面板每次重新打开重扫一次列表（`agent_sess_scanned`），避免每帧查库。i18n 新增 9 个键（zh/en 同步）。
+- 关键发现（Adam 会话契约修正）：`fc_agent_start` 并不往 `s->h` 写 SYSTEM 轮，SYSTEM 是 `adam_run` 每轮按 identity＋instructions＋bootstrap 组合后注入历史的；`adam_session_save` 会把这个**组合文本**原样落库，`adam_session_load` 又把 SYSTEM 轮转写成 USER，且内容与会话的 `system_prompt` 不相等——按原文剥离的初版实现失效。定案：save 端落库前摘掉头部 SYSTEM 轮（持锁摘除、存完放回，不影响在途历史），load 端得到纯 user/assistant/tool 序列、无需剥离，恢复后由会话自身 instructions 重新注入，不重复堆积。
+- 2026-12-23：新增 `tests/agent_store_test.c`（仅 adam 后端）：假 LLM 免网络，八项断言——存储打开、保存生成 id、列表标题取首条用户消息、恢复后历史为 user,assistant 两条（验证 save 摘除生效）、`fc_agent_history_json` 快照形状（role/text，无 tool 堆积）、同 id 反复保存不增条、纯 CJK 长标题 UTF-8 完整截断（逐字符走序列，杜绝 64 字节二次截断断字符；显示宽度与派生宽度统一为 `fallback[64]`）、删除后列表消失且 load 失败。全新库与复用既有库两种前置各跑一轮，均 8/8；曾暴露测试自身缺陷——drain 预扫描 DONE 不消费导致下一会话读到残留 DONE 提前返回，修正为弹出即返回。回归：门禁②套件重链重跑 10/10；`agent_test`/`agent_img_test`（self＋stub 后端）通过；`make`（adam）与 `make CROSS=win`（self）除 git-log 面板既有 2 条 `-Wmissing-braces` 外零新增告警。GUI 会话行为欢迎页不渲染面板，`.temp` 冒烟不覆盖，归门禁④人工回归。
 
 ## 产物清单
 
@@ -38,11 +42,16 @@
 | `.temp/adam_spike/mock_sse.py` | 本机 OpenAI 兼容 SSE mock（临时，不入库） | 已验证 |
 | `third_party/adam/` | Adam 0.7.0 vendor 最小源集（含 sqlite-vector＋sqlite-memory 子集，逐字节无补丁） | 已入库待提交 |
 | `third_party/adam/UPSTREAM.md` | 第四节外部源码引入记账 | 已完成 |
-| `src/agent_adam.c` | Adam 后端适配层，实现 `agent.h` 会话 API | smoke 通过，待门禁② |
-| `Makefile` | `AGENT_BACKEND=self|adam` 双后端开关＋adam 源集规则＋Windows 拦截 | 已验证三端构建 |
+| `src/agent_adam.c` | Adam 后端适配层，实现 `agent.h` 会话 API＋会话持久化（sessions.db＋index.json） | 门禁②与 store 套件通过 |
+| `Makefile` | `AGENT_BACKEND=self|adam` 双后端开关＋adam 源集规则＋Windows 拦截（按 `FC_BACKEND_ORIGIN` 判显式） | 已验证四情形 |
 | `.temp/adam_spike/build_smoke.sh` | 适配层 smoke 构建脚本（临时，不入库） | 已验证 |
 | `.temp/adam_spike/smoke_fc.c` | 8 项端到端断言（工具审批/拒绝/Chat 无工具/附件 imgskip/stop 收尾/trim NOTE/validate/真 SSE 流式）（临时，不入库） | 已验证 |
 | `tests/agent_adam_test.c` | 门禁②行为等价测试（十项，仅 adam 后端构建） | 已验证 10/10 |
+| `tests/agent_store_test.c` | 会话持久化往返测试（八项，仅 adam 后端构建） | 已验证 8/8×2 |
+| `src/agent.h` | 新增 `fc_agent_store` 持久化 API 声明与契约注释 | 已完成 |
+| `src/agent.c` | 自研后端持久化 stub（open 返回 NULL，UI 侧提示不支持） | 已验证零告警 |
+| `src/main.c` | Agent 面板会话行（保存/新建/历史恢复/删除＋状态提示＋销毁点清 sid） | 待门禁④ GUI 回归 |
+| `src/ui_settings.h`／`src/ui_settings.c` | 会话持久化 9 个 i18n 键（zh/en） | 已完成 |
 
 ## 验证结果
 
@@ -51,14 +60,16 @@
 | 决策文档与代码事实一致 | 撰写时逐条核实 adam.h/adam.c/Makefile（行号见文档参考节） | 通过 | 2026-12-23 核实记录 |
 | Spike 门禁① | macOS Intel 控制台程序 `.temp/adam_spike/spike`，六项断言（工具循环/run_json/attach/abort/会话存取/真流式 SSE），流式经本机 `mock_sse.py` | 通过（6/6） | 输出 `spike1..spike6: OK`＋`all six gates passed`；会话项实测证明依赖 sqlite-vector＋sqlite-memory，已回填 0002 |
 | 适配层 smoke | macOS Intel，`.temp/adam_spike/smoke_fc`：经真实 `fc_agent_*` API 的 8 项断言（前 7 项经 `fc_agent_adam_llm_hook` 免网络，第 8 项真 HTTP SSE） | 通过（8/8） | 输出 `smoke1..smoke8: OK`＋`agent_adam smoke: all passed`；曾暴露 base_url 悬垂指针 bug 并修复 |
-| 门禁② 行为等价 | macOS Intel，`tests/agent_adam_test.c` 十项断言（假 LLM 快照＋事件流）；构建：clang `gnu11 -Wall -Wextra`＋Adam 开关集，链 `agent_adam.o`＋vendor 对象＋六 framework。自研 `agent_test`/`agent_img_test` 同步回归 | 通过（10/10，连跑三轮无抖动；self 套件通过） | `adam1..adam10: OK`＋`agent_adam_test: all assertions passed` |
+| 门禁② 行为等价 | macOS Intel，`tests/agent_adam_test.c` 十项断言（假 LLM 快照＋事件流）；构建：clang `gnu11 -Wall -Wextra`＋Adam 开关集，链 `agent_adam.o`＋vendor 对象＋六 framework。自研 `agent_test`/`agent_img_test` 同步回归 | 通过（10/10，连跑三轮无抖动；self 套件通过；持久化落地后重链复跑仍 10/10） | `adam1..adam10: OK`＋`agent_adam_test: all assertions passed` |
+| 会话持久化往返 | macOS Intel，`tests/agent_store_test.c` 八项断言（假 LLM 免网络；全新库与复用既有库各一轮） | 通过（8/8×2） | `store1..store8: OK`＋`agent_store_test: all assertions passed`；CJK 标题 63 字节边界完整 |
+| Windows 后端回退 | `make CROSS=win` 四情形（裸／命令行 adam／环境 adam／命令行 self）＋全量交叉链接 | 通过 | 裸 win 编 `src/agent.c`；显式 adam 报错；win 产物零新增告警（仅 git-log 面板既有 2 条 `-Wmissing-braces`） |
 | 三端构建 | `make AGENT_BACKEND=adam`／默认 `make`／`make CROSS=win`，macOS Intel llvm-mingw 交叉 | 通过 | adam 全量链接成功；self 与 win 零新增告警；`CROSS=win AGENT_BACKEND=adam` 按预期报错 |
 | GUI 面板实测（adam 后端） | 未启动带界面的方寸C 验证 Agent 面板 | 未执行 | 属门禁④范围，待真机回归 |
 | 其余门禁③④（Windows 交叉、GUI 回归） | 见决策 0002 | 未执行 | |
 
 ## 遗留问题与下一步
 
-- 门禁② 已通过。下一步：macOS 默认切换 `AGENT_BACKEND=adam`（self 保留回退）＋门禁④ GUI 面板实测；会话持久化 UI（`adam_session_*`，`config/agent/` 存储）与结构化输出接入点随后；`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 定为自研后端专属，不再迁移。
+- 门禁② 已通过；一期会话持久化已实现（存储＋面板 UI＋往返测试）。下一步：门禁④ GUI 面板人工回归（含会话行：保存→列表→恢复→删除全链路，真服务商 key）；结构化输出接入点随后。已知边界：恢复不自动切换模型（`index.json` 记录了 model 名但 UI 仍用当前选中模型，跨模型恢复仅作历史续聊）；图片附件不落库；自研后端持久化为 stub（面板提示不支持）；`fc_agent_feed_sse`/`fc_agent_image_block_test`/`fc_agent_trim_json` 定为自研后端专属，不再迁移。
 - vendor 时源集需含 sqlite-vector＋sqlite-memory（去 lembed），Windows 侧需验证两扩展的 llvm-mingw 交叉编译（并入门禁③）。
 - 截断策略已定案：`adam_history_t` 为公开透明结构，适配层原地裁剪、无需本地补丁（原 0002 硬约束 2 已在 Spike 后更正）。
 - 二期（记忆）与自研后端退役时机另行决策。
