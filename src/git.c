@@ -48,6 +48,21 @@ int fc_git_detect(const char *configured_path, char *git_path, size_t cap) {
     return 0;
 }
 
+int fc_git_check_ignored(const char *git, const char *dir, const char *path) {
+    if (!git || !git[0] || !dir || !path) return -1;
+    char output[256];
+    char *args[] = { (char *)"git", (char *)"check-ignore", (char *)"-q",
+                     (char *)"--", (char *)path, NULL };
+    int code = -1, missing = 0;
+    /* check-ignore 用退出码表达结果：0 被忽略，1 未忽略，其余为错误。 */
+    if (fc_process_run(git, args, dir, output, sizeof output, 3000,
+                       &code, &missing) != FC_OK) return -1;
+    if (missing) return -1;
+    if (code == 0) return 1;
+    if (code == 1) return 0;
+    return -1;
+}
+
 /* Parse "## branch" or "# branch" line from git status --porcelain -b */
 static void parse_branch(const char *line, char *branch, size_t cap) {
     /* Skip past "# branch " or "## branch " */

@@ -213,7 +213,7 @@ static fc_result write_app_project(const fc_project_desc *d, char *report, size_
     int count = project_leaves(d, leaves);
     char cmake[8192];
     app_cmake_text(d, cmake, sizeof cmake);
-    const char *bodies[FC_PROJECT_MAX_FILES] = { cmake, app_main_source(d->language), "build/\n" };
+    const char *bodies[FC_PROJECT_MAX_FILES] = { cmake, app_main_source(d->language), "build/\n.fangcun/\n" };
     return write_files(d, leaves, bodies, count, report, cap);
 }
 
@@ -292,7 +292,7 @@ static fc_result write_lib_project(const fc_project_desc *d, char *report, size_
     char leaves[FC_PROJECT_MAX_FILES][256];
     int count = project_leaves(d, leaves);
     const char *bodies[FC_PROJECT_MAX_FILES] =
-        { cmake, header_text, impl_text, example_text, "build/\n" };
+        { cmake, header_text, impl_text, example_text, "build/\n.fangcun/\n" };
     return write_files(d, leaves, bodies, count, report, cap);
 }
 

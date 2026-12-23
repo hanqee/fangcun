@@ -109,7 +109,10 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "每条消息最多 3 张图片", "图片超过 4MB 上限",
     "无法作为图片读取（格式不支持或文件损坏）", "这张图片已经附加过了",
     "%d 张图片读取失败，已跳过", "查看图片",
-    "模型"
+    "模型",
+    "保存工作区状态",
+    "方寸C 将在项目目录创建 .fangcun/ 保存布局与打开的文件。是否把 .fangcun/ 加入 .gitignore？",
+    "加入 .gitignore", "不加入"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -204,7 +207,10 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Up to 3 images per message", "Image exceeds the 4MB limit",
     "Cannot be read as an image (unsupported or corrupt)", "This image is already attached",
     "Skipped %d unreadable image(s)", "View Image",
-    "Model"
+    "Model",
+    "Save Workspace State",
+    "Fangcun C creates .fangcun/ in the project folder to store layout and open files. Add .fangcun/ to .gitignore?",
+    "Add to .gitignore", "Keep as is"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

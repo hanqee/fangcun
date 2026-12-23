@@ -44,7 +44,7 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h src/log.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h src/log.h src/workspace_state.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
 $(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
@@ -80,7 +80,10 @@ $(BUILD)/agent.o: src/log.h src/agent.c src/agent.h src/single_file.h third_part
 $(BUILD)/git.o: src/log.h src/git.c src/git.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -pthread -c src/git.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
+	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/workspace_state.c -o $@
+
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(BUILD)/agent.o $(BUILD)/workspace_state.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:

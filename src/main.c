@@ -9,6 +9,7 @@
 #include "git.h"
 #include "process.h"
 #include "log.h"
+#include "workspace_state.h"
 #include "agent.h"
 #include "cJSON.h"
 #include <math.h>
@@ -121,6 +122,9 @@ typedef struct {
     bool agent_panel_visible;      /* right-docked Agent chat panel */
     float agent_ratio;             /* editor:agent split, session-only like sidebar_ratio */
     float md_ratio;                /* editor:preview split for Markdown tabs, session-only */
+    bool ws_ignore_asked;          /* 本项目已就 .fangcun/ 写入 .gitignore 做过选择 */
+    bool ws_ignore_ask;            /* .gitignore 确认弹窗打开中 */
+    bool ws_restoring;             /* apply_workspace 恢复期间抑制自动落盘 */
     char agent_input[256];         /* draft line of the chat input */
     fc_agent_session *agent;       /* BYOK session; created on first send */
     int agent_model_sel;           /* preferences.models index of the active model */
@@ -303,6 +307,49 @@ static void reset_execution(editor_tab *tab) {
     tab->execution.compile_exit = tab->execution.run_exit = -1;
 }
 
+/* 把当前窗口状态抄进待落盘的工作区结构；无路径的标签不进 JSON。 */
+static void ws_capture(const app_state *a, fc_ws_state *s) {
+    s->sidebar_ratio = a->sidebar_ratio;
+    s->editor_ratio = a->editor_ratio;
+    s->bottom_ratio = a->bottom_ratio;
+    s->agent_ratio = a->agent_ratio;
+    s->md_ratio = a->md_ratio;
+    s->output_visible = a->output_visible;
+    s->project_panel_visible = a->project_panel_visible;
+    s->agent_panel_visible = a->agent_panel_visible;
+    s->ignore_asked = a->ws_ignore_asked;
+    int recorded = 0, active = -1;
+    for (int i = 0; i < a->count && recorded < FC_WS_TAB_MAX; i++) {
+        if (!a->tabs[i]->doc.has_path || !a->tabs[i]->doc.path[0]) continue;
+        fc_ws_rel(a->workspace, a->tabs[i]->doc.path,
+                  s->tabs[recorded].path, sizeof s->tabs[recorded].path);
+        if (!s->tabs[recorded].path[0]) continue;
+        s->tabs[recorded].md_preview =
+            a->tabs[i]->doc.language == FC_MD && a->tabs[i]->md_preview;
+        if (i == a->active) active = recorded;
+        recorded++;
+    }
+    s->tab_count = recorded;
+    s->active = active;
+    for (int i = 0; i < a->folder_count && i < FC_WS_FOLDER_MAX; i++) {
+        fc_ws_rel(a->workspace, a->folders[i].path,
+                  s->folders[s->folder_count].path, sizeof s->folders[s->folder_count].path);
+        if (!s->folders[s->folder_count].path[0]) continue;
+        s->folders[s->folder_count].open = a->folders[i].open;
+        s->folder_count++;
+    }
+}
+
+/* 落盘当前工作区状态；无工作区或恢复进行中跳过。写失败只记日志，不打断操作。 */
+static void ws_persist(app_state *a) {
+    if (!a->workspace[0] || a->ws_restoring) return;
+    fc_ws_state s;
+    fc_ws_default(&s);
+    ws_capture(a, &s);
+    if (!fc_ws_save(a->workspace, &s))
+        FC_LOGD("ws", "persist failed under %.128s", a->workspace);
+}
+
 static editor_tab *add_tab(app_state *a) {
     if (a->count == MAX_TABS) {
         a->has_result_message = false;
@@ -331,6 +378,23 @@ static void new_file(app_state *a, fc_language language) {
 }
 
 static void welcome_refresh_branches(app_state *a);
+static void apply_workspace(app_state *a, const char *path);
+
+static void open_folder(app_state *a) {
+    char path[FC_PATH_CAP];
+    if (!cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+            .kind = CUI_FILE_FOLDER, .title = T(a, UI_OPEN_FOLDER_TITLE)
+        }, path, sizeof path)) return;
+    size_t length = strlen(path);
+    while (length > 1 && (path[length - 1] == '/' || path[length - 1] == '\\') &&
+           !(length == 3 && path[1] == ':')) path[--length] = 0;
+    apply_workspace(a, path);
+}
+
+/* Open a workspace from a known path (welcome page recent row). */
+static void open_workspace(app_state *a, const char *path) {
+    apply_workspace(a, path);
+}
 
 static void open_path(app_state *a, const char *path) {
     a->welcome_page = false;
@@ -340,6 +404,7 @@ static void open_path(app_state *a, const char *path) {
             a->message[0] = 0;
             a->has_result_message = false;
             a->last_message_key = UI_TEXT_COUNT;
+            ws_persist(a);
             return;
         }
     }
@@ -360,6 +425,7 @@ static void open_path(app_state *a, const char *path) {
     a->message[0] = 0;
     a->has_result_message = false;
     a->last_message_key = UI_TEXT_COUNT;
+    ws_persist(a);
 }
 
 static void open_file(app_state *a) {
@@ -375,15 +441,21 @@ static void reset_project_exec(app_state *a) {
 }
 
 static void refresh_git(app_state *a);
+static bool *folder_open(app_state *a, const char *path);
+static void set_md_preview(app_state *a, editor_tab *tab, bool on);
+static void remove_tab(app_state *a, int index);
+static int dirty_tabs(const app_state *a);
+static const char *git_tool(const app_state *a);
 
-static void open_folder(app_state *a) {
-    char path[FC_PATH_CAP];
-    if (!cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-            .kind = CUI_FILE_FOLDER, .title = T(a, UI_OPEN_FOLDER_TITLE)
-        }, path, sizeof path)) return;
-    size_t length = strlen(path);
-    while (length > 1 && (path[length - 1] == '/' || path[length - 1] == '\\') &&
-           !(length == 3 && path[1] == ':')) path[--length] = 0;
+/* 统一的工作区切换入口（open_folder / open_workspace 共用）：
+   先为旧项目落盘，关闭旧项目的干净标签（脏标签保留防丢内容），
+   装载新项目后恢复其布局比例、面板、目录树与标签页。 */
+static void apply_workspace(app_state *a, const char *path) {
+    /* 先为旧项目落盘（此时 ws_restoring 尚未置位），再进入恢复态。 */
+    if (a->workspace[0] && strcmp(a->workspace, path)) ws_persist(a);
+    a->ws_restoring = true;
+    for (int i = a->count - 1; i >= 0; i--)
+        if (!a->tabs[i]->doc.dirty) remove_tab(a, i);
     snprintf(a->workspace, sizeof a->workspace, "%s", path);
     a->folder_count = 0;
     a->project_mode = fc_project_is_valid(path);
@@ -398,24 +470,51 @@ static void open_folder(app_state *a) {
     persist_preferences(a);
     welcome_refresh_branches(a);
     a->welcome_page = false;
-}
 
-/* Open a workspace from a known path (welcome page recent row). */
-static void open_workspace(app_state *a, const char *path) {
-    snprintf(a->workspace, sizeof a->workspace, "%s", path);
-    a->folder_count = 0;
-    a->project_mode = fc_project_is_valid(path);
-    reset_project_exec(a);
-    a->git_state.is_repo = false;
-    a->git_state.git_available = false;
-    refresh_git(a);
-    a->message[0] = 0;
-    a->has_result_message = false;
-    a->last_message_key = UI_TEXT_COUNT;
-    ui_note_recent_folder(&a->preferences, path);
-    persist_preferences(a);
-    welcome_refresh_branches(a);
-    a->welcome_page = false;
+    fc_ws_state s;
+    fc_ws_load(path, &s);
+    a->sidebar_ratio = s.sidebar_ratio;
+    a->editor_ratio = s.editor_ratio;
+    a->bottom_ratio = s.bottom_ratio;
+    a->agent_ratio = s.agent_ratio;
+    a->md_ratio = s.md_ratio;
+    a->output_visible = s.output_visible;
+    a->project_panel_visible = s.project_panel_visible;
+    a->agent_panel_visible = s.agent_panel_visible;
+    a->ws_ignore_asked = s.ignore_asked;
+    for (int i = 0; i < s.folder_count; i++) {
+        char abs[FC_PATH_CAP];
+        if (!fc_ws_abs(path, s.folders[i].path, abs, sizeof abs)) continue;
+        bool *expanded = folder_open(a, abs);
+        if (expanded) *expanded = s.folders[i].open;
+    }
+    char want_active[FC_PATH_CAP] = "";
+    if (s.active >= 0 && s.active < s.tab_count)
+        fc_ws_abs(path, s.tabs[s.active].path, want_active, sizeof want_active);
+    for (int i = 0; i < s.tab_count; i++) {
+        if (a->count >= MAX_TABS) break;
+        char abs[FC_PATH_CAP];
+        if (!fc_ws_abs(path, s.tabs[i].path, abs, sizeof abs)) continue;
+        open_path(a, abs);
+        editor_tab *hit = a->count ? a->tabs[a->active] : NULL;
+        /* open_path 要么新开要么去重选中；命中标签才套用预览开关。 */
+        if (hit && hit->doc.has_path && !strcmp(hit->doc.path, abs) &&
+            s.tabs[i].md_preview && hit->doc.language == FC_MD)
+            set_md_preview(a, hit, true);
+    }
+    if (a->count) {
+        a->active = a->count - 1;
+        for (int i = 0; i < a->count; i++)
+            if (want_active[0] && a->tabs[i]->doc.has_path &&
+                !strcmp(a->tabs[i]->doc.path, want_active)) { a->active = i; break; }
+    } else a->active = -1;
+    a->ws_restoring = false;
+
+    /* 已有 Git 仓库且未做过选择：询问是否把 .fangcun/ 加入 .gitignore。 */
+    if (a->git_state.is_repo && !a->ws_ignore_asked &&
+        fc_git_check_ignored(git_tool(a), a->workspace, ".fangcun") == 0)
+        a->ws_ignore_ask = true;
+    ws_persist(a);
 }
 
 static bool save_file(app_state *a) {
@@ -487,6 +586,7 @@ static void remove_tab(app_state *a, int index) {
     else if (a->active > index) a->active--;
     else if (a->active == index && a->active >= a->count) a->active = a->count - 1;
     /* Output belongs to each tab; closing one should not hide another tab's panel. */
+    ws_persist(a);
 }
 
 static void request_close(app_state *a, int index) {
@@ -517,6 +617,9 @@ static void request_close_all(app_state *a) {
    page in place, so the user picks the next action. Tabs close first
    (with a save prompt when dirty). */
 static void close_folder(app_state *a) {
+    ws_persist(a);
+    a->ws_ignore_ask = false;
+    a->ws_ignore_asked = false;
     a->workspace[0] = 0;
     a->folder_count = 0;
     a->project_mode = false;
@@ -2290,6 +2393,7 @@ static int fangcun_main(void) {
         draw_frame(cui_app_ui(app), NULL);
         continue;
     }
+    ws_persist(&state);
     for (int i = 0; i < state.count; i++) free(state.tabs[i]);
     fc_agent_destroy(state.agent);
     state.agent = NULL;
@@ -2857,6 +2961,25 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         close_folder(&state);
                         state.confirm_close_folder = false;
                     }
+                }
+            }
+        }
+        /* 首次向 Git 仓库写 .fangcun/ 时询问是否加入 .gitignore；
+           两个选择都记住，右上角关闭视为未决定，下次打开再问。 */
+        cui_dialog(ui, T(&state, UI_WS_IGNORE_TITLE), &state.ws_ignore_ask,
+                   .description = T(&state, UI_WS_IGNORE_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_WS_IGNORE_KEEP))) {
+                    state.ws_ignore_asked = true;
+                    state.ws_ignore_ask = false;
+                    ws_persist(&state);
+                }
+                if (cui_button(ui, T(&state, UI_WS_IGNORE_ADD), .variant = CUI_BUTTON_PRIMARY)) {
+                    if (fc_ws_update_gitignore(state.workspace))
+                        FC_LOGI("ws", "added .fangcun/ to %.128s/.gitignore", state.workspace);
+                    state.ws_ignore_asked = true;
+                    state.ws_ignore_ask = false;
+                    ws_persist(&state);
                 }
             }
         }

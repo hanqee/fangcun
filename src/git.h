@@ -33,6 +33,9 @@ typedef struct {
     bool git_available;
 } fc_git_state;
 
+/* git check-ignore -q -- path：1 被忽略，0 未忽略，-1 git 不可用或出错。 */
+int fc_git_check_ignored(const char *git, const char *dir, const char *path);
+
 /* Detect whether git is available on PATH or via the configured path.
    Returns 1 and fills git_path when found. */
 int fc_git_detect(const char *configured_path, char *git_path, size_t cap);
