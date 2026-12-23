@@ -29,6 +29,8 @@ struct fc_agent_session {
     agent_queue_item events[FC_AGENT_QUEUE_MAX];
     int event_count;
     char pending_user[2048];        /* user message posted by send() */
+    char pending_imgs[FC_AGENT_ATTACH_MAX][FC_PATH_CAP]; /* image paths from send_attach() */
+    int pending_img_count;
     bool has_user;
     bool stop;
     /* tool proposal under review */
@@ -316,6 +318,67 @@ int fc_agent_feed_sse(fc_agent_session *s, const char *data, size_t length) {
     return done;
 }
 
+/* ---------- images (base64 + multimodal blocks) ---------- */
+
+static const char b64_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* Standard base64 with padding; returns the encoded length (excludes NUL). */
+static size_t agent_b64_encode(const unsigned char *in, size_t n, char *out, size_t cap) {
+    size_t need = (n + 2) / 3 * 4 + 1;
+    if (cap < need) return 0;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < n) v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < n) v |= (unsigned)in[i + 2];
+        out[o++] = b64_alphabet[(v >> 18) & 63];
+        out[o++] = b64_alphabet[(v >> 12) & 63];
+        out[o++] = i + 1 < n ? b64_alphabet[(v >> 6) & 63] : '=';
+        out[o++] = i + 2 < n ? b64_alphabet[v & 63] : '=';
+    }
+    out[o] = 0;
+    return o;
+}
+
+typedef struct {
+    char mime[16];      /* e.g. "image/png" */
+    char *b64;          /* malloc'd payload */
+} agent_image;
+
+/* Magic-number sniff only: the providers validate the real image content. */
+static int agent_image_mime(const unsigned char *b, size_t n, const char **mime) {
+    if (n >= 8 && b[0] == 0x89 && !memcmp(b + 1, "PNG\r\n\x1a\n", 7)) { *mime = "image/png"; return 1; }
+    if (n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) { *mime = "image/jpeg"; return 1; }
+    if (n >= 6 && !memcmp(b, "GIF87a", 6)) { *mime = "image/gif"; return 1; }
+    if (n >= 6 && !memcmp(b, "GIF89a", 6)) { *mime = "image/gif"; return 1; }
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) { *mime = "image/webp"; return 1; }
+    return 0;
+}
+
+/* Read one image file; *b64 is malloc'd on success. Failures are silent here:
+   the worker reports skipped attachments as one NOTE event. */
+static int agent_encode_image(const char *path, agent_image *out) {
+    const char *mime;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long size = ftell(f);
+    if (size < 12 || size > FC_AGENT_IMG_MAX_BYTES) { fclose(f); return 0; }
+    rewind(f);
+    unsigned char *raw = malloc((size_t)size);
+    if (!raw) { fclose(f); return 0; }
+    size_t got = fread(raw, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size || !agent_image_mime(raw, got, &mime)) { free(raw); return 0; }
+    size_t b64_cap = ((size_t)size + 2) / 3 * 4 + 1;
+    char *b64 = malloc(b64_cap);
+    if (!b64 || !agent_b64_encode(raw, got, b64, b64_cap)) { free(b64); free(raw); return 0; }
+    free(raw);
+    snprintf(out->mime, sizeof out->mime, "%s", mime);
+    out->b64 = b64;
+    return 1;
+}
+
 /* ---------- request building ---------- */
 
 static const char *const agent_tool_defs[] = {
@@ -326,11 +389,67 @@ static const char *const agent_tool_defs[] = {
 };
 #define FC_AGENT_DEF_COUNT 3
 
+/* One image content block in the provider's wire shape. Anthropic nests the
+   base64 under source; OpenAI-compatible endpoints take a data URL. */
+static cJSON *agent_make_image_block(bool anthropic, const agent_image *img) {
+    cJSON *blk = cJSON_CreateObject();
+    if (!blk) return NULL;
+    if (anthropic) {
+        cJSON_AddStringToObject(blk, "type", "image");
+        cJSON *src = cJSON_CreateObject();
+        cJSON_AddStringToObject(src, "type", "base64");
+        cJSON_AddStringToObject(src, "media_type", img->mime);
+        cJSON_AddStringToObject(src, "data", img->b64);
+        cJSON_AddItemToObject(blk, "source", src);
+    } else {
+        char *url = malloc(strlen(img->b64) + strlen(img->mime) + 16);
+        if (!url) { cJSON_Delete(blk); return NULL; }
+        sprintf(url, "data:%s;base64,%s", img->mime, img->b64);
+        cJSON_AddStringToObject(blk, "type", "image_url");
+        cJSON *iu = cJSON_CreateObject();
+        cJSON_AddStringToObject(iu, "url", url);
+        free(url);
+        cJSON_AddItemToObject(blk, "image_url", iu);
+    }
+    return blk;
+}
+
+/* Message size for the token budget: text stays 4 bytes/token, but an image
+   block counts as a flat 1600 tokens with its base64 payload excluded (the
+   raw bytes would otherwise dominate the estimate and over-trim history). */
 static int agent_msg_tokens(cJSON *m) {
+    cJSON *content = m ? cJSON_GetObjectItemCaseSensitive(m, "content") : NULL;
+    cJSON *saved[FC_AGENT_ATTACH_MAX];
+    char *original[FC_AGENT_ATTACH_MAX];
+    int detached = 0, images = 0;
+    if (content && cJSON_IsArray(content)) {
+        cJSON *blk = NULL;
+        cJSON_ArrayForEach(blk, content) {
+            cJSON *t = cJSON_GetObjectItemCaseSensitive(blk, "type");
+            if (!(t && cJSON_IsString(t))) continue;
+            cJSON *payload = NULL;
+            if (!strcmp(t->valuestring, "image")) {
+                cJSON *src = cJSON_GetObjectItemCaseSensitive(blk, "source");
+                payload = src ? cJSON_GetObjectItemCaseSensitive(src, "data") : NULL;
+            } else if (!strcmp(t->valuestring, "image_url")) {
+                cJSON *iu = cJSON_GetObjectItemCaseSensitive(blk, "image_url");
+                payload = iu ? cJSON_GetObjectItemCaseSensitive(iu, "url") : NULL;
+            }
+            if (!payload || !cJSON_IsString(payload)) continue;
+            images++;
+            if (detached < FC_AGENT_ATTACH_MAX) {
+                saved[detached] = payload;
+                original[detached] = payload->valuestring;
+                payload->valuestring = "";
+                detached++;
+            }
+        }
+    }
     char *js = m ? cJSON_PrintUnformatted(m) : NULL;
     int t = js ? (int)((strlen(js) + 3) / 4) : 0;
     free(js);
-    return t;
+    for (int i = 0; i < detached; i++) saved[i]->valuestring = original[i];
+    return t + images * 1600;
 }
 
 /* True when a head message would be an orphaned tool result: OpenAI packs it
@@ -440,18 +559,40 @@ static char *agent_build_body(fc_agent_session *s) {
     return printed;
 }
 
-static void agent_append_user(fc_agent_session *s, const char *text) {
+static void agent_append_user(fc_agent_session *s, const char *text,
+                              const agent_image *imgs, int img_count) {
+    bool anthropic = !strcmp(s->provider, "anthropic");
     cJSON *msg = cJSON_CreateObject();
-    if (!strcmp(s->provider, "anthropic")) {
+    cJSON_AddStringToObject(msg, "role", "user");
+    if (anthropic) {
         cJSON *content = cJSON_CreateArray();
-        cJSON *block = cJSON_CreateObject();
-        cJSON_AddStringToObject(block, "type", "text");
-        cJSON_AddStringToObject(block, "text", text);
-        cJSON_AddItemToArray(content, block);
-        cJSON_AddStringToObject(msg, "role", "user");
+        if (text && text[0]) {
+            cJSON *block = cJSON_CreateObject();
+            cJSON_AddStringToObject(block, "type", "text");
+            cJSON_AddStringToObject(block, "text", text);
+            cJSON_AddItemToArray(content, block);
+        }
+        for (int i = 0; i < img_count; i++) {
+            cJSON *blk = agent_make_image_block(1, &imgs[i]);
+            if (blk) cJSON_AddItemToArray(content, blk);
+        }
+        cJSON_AddItemToObject(msg, "content", content);
+    } else if (img_count > 0) {
+        /* OpenAI-compatible: a content array only when images are present;
+           plain string content keeps older endpoints happy. */
+        cJSON *content = cJSON_CreateArray();
+        if (text && text[0]) {
+            cJSON *block = cJSON_CreateObject();
+            cJSON_AddStringToObject(block, "type", "text");
+            cJSON_AddStringToObject(block, "text", text);
+            cJSON_AddItemToArray(content, block);
+        }
+        for (int i = 0; i < img_count; i++) {
+            cJSON *blk = agent_make_image_block(0, &imgs[i]);
+            if (blk) cJSON_AddItemToArray(content, blk);
+        }
         cJSON_AddItemToObject(msg, "content", content);
     } else {
-        cJSON_AddStringToObject(msg, "role", "user");
         cJSON_AddStringToObject(msg, "content", text);
     }
     cJSON_AddItemToArray(s->messages, msg);
@@ -905,7 +1046,14 @@ static void *agent_thread_main(void *arg) {
         while (!s->has_user && !s->stop) pthread_cond_wait(&s->input_cond, &s->lock);
         if (s->stop) { pthread_mutex_unlock(&s->lock); break; }
         char user[2048];
+        char paths[FC_AGENT_ATTACH_MAX][FC_PATH_CAP];
+        int path_count = 0;
+        /* the lock is held from the wait above: copy the pending turn, release */
         snprintf(user, sizeof user, "%s", s->pending_user);
+        path_count = s->pending_img_count;
+        for (int i = 0; i < path_count; i++)
+            snprintf(paths[i], sizeof paths[i], "%s", s->pending_imgs[i]);
+        s->pending_img_count = 0;
         s->has_user = false;
         pthread_mutex_unlock(&s->lock);
 
@@ -917,7 +1065,22 @@ static void *agent_thread_main(void *arg) {
             agent_push(s, &ev);
             continue;
         }
-        agent_append_user(s, user);
+        agent_image imgs[FC_AGENT_ATTACH_MAX];
+        int img_count = 0, skipped = 0;
+        for (int i = 0; i < path_count; i++) {
+            if (agent_encode_image(paths[i], &imgs[img_count])) img_count++;
+            else skipped++;
+        }
+        if (skipped) {
+            fc_agent_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = FC_AGENT_EV_NOTE;
+            snprintf(ev.text, sizeof ev.text, "imgskip:%d", skipped);
+            agent_push(s, &ev);
+        }
+        if (!user[0] && img_count == 0) continue; /* nothing to send */
+        agent_append_user(s, user, imgs, img_count);
+        for (int i = 0; i < img_count; i++) free(imgs[i].b64);
 
         bool turn_over = false;
         while (!turn_over && !s->stop) {
@@ -1067,13 +1230,41 @@ const char *fc_agent_history_role(fc_agent_session *s, int index) {
     return out;
 }
 
-void fc_agent_send(fc_agent_session *s, const char *user_text) {
-    if (!s || !user_text || !user_text[0]) return;
+void fc_agent_send_attach(fc_agent_session *s, const char *user_text,
+                          const char *const *images, int image_count) {
+    if (!s || !user_text) return;
+    if (!user_text[0] && image_count <= 0) return;
     pthread_mutex_lock(&s->lock);
     snprintf(s->pending_user, sizeof s->pending_user, "%s", user_text);
+    int n = image_count > FC_AGENT_ATTACH_MAX ? FC_AGENT_ATTACH_MAX : image_count;
+    for (int i = 0; i < n; i++)
+        snprintf(s->pending_imgs[i], sizeof s->pending_imgs[i], "%s",
+                 images && images[i] ? images[i] : "");
+    s->pending_img_count = n;
     s->has_user = true;
     pthread_cond_signal(&s->input_cond);
     pthread_mutex_unlock(&s->lock);
+}
+
+void fc_agent_send(fc_agent_session *s, const char *user_text) {
+    if (!s || !user_text || !user_text[0]) return;
+    fc_agent_send_attach(s, user_text, NULL, 0);
+}
+
+int fc_agent_image_block_test(const char *provider, const char *path,
+                              char *out, size_t cap) {
+    agent_image img;
+    if (!out || cap < 4 || !agent_encode_image(path, &img)) return 0;
+    cJSON *blk = agent_make_image_block(!strcmp(provider ? provider : "", "anthropic"), &img);
+    free(img.b64);
+    if (!blk) return 0;
+    char *printed = cJSON_PrintUnformatted(blk);
+    cJSON_Delete(blk);
+    if (!printed) return 0;
+    int fits = strlen(printed) < cap;
+    if (fits) snprintf(out, cap, "%s", printed);
+    free(printed);
+    return fits;
 }
 
 void fc_agent_submit_tool_result(fc_agent_session *s, bool approved, const char *result) {

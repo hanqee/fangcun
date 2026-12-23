@@ -20,6 +20,8 @@ typedef enum {
 #define FC_AGENT_TEXT_MAX 512
 #define FC_AGENT_ARGS_MAX 2048
 #define FC_AGENT_CTX_DEFAULT 200000
+#define FC_AGENT_ATTACH_MAX 3
+#define FC_AGENT_IMG_MAX_BYTES (4 * 1024 * 1024)
 
 typedef struct {
     fc_agent_event_type type;
@@ -41,6 +43,14 @@ fc_agent_session *fc_agent_start(const char *provider, const char *base_url,
 int fc_agent_pump(fc_agent_session *s, fc_agent_event *out, int max);
 /* UI thread: start a turn with the user's message. Safe to call once per turn. */
 void fc_agent_send(fc_agent_session *s, const char *user_text);
+/* As fc_agent_send, with up to FC_AGENT_ATTACH_MAX image file paths sent as
+   multimodal content (png/jpeg/gif/webp, each ≤FC_AGENT_IMG_MAX_BYTES).
+   Paths are read and base64-encoded on the worker; unreadable images are
+   skipped and reported as an FC_AGENT_EV_NOTE "imgskip:<n>" event. Empty text
+   with at least one image is allowed. The images stay in the conversation
+   history, so later requests re-attach them until trimmed away. */
+void fc_agent_send_attach(fc_agent_session *s, const char *user_text,
+                          const char *const *images, int image_count);
 /* UI thread: answer a TOOL proposal (approved with the tool's result text,
    rejected with an empty result). Unblocks the worker's next request. */
 void fc_agent_submit_tool_result(fc_agent_session *s, bool approved,
@@ -57,6 +67,12 @@ void fc_agent_destroy(fc_agent_session *s);
 
 /* Test hook: split raw SSE bytes into events without any network. */
 int fc_agent_feed_sse(fc_agent_session *s, const char *data, size_t length);
+
+/* Test hook: read one image file, base64-encode it and return the
+   provider-shaped content block as printed JSON in out. 1 on success;
+   0 when the file is missing, too large, or not a png/jpeg/gif/webp. */
+int fc_agent_image_block_test(const char *provider, const char *path,
+                              char *out, size_t cap);
 
 /* Test hooks: inspect the conversation history (roles are "system", "user",
    "assistant", "tool"). */
@@ -87,9 +103,11 @@ fc_agent_check *fc_agent_check_start(const char *provider, const char *base_url,
 int fc_agent_check_poll(fc_agent_check *c, char *err, size_t cap);
 void fc_agent_check_free(fc_agent_check *c);
 
-/* Drop the oldest non-system messages until the estimated size (4 bytes per
-   token) fits budget_tokens; orphaned tool results at the head are dropped
-   with them. Keeps at least the newest message. Returns the dropped count. */
+/* Drop the oldest non-system messages until the estimated size fits
+   budget_tokens (text at 4 bytes per token; each image block counts as a flat
+   1600 tokens, its base64 payload excluded); orphaned tool results at the head
+   are dropped with them. Keeps at least the newest message. Returns the
+   dropped count. */
 struct cJSON;
 int fc_agent_trim_json(struct cJSON *messages, int budget_tokens);
 
