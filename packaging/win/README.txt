@@ -1,4 +1,4 @@
-方寸 IDE（Fangcun）Windows 便携包
+方寸C（Fangcun）Windows 便携包
 ====================================
 
 用法

@@ -1,4 +1,4 @@
-# 方寸 IDE 的 Sarasa 字体资源
+# 方寸C 的 Sarasa 字体资源
 
 - 使用文件：用户提供的 `SarasaFixedSC-TTF-1.0.44/SarasaFixedSC-Regular.ttf`；`make` 仅将这一款复制到 `build/assets/fonts/`（Windows 交叉构建为 `build/win/assets/fonts/`）。其内嵌家族名为 `Sarasa Fixed SC`、字重 `Regular`、版本为 `1.0.44`。当前本地文件 SHA-256：`5fb60c1a0dd5648ca9b0fa121fd83de068d7c1792e4ec52a0f0cb2762a2dcc29`。
 - 上游项目：[be5invis/Sarasa-Gothic](https://github.com/be5invis/Sarasa-Gothic)，[v1.0.44 发行页](https://github.com/be5invis/Sarasa-Gothic/releases/tag/v1.0.44)。上游该标签的 [`LICENSE`](https://github.com/be5invis/Sarasa-Gothic/blob/v1.0.44/LICENSE) 为 SIL Open Font License 1.1；本目录的 `OFL-Sarasa-Gothic-1.0.44.txt` 是该标签下许可文件的原文副本，包含版权声明。上游文件 Git blob SHA-1：`aa33b7a8b1da8e6b023f0fb86b20508a3b684167`；本地副本 SHA-256：`32c932e0dbae4f6e6386964bbc2d04178707665a05ca65cf636241af13d50a53`。

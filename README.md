@@ -1,4 +1,4 @@
-# Fangcun IDE
+# Fangcun C
 
 方寸是一款开发中的本地 C/C++ IDE。当前版本是 **单文件编辑、编译和运行的早期原型**，不是完整工程 IDE；Windows 7/10/11 是目标系统，尚未实测兼容性。
 
@@ -11,7 +11,7 @@ make
 ./build/fangcun
 ```
 
-窗口使用系统标题栏（只显示“方寸 IDE”或“Fangcun IDE”，不显示文件路径），其下是 CUI 窗口内菜单栏与按文件操作、构建运行、文字缩放分组的图标工具条；图标悬停可查看动作名称，工具条拥挤时有溢出菜单。**Windows 标题栏与菜单栏尚未合并为同一行**，macOS 全局菜单亦未实现，详见 `tasks/0018-window-toolbar-zoom.md`。视图菜单和工具条可同步放大/缩小界面及编辑器文字（70%–150%，可恢复 100%；本次启动有效）。默认简体中文，在 **设置** 菜单中可以切换 **简体中文 / English**，以及 **跟随系统 / 浅色 / 深色** 主题；更改立即生效并保存到程序安装目录下的设置文件（`<安装目录>/config/ui-settings.json`，JSON 格式，Windows 与 macOS 相同；安装目录即 fangcun 可执行文件所在目录）。旧版行格式设置文件（`config/ui-settings.txt`，`fangcun-ui-v2` 至 `v12`）与更早的用户主目录位置（`~/.fangcun/ui-settings.txt`、`%APPDATA%\fangcun\ui-settings.txt`），首次启动检测到后自动迁移为 JSON，原 txt 改名 `.bak` 保留。若设置文件不可用则使用默认值。方寸的界面文字及代码编辑器默认统一使用随程序放置的 `assets/fonts/SarasaFixedSC-Regular.ttf`；`make` 只从仓库的 `SarasaFixedSC-TTF-1.0.44/` 复制这一个 Regular 字体到构建目录。若字体缺失，程序报错退出，**不会自动改用系统字体**。未来如提供用户主动选择系统字体的设置，再单独实现。`make` 同时复制 `assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt`，其中包含版权声明与 SIL OFL 1.1 许可全文。发行包应只携带这一款字体和该许可文件，不打包整个字体目录；字体内嵌版本已核对为 1.0.44，但用户提供的字体尚未与上游发布压缩包内文件逐字节比对，不能据此断言二进制来源完全相同。当前旧 ZIP 尚未更新，也未完成目标 Windows 的显示验证。用户代码、编译器原始输出及系统文件对话框的系统按钮不翻译。
+窗口使用系统标题栏（只显示“方寸C”或“Fangcun C”，不显示文件路径），其下是 CUI 窗口内菜单栏与按文件操作、构建运行、文字缩放分组的图标工具条；图标悬停可查看动作名称，工具条拥挤时有溢出菜单。**Windows 标题栏与菜单栏尚未合并为同一行**，macOS 全局菜单亦未实现，详见 `tasks/0018-window-toolbar-zoom.md`。视图菜单和工具条可同步放大/缩小界面及编辑器文字（70%–150%，可恢复 100%；本次启动有效）。默认简体中文，在 **设置** 菜单中可以切换 **简体中文 / English**，以及 **跟随系统 / 浅色 / 深色** 主题；更改立即生效并保存到程序安装目录下的设置文件（`<安装目录>/config/ui-settings.json`，JSON 格式，Windows 与 macOS 相同；安装目录即 fangcun 可执行文件所在目录）。旧版行格式设置文件（`config/ui-settings.txt`，`fangcun-ui-v2` 至 `v12`）与更早的用户主目录位置（`~/.fangcun/ui-settings.txt`、`%APPDATA%\fangcun\ui-settings.txt`），首次启动检测到后自动迁移为 JSON，原 txt 改名 `.bak` 保留。若设置文件不可用则使用默认值。方寸的界面文字及代码编辑器默认统一使用随程序放置的 `assets/fonts/SarasaFixedSC-Regular.ttf`；`make` 只从仓库的 `SarasaFixedSC-TTF-1.0.44/` 复制这一个 Regular 字体到构建目录。若字体缺失，程序报错退出，**不会自动改用系统字体**。未来如提供用户主动选择系统字体的设置，再单独实现。`make` 同时复制 `assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt`，其中包含版权声明与 SIL OFL 1.1 许可全文。发行包应只携带这一款字体和该许可文件，不打包整个字体目录；字体内嵌版本已核对为 1.0.44，但用户提供的字体尚未与上游发布压缩包内文件逐字节比对，不能据此断言二进制来源完全相同。当前旧 ZIP 尚未更新，也未完成目标 Windows 的显示验证。用户代码、编译器原始输出及系统文件对话框的系统按钮不翻译。
 
 常用快捷键（macOS 为 Command，Windows 为 Ctrl）：主键+N 新建 C，主键+Shift+N 新建 C++，主键+O 打开文件，主键+Shift+O 打开文件夹，主键+S 保存，主键+W 关闭当前标签，F5 构建并运行，主键+J 显示/隐藏输出，主键+=/-/0 放大/缩小/恢复文字，Ctrl+Tab 或 Ctrl+PageDown/PageUp 循环切换下一个/上一个标签（macOS 上部分系统会拦截 Ctrl+Tab，可用 Ctrl+PageDown/PageUp 代替）。macOS 原生“窗口 > 关闭”仍可点击，但 Command+W 改为关闭标签；窗口关闭按钮及 Command+Q 保持退出行为。编辑器自身的查找、复制、粘贴、撤销等快捷键不变；确认对话框打开时全局快捷键不执行。
 
