@@ -3,9 +3,11 @@ CROSS ?=
 # Agent 后端：self＝自研 src/agent.c；adam＝src/agent_adam.c＋vendor 的 Adam。
 # 本机（macOS）默认 adam；Windows 尚未过决策 0002 门禁③（curl＋mbedTLS 交叉构建），
 # CROSS=win 未显式指定后端时固定 self，显式要 adam 则报错。
+# 注意：?＝ 之后 origin 变成 file，判断“用户是否指定”必须在看默认值之前记录。
+FC_BACKEND_ORIGIN := $(origin AGENT_BACKEND)
 AGENT_BACKEND ?= adam
 ifeq ($(CROSS),win)
-ifeq ($(origin AGENT_BACKEND),default)
+ifeq ($(FC_BACKEND_ORIGIN),undefined)
 AGENT_BACKEND := self
 else ifeq ($(AGENT_BACKEND),adam)
 $(error AGENT_BACKEND=adam 暂不支持 Windows（决策 0002 门禁③ curl＋mbedTLS 交叉构建未过），CROSS=win 请用自研后端)
