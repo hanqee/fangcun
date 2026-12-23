@@ -23,6 +23,13 @@
 - 2026-12-23：方案评审确定方案 A（项目内存布局）；确认现有 `open_folder`/`open_workspace` 切换时不关旧 tab，本次规则定为：切换前保存旧项目→关闭干净 tab→保留脏 tab→恢复新项目 tab（`open_path` 自带去重）。`.gitignore` 交互采用弹窗确认（用户批准）。
 - 2026-12-23：实现完成。新增 `src/workspace_state.{c,h}`（fc_ws_state 窄结构、cJSON 往返、tmp+rename 原子写、宽字符文件 IO、ratio clamp、`..` 逃逸拒绝、tab/folder 上限截断、`.gitignore` 幂等追加）；`main.c` 抽出 `apply_workspace()` 统一两个打开入口，接线保存（切换/关项目/退出/open_path/remove_tab）与恢复（比例、面板、目录树、tabs、MD 预览、活动 tab 按路径映射）；`git.c` 增 `fc_git_check_ignored()`；`ui_settings` 增 4 个弹窗文案键（中英）；模板 `.gitignore` 增 `.fangcun/`；Makefile 补 `workspace_state.o`。
 - 取舍：崩溃时仅事件点之间的比例变化不落盘；同路径重开（A→A）不重复落盘但结果一致；窗口几何、光标位置、单文件模式持久化不在本次范围。
+- 2026-12-23：提交分三组并推送三远程（main，均到 `ac6c526`）：
+  `cebefcb` feat(workspace) 实现与接线、`b5b4ece` test(workspace) 两个测试、
+  `ac6c526` docs(tasks) 本记录；origin(GitHub)、gitee、gitcode 推送返回
+  `c52292f..ac6c526 main -> main`，`git ls-remote` 核验一致。
+  工作区遗留两处非本任务改动未提交：`.gitignore` 追加与
+  `tasks/0039-byok-agent-core.md` 的 Git 锚点笔记（来源为本任务之外的
+  并发会话，保留原样待用户处置）。
 
 ## 产物清单
 
