@@ -1,10 +1,13 @@
 # Minimal prototype build. CUI 1.5.0 amalgamation is pinned in third_party/cui.
 CROSS ?=
 # Agent 后端：self＝自研 src/agent.c；adam＝src/agent_adam.c＋vendor 的 Adam。
-# Windows 尚未过决策 0002 门禁③（curl＋mbedTLS 交叉构建），adam 后端仅限本机平台。
-AGENT_BACKEND ?= self
-ifeq ($(AGENT_BACKEND),adam)
+# 本机（macOS）默认 adam；Windows 尚未过决策 0002 门禁③（curl＋mbedTLS 交叉构建），
+# CROSS=win 未显式指定后端时固定 self，显式要 adam 则报错。
+AGENT_BACKEND ?= adam
 ifeq ($(CROSS),win)
+ifeq ($(origin AGENT_BACKEND),default)
+AGENT_BACKEND := self
+else ifeq ($(AGENT_BACKEND),adam)
 $(error AGENT_BACKEND=adam 暂不支持 Windows（决策 0002 门禁③ curl＋mbedTLS 交叉构建未过），CROSS=win 请用自研后端)
 endif
 endif
