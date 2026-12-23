@@ -33,6 +33,11 @@
 ## 遗留问题与下一步
 
 - GUI 中标题实际显示效果（中文渲染、窗口标题栏）未做界面级验证；`docs/win10-acceptance-checklist.md` P02 项预期描述已同步改为“方寸C”，待 Windows 实测。
+- `src/main.c` 的五处标题字符串改动与进行中的 0051（Agent 图片附件）修改在同一文件，无法按行拆分暂存，未随本次改名提交；待 0051 提交时一并入库。
+
+## 提交记录
+
+- 2026-12-23：`af0f89d` docs(agents) 命名与平台最高原则；`09ec2ae` docs(naming) 产品文档与打包说明；`1278fc1` docs(tasks) 历史记录与 0052 记录。未提交项：`src/main.c`（含本任务标题字符串与 0051 改动）、`src/agent.c/.h`、`src/ui_settings.c/.h`、`tasks/0051`、`tests/agent_img_test.c`，均归属 0051。
 
 ## 外部参考（如适用）
 
