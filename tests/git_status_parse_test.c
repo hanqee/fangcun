@@ -15,7 +15,7 @@ static void g(const char *git, const char *dir, const char *a1, const char *a2,
     char *argv[6] = { (char *)git, (char *)a1, (char *)a2, (char *)a3, (char *)a4, NULL };
     char out[4096];
     int code = -1, missing = 0;
-    fc_result r = fc_process_run(git, argv, dir, out, sizeof out, 10000, &code, &missing);
+    fc_result r = fc_process_run(git, argv, dir, NULL, out, sizeof out, 10000, &code, &missing);
     assert(r == FC_OK && !missing && code == 0);
 }
 
@@ -80,7 +80,7 @@ int main(void) {
 
     char *rm_argv[] = { (char *)"rm", (char *)"-rf", dir, NULL };
     int code = -1, missing = 0;
-    fc_process_run("rm", rm_argv, "/tmp", out, sizeof out, 10000, &code, &missing);
+    fc_process_run("rm", rm_argv, "/tmp", NULL, out, sizeof out, 10000, &code, &missing);
     puts("PASS: git status parse lists staged/changes/untracked per file");
     return 0;
 }
