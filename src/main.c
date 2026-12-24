@@ -783,7 +783,10 @@ static void run_project(app_state *a) {
 
 static void refresh_git(app_state *a) {
     if (!a->workspace[0]) return;
-    fc_git_refresh(git_tool(a), a->workspace, &a->git_state);
+    fc_git_state prev;
+    memcpy(&prev, &a->git_state, sizeof prev);
+    fc_result r = fc_git_refresh(git_tool(a), a->workspace, &a->git_state);
+    if (r != FC_OK) memcpy(&a->git_state, &prev, sizeof prev); /* 瞬时失败不清空已知仓库状态，否则侧栏 Git 图标会闪没 */
 }
 
 static void git_init_repo(app_state *a) {
@@ -1666,8 +1669,10 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
                                 .tooltip = T(a, UI_GIT_PANEL),
                                 .selected = a->git_panel_visible))
                 toggle_git_panel(a);
-            /* Push history icon to bottom */
-            cui_spacer(ui);
+        }
+        /* spacer 常在底部落位：历史图标（有仓库时）随后，Agent 图标永远在最底部。 */
+        cui_spacer(ui);
+        if (a->git_state.is_repo) {
             if (cui_icon_button(ui, CUI_ICON_HISTORY,
                                 .tooltip = T(a, UI_GIT_LOG_PANEL),
                                 .selected = a->git_log_visible))

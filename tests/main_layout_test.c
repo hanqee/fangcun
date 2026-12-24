@@ -167,6 +167,13 @@ int main(void) {
     state.agent_ratio = 0.70f;
     new_file(&state, FC_C);
     check(1, 0, 0, 1200, 780);
+    {   /* 左侧工具条：文件夹在顶部，Agent 图标钉在最底部 */
+        cui_rect stripe = stripe_rect(), f, ag;
+        assert(rect_for_text_in(CUI_ICON_FOLDER_OPEN, &f, stripe));
+        assert(rect_for_text_in(CUI_ICON_SPARKLES, &ag, stripe));
+        assert(f.y < ag.y);
+        assert(ag.y + ag.h > stripe.y + stripe.h - 60);
+    }
     check_agent(1, 1200, 780);
     {   /* 顶栏历史按钮开合浮层（TRAE 风格会话入口） */
         cui_rect panel = agent_panel_rect(T(&state, UI_AGENT_TITLE), 1200), r;
