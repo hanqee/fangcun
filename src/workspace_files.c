@@ -592,7 +592,7 @@ fc_result fc_ws_reveal(const char *path, bool open_directory) {
 #endif
     char output[1024];
     int exit_code = -1, missing = 0;
-    fc_result run = fc_process_run(argv[0], argv, NULL, output, sizeof output, 15000,
+    fc_result run = fc_process_run(argv[0], argv, NULL, NULL, output, sizeof output, 15000,
                                    &exit_code, &missing);
     if (missing) return FC_TOOL_MISSING;
     if (run != FC_OK || exit_code != 0) {

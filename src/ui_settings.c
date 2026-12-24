@@ -132,7 +132,12 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "路径无效或超出当前工作区",
     "方寸智能体", "新建任务", "历史任务", "搜索任务",
     "暂无已保存的会话", "输入关键词筛选会话", "没有匹配的会话",
-    "复制相对路径"
+    "复制相对路径",
+    "运行", "编译", "运行参数",
+    "C 编译参数", "C++ 编译参数", "链接库",
+    "命令行参数", "工作目录", "环境变量",
+    "附加到编译命令的空格分隔参数；留空保持默认", "传给程序的空格分隔参数",
+    "留空：单文件取源文件目录，项目取项目目录", "NAME=value，多条用分号分隔；留空继承当前环境"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -253,7 +258,14 @@ static const char *const en[UI_TEXT_COUNT] = {
     "The path is invalid or outside the current workspace",
     "Fangcun Agent", "New Task", "Task History", "Search Tasks",
     "No saved sessions yet", "Filter sessions by keyword", "No matching sessions",
-    "Copy Relative Path"
+    "Copy Relative Path",
+    "Run", "Compile", "Runtime",
+    "C compiler flags", "C++ compiler flags", "Link libraries",
+    "Command-line arguments", "Working directory", "Environment variables",
+    "Space-separated flags appended to the compile command; empty keeps the defaults",
+    "Space-separated arguments passed to the program",
+    "Empty: single file uses the source folder, projects use the project folder",
+    "NAME=value pairs separated by ';'; empty inherits the current environment"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -684,6 +696,16 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 !json_bool(ed, "softWrap", &out->soft_wrap) ||
                 !json_bool(ed, "autoCloseBrackets", &out->auto_close_brackets)) break;
         }
+        const cJSON *run = cJSON_GetObjectItemCaseSensitive(root, "run");
+        if (run) {
+            if (!cJSON_IsObject(run)) break;
+            if (!json_string(run, "extraCFlags", out->extra_cflags, sizeof out->extra_cflags) ||
+                !json_string(run, "extraCxxFlags", out->extra_cxxflags, sizeof out->extra_cxxflags) ||
+                !json_string(run, "linkLibs", out->link_libs, sizeof out->link_libs) ||
+                !json_string(run, "runArgs", out->run_args, sizeof out->run_args) ||
+                !json_string(run, "runCwd", out->run_cwd, sizeof out->run_cwd) ||
+                !json_string(run, "runEnv", out->run_env, sizeof out->run_env)) break;
+        }
         const cJSON *ag = cJSON_GetObjectItemCaseSensitive(root, "agent");
         if (ag) {
             if (!cJSON_IsObject(ag)) break;
@@ -756,6 +778,8 @@ static int file_exists(const char *path) {
     return 1;
 }
 
+static int ensure_dir(const char *dir);
+
 int ui_save_settings(const char *path, ui_settings settings) {
     if (!path || (settings.language != UI_ZH_CN && settings.language != UI_EN) ||
         settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
@@ -806,6 +830,13 @@ int ui_save_settings(const char *path, ui_settings settings) {
     cJSON_AddBoolToObject(ed, "useTabs", settings.use_tabs);
     cJSON_AddBoolToObject(ed, "softWrap", settings.soft_wrap);
     cJSON_AddBoolToObject(ed, "autoCloseBrackets", settings.auto_close_brackets);
+    cJSON *run = cJSON_AddObjectToObject(root, "run");
+    cJSON_AddStringToObject(run, "extraCFlags", settings.extra_cflags);
+    cJSON_AddStringToObject(run, "extraCxxFlags", settings.extra_cxxflags);
+    cJSON_AddStringToObject(run, "linkLibs", settings.link_libs);
+    cJSON_AddStringToObject(run, "runArgs", settings.run_args);
+    cJSON_AddStringToObject(run, "runCwd", settings.run_cwd);
+    cJSON_AddStringToObject(run, "runEnv", settings.run_env);
     cJSON *ag = cJSON_AddObjectToObject(root, "agent");
     cJSON *models = cJSON_AddArrayToObject(ag, "models");
     for (int i = 0; i < settings.model_count; i++) {
@@ -837,6 +868,13 @@ int ui_save_settings(const char *path, ui_settings settings) {
     memcpy(temp + length, ".tmp", 5);
     memcpy(bak, path, length);
     memcpy(bak + length, ".bak", 5);
+    /* 目录可能在运行期被外部删除（如用户手工清理安装目录）；保存前自愈重建。 */
+    char dir[FC_PATH_CAP];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *ds = strrchr(dir, '/'), *db = strrchr(dir, '\\');
+    if (db && (!ds || db > ds)) ds = db;
+    if (ds) *ds = 0; else { cJSON_free(text); return 0; }
+    if (!ensure_dir(dir)) { cJSON_free(text); return 0; }
     FILE *f = open_settings_file(temp, UI_WRITE_MODE);
     if (!f) { cJSON_free(text); return 0; }
     size_t tl = strlen(text);

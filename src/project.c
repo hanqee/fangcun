@@ -366,7 +366,7 @@ fc_result fc_project_preview(const fc_project_desc *desc, char *preview, size_t 
 }
 
 fc_result fc_project_build(const char *dir, const char *cmake, const char *generator,
-                           const char *cc, const char *cxx,
+                           const char *cc, const char *cxx, const fc_build_config *cfg,
                            fc_project_execution *out, int timeout_ms) {
     memset(out, 0, sizeof *out);
     out->configure_exit = out->build_exit = out->run_exit = -1;
@@ -392,6 +392,22 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
         snprintf(cxx_flag, sizeof cxx_flag, "-DCMAKE_CXX_COMPILER=%s", cxx);
         configure_argv[argc++] = cxx_flag;
     }
+    /* User flags reach CMake as cache variables; quotes inside the value would
+       break the cache syntax, so such entries are skipped rather than mangled. */
+    char cflags_flag[FC_RUN_FLAGS_CAP + 64], cxxflags_flag[FC_RUN_FLAGS_CAP + 64];
+    char ldflags_flag[FC_RUN_FLAGS_CAP + 64];
+    if (cfg && cfg->extra_cflags && *cfg->extra_cflags && !strchr(cfg->extra_cflags, '"')) {
+        snprintf(cflags_flag, sizeof cflags_flag, "-DCMAKE_C_FLAGS=\"%s\"", cfg->extra_cflags);
+        configure_argv[argc++] = cflags_flag;
+    }
+    if (cfg && cfg->extra_cxxflags && *cfg->extra_cxxflags && !strchr(cfg->extra_cxxflags, '"')) {
+        snprintf(cxxflags_flag, sizeof cxxflags_flag, "-DCMAKE_CXX_FLAGS=\"%s\"", cfg->extra_cxxflags);
+        configure_argv[argc++] = cxxflags_flag;
+    }
+    if (cfg && cfg->link_libs && *cfg->link_libs && !strchr(cfg->link_libs, '"')) {
+        snprintf(ldflags_flag, sizeof ldflags_flag, "-DCMAKE_EXE_LINKER_FLAGS=\"%s\"", cfg->link_libs);
+        configure_argv[argc++] = ldflags_flag;
+    }
     const char *effective_generator = generator && *generator ? generator :
 #ifdef _WIN32
         "MinGW Makefiles";
@@ -403,7 +419,7 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
     configure_argv[argc] = NULL;
 
     int tool_missing = 0;
-    fc_result r = fc_process_run(cmake, configure_argv, NULL, out->output, sizeof out->output,
+    fc_result r = fc_process_run(cmake, configure_argv, NULL, NULL, out->output, sizeof out->output,
                                  timeout_ms, &out->configure_exit, &tool_missing);
     if (r != FC_OK) return r;
     if (tool_missing) return FC_CMAKE_MISSING;
@@ -419,7 +435,7 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
     build_argv[bargc] = NULL;
     size_t used = strlen(out->output);
     if (used < sizeof out->output - 1) {
-        fc_result rb = fc_process_run(cmake, build_argv, NULL, out->output + used,
+        fc_result rb = fc_process_run(cmake, build_argv, NULL, NULL, out->output + used,
                                       sizeof out->output - used, timeout_ms, &out->build_exit,
                                       &tool_missing);
         if (rb != FC_OK) return rb;
@@ -429,7 +445,23 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
     return FC_OK;
 }
 
-fc_result fc_project_run(const char *dir, const char *name,
+/* Copies s into buf and splits on whitespace; out[i] point into buf. */
+static int split_run_args(char *buf, const char *s, char **out, int cap) {
+    if (!s || !*s) return 0;
+    snprintf(buf, FC_RUN_FLAGS_CAP, "%s", s);
+    int n = 0;
+    char *p = buf;
+    while (*p && n < cap) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        out[n++] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = 0;
+    }
+    return n;
+}
+
+fc_result fc_project_run(const char *dir, const char *name, const fc_build_config *cfg,
                          fc_project_execution *out, int timeout_ms) {
     out->run_exit = -1;
     if (!dir || !*dir || !name || !*name) return FC_INVALID;
@@ -443,10 +475,18 @@ fc_result fc_project_run(const char *dir, const char *name,
     if (snprintf(exe, sizeof exe, "%s/%s", build_dir, name) >= (int)sizeof exe)
         return FC_TOO_LARGE;
 #endif
-    char *run_argv[2] = { exe, NULL };
+    char args_buf[FC_RUN_FLAGS_CAP];
+    char *tokens[64];
+    int nargs = split_run_args(args_buf, cfg ? cfg->run_args : NULL, tokens, 64);
+    char *run_argv[66];
+    run_argv[0] = exe;
+    for (int i = 0; i < nargs; i++) run_argv[1 + i] = tokens[i];
+    run_argv[1 + nargs] = NULL;
+    const char *run_cwd = (cfg && cfg->run_cwd && *cfg->run_cwd) ? cfg->run_cwd : dir;
     int tool_missing = 0;
-    fc_result r = fc_process_run(exe, run_argv, dir, out->run_output, sizeof out->run_output,
-                                 timeout_ms, &out->run_exit, &tool_missing);
+    fc_result r = fc_process_run(exe, run_argv, (char *)run_cwd, cfg ? cfg->run_env : NULL,
+                                out->run_output, sizeof out->run_output, timeout_ms,
+                                &out->run_exit, &tool_missing);
     if (r != FC_OK) return r;
     if (tool_missing) return FC_IO; /* built binary vanished: not a tool config issue */
     return out->run_exit ? FC_RUN_FAILED : FC_OK;

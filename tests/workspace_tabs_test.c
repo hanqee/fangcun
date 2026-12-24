@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
         assert(snprintf(probe, sizeof probe, "%s/probe", argv[1]) < (int)sizeof probe);
         assert(!mkdir(probe, 0777) || errno == EEXIST);
         fc_project_execution probe_exec;
-        fc_result r = fc_project_build(probe, "cmake", NULL, NULL, NULL, &probe_exec, 2000);
+        fc_result r = fc_project_build(probe, "cmake", NULL, NULL, NULL, NULL, &probe_exec, 2000);
         cmake_available = r == FC_COMPILE_FAILED || r == FC_OK;
         assert(cmake_available || r == FC_CMAKE_MISSING);
     }

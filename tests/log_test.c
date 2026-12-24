@@ -43,15 +43,15 @@ int main(int argc, char **argv) {
     /* 1. Disabled: no directory, no file, process runs stay silent. */
     fc_log_init(0, FC_LOG_INFO);
     assert(!fc_log_enabled());
-    assert(fc_process_run("/bin/echo", ok_argv, NULL, out, sizeof out, 5000, &code, &missing) == FC_OK);
+    assert(fc_process_run("/bin/echo", ok_argv, NULL, NULL, out, sizeof out, 5000, &code, &missing) == FC_OK);
     struct stat st;
     assert(stat(logs, &st) != 0);
 
     /* 2. Enabled: session marker, process record, level filter, flattening. */
     fc_log_init(1, FC_LOG_INFO);
     assert(fc_log_enabled());
-    assert(fc_process_run("/bin/echo", ok_argv, NULL, out, sizeof out, 5000, &code, &missing) == FC_OK);
-    assert(fc_process_run("/definitely/not/a/tool", bad_argv, NULL, out, sizeof out, 5000, &code, &missing) == FC_OK);
+    assert(fc_process_run("/bin/echo", ok_argv, NULL, NULL, out, sizeof out, 5000, &code, &missing) == FC_OK);
+    assert(fc_process_run("/definitely/not/a/tool", bad_argv, NULL, NULL, out, sizeof out, 5000, &code, &missing) == FC_OK);
     assert(missing);
     fc_log_write(FC_LOG_DEBUG, "t", "invisible debug line");
     fc_log_write(FC_LOG_INFO, "t", "multi\nline");
@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
     assert(d && e);
     fc_new(d, FC_C);
     assert(fc_save(d, src) == FC_OK);
-    assert(fc_build_run(d, "cc", "c++", e) == FC_OK);
+    assert(fc_build_run(d, "cc", "c++", NULL, e) == FC_OK);
     free(d); free(e);
     fc_log_write(FC_LOG_INFO, "t", "flush point");
     FILE *f = fopen(path, "rb");

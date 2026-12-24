@@ -53,6 +53,16 @@ typedef struct {
        fc_log_level (0 error .. 3 debug). Absent keys keep the defaults. */
     int dev_mode;
     int log_level;
+    /* v13: build/run configuration. Flag strings are whitespace separated and
+       appended to the compile command; run_cwd empty keeps the mode default
+       (single file: source dir, project: project dir); run_env holds
+       "NAME=value" pairs separated by ';' (empty = inherit current env). */
+    char extra_cflags[FC_RUN_FLAGS_CAP];
+    char extra_cxxflags[FC_RUN_FLAGS_CAP];
+    char link_libs[FC_RUN_FLAGS_CAP];
+    char run_args[FC_RUN_FLAGS_CAP];
+    char run_cwd[FC_PATH_CAP];
+    char run_env[FC_RUN_ENV_CAP];
 } ui_settings;
 
 typedef enum {
@@ -151,6 +161,10 @@ typedef enum {
     UI_AGENT_TITLE, UI_AGENT_TASK_NEW, UI_AGENT_TASK_HISTORY, UI_AGENT_TASK_SEARCH,
     UI_AGENT_SESSION_EMPTY, UI_AGENT_SEARCH_PLACE, UI_AGENT_NO_MATCH_SESS,
     UI_WS_CTX_COPY_PATH_REL,
+    UI_RUN_PAGE, UI_SECTION_COMPILE, UI_SECTION_RUNTIME,
+    UI_EXTRA_C_FLAGS, UI_EXTRA_CXX_FLAGS, UI_LINK_LIBS,
+    UI_RUN_ARGS, UI_WORKING_DIR, UI_ENV_VARS,
+    UI_COMPILE_HINT, UI_ARGS_HINT, UI_CWD_HINT, UI_ENV_HINT,
     UI_TEXT_COUNT
 } ui_text_key;
 

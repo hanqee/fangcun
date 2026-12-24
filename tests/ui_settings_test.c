@@ -397,6 +397,29 @@ int main(int argc, char **argv) {
         assert(!strcmp(s.models[0].name, "本地 快速") &&
                !strcmp(s.models[0].api_key, "sk-\nkey"));
     }
+    /* JSON roundtrip keeps the v13 run block (flags, libs, args, cwd, env). */
+    {
+        ui_settings full = ui_default_settings();
+        snprintf(full.extra_cflags, sizeof full.extra_cflags, "%s", "-O2 -Wall");
+        snprintf(full.extra_cxxflags, sizeof full.extra_cxxflags, "%s", "-O3");
+        snprintf(full.link_libs, sizeof full.link_libs, "%s", "-lm -lpthread");
+        snprintf(full.run_args, sizeof full.run_args, "%s", "hello world");
+        snprintf(full.run_cwd, sizeof full.run_cwd, "%s", "/tmp");
+        snprintf(full.run_env, sizeof full.run_env, "%s", "FC_TEST_VAR=1;FC_OTHER=two");
+        assert(ui_save_settings(path, full));
+        assert(ui_load_settings(path, &s));
+        assert(!strcmp(s.extra_cflags, "-O2 -Wall") && !strcmp(s.extra_cxxflags, "-O3") &&
+               !strcmp(s.link_libs, "-lm -lpthread") && !strcmp(s.run_args, "hello world") &&
+               !strcmp(s.run_cwd, "/tmp") && !strcmp(s.run_env, "FC_TEST_VAR=1;FC_OTHER=two"));
+    }
+    /* A config without a run block loads with empty run fields. */
+    {
+        ui_settings minimal = ui_default_settings();
+        assert(ui_save_settings(path, minimal));
+        assert(ui_load_settings(path, &s));
+        assert(!s.extra_cflags[0] && !s.extra_cxxflags[0] && !s.link_libs[0] &&
+               !s.run_args[0] && !s.run_cwd[0] && !s.run_env[0]);
+    }
     /* JSON tolerance: minimal file, unknown fields, and rejections. */
     write_bytes(path, "{\"version\":1}");
     assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN &&

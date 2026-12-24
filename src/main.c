@@ -105,7 +105,7 @@ typedef struct {
     char wizard_name[FC_PROJECT_NAME_MAX];
     char wizard_dir[FC_PATH_CAP];
     int wizard_lang, wizard_shared;
-    int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=模型 */
+    int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=运行, 4=模型 */
     /* 模型页草稿：列表副本 + 行内编辑表单，应用按钮统一回写 preferences。 */
     fc_model dialog_models[FC_MODEL_MAX];
     int dialog_model_count, dialog_default;
@@ -616,8 +616,16 @@ static void run_file(app_state *a) {
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
     const char *cc = compiler_cc(a), *cxx = compiler_cxx(a);
+    const fc_build_config cfg = {
+        .extra_cflags = a->preferences.extra_cflags,
+        .extra_cxxflags = a->preferences.extra_cxxflags,
+        .link_libs = a->preferences.link_libs,
+        .run_args = a->preferences.run_args,
+        .run_cwd = a->preferences.run_cwd,
+        .run_env = a->preferences.run_env,
+    };
     fc_result result = fc_build_run(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
-                                    &tab->execution);
+                                    &cfg, &tab->execution);
     status(a, result);
     a->output_visible = true;
     a->output_tab = tab->execution.compile_exit == 0 ? 1 : 0;
@@ -630,8 +638,16 @@ static void compile_file(app_state *a) {
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
     const char *cc = compiler_cc(a), *cxx = compiler_cxx(a);
+    const fc_build_config cfg = {
+        .extra_cflags = a->preferences.extra_cflags,
+        .extra_cxxflags = a->preferences.extra_cxxflags,
+        .link_libs = a->preferences.link_libs,
+        .run_args = a->preferences.run_args,
+        .run_cwd = a->preferences.run_cwd,
+        .run_env = a->preferences.run_env,
+    };
     fc_result result = fc_compile(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
-                                  &tab->execution);
+                                 &cfg, &tab->execution);
     status(a, result);
     a->output_visible = true;
     a->output_tab = 0;
@@ -753,9 +769,17 @@ static fc_result build_project(app_state *a) {
     if (dirty_tabs(a) && !save_all(a)) return FC_INVALID;
     reset_project_exec(a);
     const char *generator = a->preferences.generator[0] ? a->preferences.generator : NULL;
+    const fc_build_config cfg = {
+        .extra_cflags = a->preferences.extra_cflags,
+        .extra_cxxflags = a->preferences.extra_cxxflags,
+        .link_libs = a->preferences.link_libs,
+        .run_args = a->preferences.run_args,
+        .run_cwd = a->preferences.run_cwd,
+        .run_env = a->preferences.run_env,
+    };
     fc_result result = fc_project_build(a->workspace, cmake_tool(a), generator,
                                         compiler_cc(a), compiler_cxx(a),
-                                        &a->project_exec, 60000);
+                                        &cfg, &a->project_exec, 60000);
     a->output_visible = true;
     a->output_tab = 0;
     status(a, result);
@@ -776,7 +800,15 @@ static void run_project(app_state *a) {
         message_text(a, UI_PROJECT_LIB_ONLY);
         return;
     }
-    result = fc_project_run(a->workspace, name, &a->project_exec, 10000);
+    const fc_build_config cfg = {
+        .extra_cflags = a->preferences.extra_cflags,
+        .extra_cxxflags = a->preferences.extra_cxxflags,
+        .link_libs = a->preferences.link_libs,
+        .run_args = a->preferences.run_args,
+        .run_cwd = a->preferences.run_cwd,
+        .run_env = a->preferences.run_env,
+    };
+    result = fc_project_run(a->workspace, name, &cfg, &a->project_exec, 10000);
     status(a, result);
     a->output_tab = 1;
 }
@@ -1582,7 +1614,7 @@ static void open_url(app_state *a, const char *url) {
     int exit_code = 0, missing = 0;
 #ifdef _WIN32
     char *args[] = { "cmd", "/c", "start", "", (char *)url, NULL };
-    fc_result r = fc_process_run("cmd", args, NULL, out, sizeof out, 5000,
+    fc_result r = fc_process_run("cmd", args, NULL, NULL, out, sizeof out, 5000,
                                 &exit_code, &missing);
 #else
     const char *prog =
@@ -1592,7 +1624,7 @@ static void open_url(app_state *a, const char *url) {
         "xdg-open";
 #endif
     char *args[] = { (char *)prog, (char *)url, NULL };
-    fc_result r = fc_process_run(prog, args, NULL, out, sizeof out, 5000,
+    fc_result r = fc_process_run(prog, args, NULL, NULL, out, sizeof out, 5000,
                                  &exit_code, &missing);
 #endif
     if (r != FC_OK || missing) message_text(a, UI_RESULT_IO);
@@ -3798,9 +3830,12 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE), .icon = CUI_ICON_FILE,
                                          .selected = state.options_page == 2))
                             state.options_page = 2;
-                        if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
+                        if (cui_nav_item(ui, T(&state, UI_RUN_PAGE), .icon = CUI_ICON_SETTINGS,
                                          .selected = state.options_page == 3))
                             state.options_page = 3;
+                        if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
+                                         .selected = state.options_page == 4))
+                            state.options_page = 4;
                     }
                     cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
                         if (state.options_page == 0) {
@@ -4090,7 +4125,47 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                     persist_preferences(&state);
                                 }
                             }
-                        } else {
+                        } else if (state.options_page == 3) {
+                            /* 运行页：编译与运行配置，改动即持久化。 */
+                            cui_text_ex(ui, T(&state, UI_SECTION_COMPILE),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            if (cui_input(ui, "run-c-flags", state.preferences.extra_cflags,
+                                          sizeof state.preferences.extra_cflags,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .placeholder = "-O2 -Wall",
+                                          .hint = T(&state, UI_COMPILE_HINT)) & CUI_CHANGED)
+                                persist_preferences(&state);
+                            if (cui_input(ui, "run-cxx-flags", state.preferences.extra_cxxflags,
+                                          sizeof state.preferences.extra_cxxflags,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .placeholder = "-O2 -Wall",
+                                          .hint = T(&state, UI_COMPILE_HINT)) & CUI_CHANGED)
+                                persist_preferences(&state);
+                            if (cui_input(ui, "run-libs", state.preferences.link_libs,
+                                          sizeof state.preferences.link_libs,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .placeholder = "-lm -lpthread") & CUI_CHANGED)
+                                persist_preferences(&state);
+                            cui_text_ex(ui, T(&state, UI_SECTION_RUNTIME),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            if (cui_input(ui, "run-args", state.preferences.run_args,
+                                          sizeof state.preferences.run_args,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .hint = T(&state, UI_ARGS_HINT)) & CUI_CHANGED)
+                                persist_preferences(&state);
+                            if (cui_input(ui, "run-cwd", state.preferences.run_cwd,
+                                          sizeof state.preferences.run_cwd,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .hint = T(&state, UI_CWD_HINT)) & CUI_CHANGED)
+                                persist_preferences(&state);
+                            if (cui_input(ui, "run-env", state.preferences.run_env,
+                                          sizeof state.preferences.run_env,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .hint = T(&state, UI_ENV_HINT)) & CUI_CHANGED)
+                                persist_preferences(&state);
+                        } else if (state.options_page == 4) {
                             /* 模型页：多模型草稿列表 + 行内编辑表单，应用按钮统一回写。 */
                             for (int i = 0; i < state.dialog_model_count; i++) {
                                 fc_model *m = &state.dialog_models[i];

@@ -7,6 +7,8 @@
 #define FC_TEXT_CAP (256 * 1024)
 #define FC_OUTPUT_CAP 32768
 #define FC_PATH_CAP 4096
+#define FC_RUN_FLAGS_CAP 512   /* whitespace-separated flag strings */
+#define FC_RUN_ENV_CAP 1024    /* "NAME=value" pairs separated by ';' */
 
 typedef enum { FC_C, FC_CPP, FC_HEADER, FC_TEXT, FC_MD } fc_language;
 typedef enum { FC_ENC_UTF8 = 0, FC_ENC_GBK = 1 } fc_encoding;
@@ -36,6 +38,20 @@ typedef struct {
     char build_dir[FC_PATH_CAP];
 } fc_execution;
 
+/* Build/run overrides shared by single-file and project modes. Every field may
+   be NULL/empty: empty flags keep the default command, empty run_cwd keeps the
+   mode default (single file: source dir, project: project dir), empty run_env
+   inherits the caller's environment. Flag and library strings are whitespace
+   separated; run_args likewise. */
+typedef struct {
+    const char *extra_cflags;
+    const char *extra_cxxflags;
+    const char *link_libs;
+    const char *run_args;
+    const char *run_cwd;
+    const char *run_env;
+} fc_build_config;
+
 const char *fc_template_text(fc_language language);
 /* Editor language key for cui_code_editor: "c", "cpp" or "text". */
 const char *fc_editor_lang(fc_language language);
@@ -50,8 +66,10 @@ void fc_new(fc_document *doc, fc_language language);
 fc_result fc_open(fc_document *doc, const char *path, fc_encoding default_encoding);
 /* Save with the document's on-disk encoding and newline style. */
 fc_result fc_save(fc_document *doc, const char *path);
-fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out);
-fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx, fc_execution *out);
+fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx,
+                      const fc_build_config *cfg, fc_execution *out);
+fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx,
+                     const fc_build_config *cfg, fc_execution *out);
 const char *fc_result_name(fc_result result);
 
 #endif

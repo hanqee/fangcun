@@ -55,15 +55,19 @@ fc_result fc_project_create(const fc_project_desc *desc, char *report, size_t re
 /* Configures (cmake -S -B) and builds (cmake --build). cmake is the executable
    name or path; generator may be NULL/empty for the platform default
    (MinGW Makefiles on Windows, Unix Makefiles elsewhere). cc/cxx may be
-   NULL/empty to leave compiler selection to CMake. timeout_ms per spawned
-   process. configures into <dir>/build (created by CMake). */
+   NULL/empty to leave compiler selection to CMake. cfg may be NULL; extra
+   flags and libraries reach CMake as cache variables (CMAKE_C_FLAGS,
+   CMAKE_CXX_FLAGS, CMAKE_EXE_LINKER_FLAGS). timeout_ms per spawned process.
+   Configures into <dir>/build (created by CMake). */
 fc_result fc_project_build(const char *dir, const char *cmake, const char *generator,
-                           const char *cc, const char *cxx,
+                           const char *cc, const char *cxx, const fc_build_config *cfg,
                            fc_project_execution *out, int timeout_ms);
 
-/* Runs the built target <name> from <dir>/build with cwd = dir.
-   The executable must exist (built first). */
-fc_result fc_project_run(const char *dir, const char *name,
+/* Runs the built target <name> from <dir>/build. cfg may be NULL; run_args
+   extend the argument vector, run_cwd overrides the working directory (default:
+   dir), run_env injects "NAME=value" environment pairs. The executable must
+   exist (built first). */
+fc_result fc_project_run(const char *dir, const char *name, const fc_build_config *cfg,
                          fc_project_execution *out, int timeout_ms);
 
 #endif

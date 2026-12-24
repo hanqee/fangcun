@@ -19,7 +19,7 @@
 static fc_result run_git(const char *git, char *const argv[], const char *cwd,
                         char *output, size_t cap, int timeout_ms) {
     int exit_code = -1, tool_missing = 0;
-    fc_result r = fc_process_run(git, argv, cwd, output, cap, timeout_ms,
+    fc_result r = fc_process_run(git, argv, cwd, NULL, output, cap, timeout_ms,
                                  &exit_code, &tool_missing);
     if (r != FC_OK) return r;
     if (tool_missing) return FC_TOOL_MISSING;
@@ -38,7 +38,7 @@ int fc_git_detect(const char *configured_path, char *git_path, size_t cap) {
     char output[256];
     char *args[] = { (char *)"git", (char *)"--version", NULL };
     int code = -1, missing = 0;
-    if (fc_process_run("git", args, NULL, output, sizeof output, 3000,
+    if (fc_process_run("git", args, NULL, NULL, output, sizeof output, 3000,
                        &code, &missing) == FC_OK && !missing && code == 0) {
         snprintf(git_path, cap, "%s", "git");
         return 1;
@@ -55,7 +55,7 @@ int fc_git_check_ignored(const char *git, const char *dir, const char *path) {
                      (char *)"--", (char *)path, NULL };
     int code = -1, missing = 0;
     /* check-ignore 用退出码表达结果：0 被忽略，1 未忽略，其余为错误。 */
-    if (fc_process_run(git, args, dir, output, sizeof output, 3000,
+    if (fc_process_run(git, args, dir, NULL, output, sizeof output, 3000,
                        &code, &missing) != FC_OK) return -1;
     if (missing) return -1;
     if (code == 0) return 1;
@@ -124,9 +124,13 @@ fc_result fc_git_refresh(const char *git, const char *dir, fc_git_state *out) {
     char *root_argv[] = { (char *)git, (char *)"rev-parse", (char *)"--show-toplevel", NULL };
     char root_buf[FC_PATH_CAP];
     int root_code = -1, root_missing = 0;
-    fc_result r = fc_process_run(git, root_argv, dir, root_buf, sizeof root_buf,
+    fc_result r = fc_process_run(git, root_argv, dir, NULL, root_buf, sizeof root_buf,
                                  5000, &root_code, &root_missing);
-    if (r != FC_OK || root_missing || root_code != 0) return FC_IO;
+    if (r != FC_OK || root_missing || root_code != 0) {
+        FC_LOGW("git", "repo detection failed in %s (git=%s code=%d missing=%d)",
+                dir, git, root_code, root_missing);
+        return FC_IO;
+    }
     /* Strip trailing newline from root path */
     size_t rlen = strlen(root_buf);
     while (rlen > 0 && (root_buf[rlen - 1] == '\n' || root_buf[rlen - 1] == '\r')) root_buf[--rlen] = 0;
@@ -137,7 +141,7 @@ fc_result fc_git_refresh(const char *git, const char *dir, fc_git_state *out) {
     char *branch_argv[] = { (char *)git, (char *)"rev-parse", (char *)"--abbrev-ref", (char *)"HEAD", NULL };
     char branch_buf[FC_GIT_BRANCH_MAX];
     int branch_code = -1, b_missing = 0;
-    if (fc_process_run(git, branch_argv, root_buf, branch_buf, sizeof branch_buf,
+    if (fc_process_run(git, branch_argv, root_buf, NULL, branch_buf, sizeof branch_buf,
                        5000, &branch_code, &b_missing) == FC_OK && !b_missing && branch_code == 0) {
         size_t blen = strlen(branch_buf);
         while (blen > 0 && (branch_buf[blen - 1] == '\n' || branch_buf[blen - 1] == '\r')) branch_buf[--blen] = 0;
@@ -148,7 +152,7 @@ fc_result fc_git_refresh(const char *git, const char *dir, fc_git_state *out) {
     char *status_argv[] = { (char *)git, (char *)"status", (char *)"--porcelain", (char *)"-b", NULL };
     char status_buf[FC_OUTPUT_CAP];
     int status_code = -1, s_missing = 0;
-    r = fc_process_run(git, status_argv, root_buf, status_buf, sizeof status_buf,
+    r = fc_process_run(git, status_argv, root_buf, NULL, status_buf, sizeof status_buf,
                        10000, &status_code, &s_missing);
     char *cursor, *line, *nl;
     if (r == FC_OK && !s_missing && status_code == 0) {
@@ -179,7 +183,7 @@ fc_result fc_git_refresh(const char *git, const char *dir, fc_git_state *out) {
     char *log_argv[] = { (char *)git, (char *)"log", (char *)"--oneline", (char *)"-20", NULL };
     char log_buf[FC_OUTPUT_CAP];
     int log_code = -1, l_missing = 0;
-    if (fc_process_run(git, log_argv, root_buf, log_buf, sizeof log_buf,
+    if (fc_process_run(git, log_argv, root_buf, NULL, log_buf, sizeof log_buf,
                        10000, &log_code, &l_missing) == FC_OK && !l_missing && log_code == 0) {
         cursor = log_buf;
         while (*cursor && out->commit_count < FC_GIT_COMMITS_MAX) {
@@ -385,7 +389,7 @@ static void *clone_thread(void *arg) {
     char *argv[] = { j->git, (char *)"clone", (char *)"--progress", (char *)"--",
                      j->url, j->dir, NULL };
     int code = -1, missing = 0;
-    fc_result r = fc_process_run_live(j->git, argv, NULL, output, sizeof output,
+    fc_result r = fc_process_run_live(j->git, argv, NULL, NULL, output, sizeof output,
                                       FC_CLONE_TIMEOUT_MS, &code, &missing, &j->cancel,
                                       clone_on_chunk, j);
     if (r == FC_CANCELLED) {

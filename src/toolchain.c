@@ -161,7 +161,7 @@ static int probe_version(const char *path, char *version, size_t cap,
     char output[512];
     char *args[] = { (char *)path, (char *)"--version", NULL };
     int code = -1, missing = 0;
-    if (fc_process_run(path, args, NULL, output, sizeof output, 3000, &code, &missing) != FC_OK)
+    if (fc_process_run(path, args, NULL, NULL, output, sizeof output, 3000, &code, &missing) != FC_OK)
         return 0;
     if (missing || code != 0) return 0;
     size_t len = strcspn(output, "\n");

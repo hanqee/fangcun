@@ -110,33 +110,55 @@ static int fc_build_directory(char *out, size_t cap) {
     return fc_utf8(directory, out, cap);
 }
 
-static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_execution *out, int do_run) {
+static fc_result win_build_run(const fc_document *doc, const char *compiler,
+                               const fc_build_config *cfg, fc_execution *out, int do_run) {
     if (!fc_build_directory(out->build_dir, sizeof out->build_dir)) return FC_IO;
     char exe[FC_PATH_CAP];
     if (snprintf(exe, sizeof exe, "%s\\program.exe", out->build_dir) >= (int)sizeof exe)
         return FC_INVALID;
-    char *compile_args[] = { (char *)compiler, doc->language == FC_C ? (char *)"-std=c11" : (char *)"-std=c++17",
-                             (char *)"-o", exe, (char *)doc->path, NULL };
+    char flags_buf[FC_RUN_FLAGS_CAP], libs_buf[FC_RUN_FLAGS_CAP];
+    char *tokens[2][80];
+    const char *extra = doc->language == FC_C ?
+        (cfg ? cfg->extra_cflags : NULL) : (cfg ? cfg->extra_cxxflags : NULL);
+    int nflags = split_into(flags_buf, extra, tokens[0], 80);
+    int nlibs = split_into(libs_buf, cfg ? cfg->link_libs : NULL, tokens[1], 80);
+    char *compile_args[96]; int cargc = 0;
+    compile_args[cargc++] = (char *)compiler;
+    compile_args[cargc++] = (char *)(doc->language == FC_C ? "-std=c11" : "-std=c++17");
+    for (int i = 0; i < nflags; i++) compile_args[cargc++] = tokens[0][i];
+    compile_args[cargc++] = (char *)"-o"; compile_args[cargc++] = exe;
+    compile_args[cargc++] = (char *)doc->path;
+    for (int i = 0; i < nlibs; i++) compile_args[cargc++] = tokens[1][i];
+    compile_args[cargc] = NULL;
     int tool_missing = 0;
-    fc_result r = fc_process_run(compiler, compile_args, NULL, out->build_output, sizeof out->build_output,
-                                 10000, &out->compile_exit, &tool_missing);
+    fc_result r = fc_process_run(compiler, compile_args, NULL, NULL, out->build_output,
+                                sizeof out->build_output, 10000, &out->compile_exit, &tool_missing);
     if (r != FC_OK) return r;
     if (tool_missing) return FC_TOOL_MISSING;
     if (out->compile_exit) return FC_COMPILE_FAILED;
     if (!do_run) return FC_OK;
     char cwd[FC_PATH_CAP];
-    const char *slash = strrchr(doc->path, '\\');
-    const char *other = strrchr(doc->path, '/');
-    if (other && (!slash || other > slash)) slash = other;
-    if (slash) {
-        size_t length = (size_t)(slash - doc->path);
-        if (!length) length = 1;
-        if (length == 2 && doc->path[1] == ':') length = 3;
-        memcpy(cwd, doc->path, length); cwd[length] = 0;
-    } else strcpy(cwd, ".");
-    char *run_args[] = { exe, NULL };
-    r = fc_process_run(exe, run_args, cwd, out->run_output, sizeof out->run_output,
-                       10000, &out->run_exit, &tool_missing);
+    if (cfg && cfg->run_cwd && *cfg->run_cwd) snprintf(cwd, sizeof cwd, "%s", cfg->run_cwd);
+    else {
+        const char *slash = strrchr(doc->path, '\\');
+        const char *other = strrchr(doc->path, '/');
+        if (other && (!slash || other > slash)) slash = other;
+        if (slash) {
+            size_t length = (size_t)(slash - doc->path);
+            if (!length) length = 1;
+            if (length == 2 && doc->path[1] == ':') length = 3;
+            memcpy(cwd, doc->path, length); cwd[length] = 0;
+        } else strcpy(cwd, ".");
+    }
+    char args_buf[FC_RUN_FLAGS_CAP];
+    char *rargs[64];
+    int nargs = split_into(args_buf, cfg ? cfg->run_args : NULL, rargs, 64);
+    char *run_args[66];
+    run_args[0] = exe;
+    for (int i = 0; i < nargs; i++) run_args[1 + i] = rargs[i];
+    run_args[1 + nargs] = NULL;
+    r = fc_process_run(exe, run_args, cwd, cfg ? cfg->run_env : NULL, out->run_output,
+                      sizeof out->run_output, 10000, &out->run_exit, &tool_missing);
     if (r != FC_OK) return r;
     return out->run_exit ? FC_RUN_FAILED : FC_OK;
 }

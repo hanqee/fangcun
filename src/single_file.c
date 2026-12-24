@@ -88,7 +88,8 @@ static fc_result read_source(const char *path, char *text, size_t cap, uint64_t 
 static fc_result win_read_source(const char *path, char *text, size_t cap, uint64_t *hash);
 static fc_result win_save_source(const fc_document *doc, const char *path,
                                  const char *bytes, size_t n);
-static fc_result win_build_run(const fc_document *doc, const char *compiler, fc_execution *out, int do_run);
+static fc_result win_build_run(const fc_document *doc, const char *compiler,
+                               const fc_build_config *cfg, fc_execution *out, int do_run);
 static int fc_transcode(const char *in, size_t in_n, char *out, size_t out_cap,
                         size_t *out_n, int gbk_to_utf8);
 #define read_source win_read_source
@@ -266,8 +267,25 @@ fc_result fc_save(fc_document *doc, const char *path) {
 /* Process execution lives in process.c. */
 #endif
 
+/* Copies s into buf and splits it on whitespace; out[i] point into buf and stay
+   valid until buf is out of scope. Returns the token count (0 when empty). */
+static int split_into(char *buf, const char *s, char **out, int cap) {
+    if (!s || !*s) return 0;
+    snprintf(buf, FC_RUN_FLAGS_CAP, "%s", s);
+    int n = 0;
+    char *p = buf;
+    while (*p && n < cap) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        out[n++] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = 0;
+    }
+    return n;
+}
+
 static fc_result build_run_internal(fc_document *doc, const char *cc, const char *cxx,
-                                     fc_execution *out, int do_run) {
+                                     const fc_build_config *cfg, fc_execution *out, int do_run) {
     memset(out, 0, sizeof *out);
     out->compile_exit = out->run_exit = -1;
     if (!doc->has_path || doc->dirty) return out->result = FC_INVALID;
@@ -283,7 +301,7 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     if (!compiler || !*compiler || strchr(compiler, '/') || strchr(compiler, '\\') || compiler[0] == '-')
         return out->result = FC_TOOL_MISSING;
 #ifdef _WIN32
-    return out->result = win_build_run(doc, compiler, out, do_run);
+    return out->result = win_build_run(doc, compiler, cfg, out, do_run);
 #else
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
@@ -294,25 +312,43 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     char binary[FC_PATH_CAP];
     if (snprintf(binary, sizeof binary, "%s/program", out->build_dir) >= (int)sizeof binary)
         return out->result = FC_INVALID;
-    char *args[] = { (char *)compiler, doc->language == FC_C ? "-std=c11" : "-std=c++17",
-                     "-o", binary, doc->path, NULL };
+    char flags_buf[FC_RUN_FLAGS_CAP], libs_buf[FC_RUN_FLAGS_CAP];
+    char *tokens[2][80];
+    const char *extra = doc->language == FC_C ?
+        (cfg ? cfg->extra_cflags : NULL) : (cfg ? cfg->extra_cxxflags : NULL);
+    int nflags = split_into(flags_buf, extra, tokens[0], 80);
+    int nlibs = split_into(libs_buf, cfg ? cfg->link_libs : NULL, tokens[1], 80);
+    char *args[96]; int argc = 0;
+    args[argc++] = (char *)compiler;
+    args[argc++] = (char *)(doc->language == FC_C ? "-std=c11" : "-std=c++17");
+    for (int i = 0; i < nflags; i++) args[argc++] = tokens[0][i];
+    args[argc++] = (char *)"-o"; args[argc++] = binary; args[argc++] = (char *)doc->path;
+    for (int i = 0; i < nlibs; i++) args[argc++] = tokens[1][i];
+    args[argc] = NULL;
     int tool_missing = 0;
-    fc_result r = fc_process_run(compiler, args, NULL, out->build_output, sizeof out->build_output,
+    fc_result r = fc_process_run(compiler, args, NULL, NULL, out->build_output, sizeof out->build_output,
                                  10000, &out->compile_exit, &tool_missing);
     if (r != FC_OK) return out->result = r;
     if (tool_missing) return out->result = FC_TOOL_MISSING;
     if (out->compile_exit) return out->result = FC_COMPILE_FAILED;
     if (!do_run) return out->result = FC_OK;
     char captured[FC_OUTPUT_CAP];
-    char *runargs[] = { binary, NULL };
+    char args_buf[FC_RUN_FLAGS_CAP];
+    char *rargs[64];
+    int nargs = split_into(args_buf, cfg ? cfg->run_args : NULL, rargs, 64);
+    char *runargs[66];
+    runargs[0] = binary;
+    for (int i = 0; i < nargs; i++) runargs[1 + i] = rargs[i];
+    runargs[1 + nargs] = NULL;
     const char *slash = strrchr(doc->path, '/');
     char cwd[FC_PATH_CAP];
-    if (slash) {
+    if (cfg && cfg->run_cwd && *cfg->run_cwd) snprintf(cwd, sizeof cwd, "%s", cfg->run_cwd);
+    else if (slash) {
         size_t len = (size_t)(slash - doc->path);
         if (!len) len = 1;
         memcpy(cwd, doc->path, len); cwd[len] = 0;
     } else strcpy(cwd, ".");
-    r = fc_process_run(binary, runargs, cwd, captured, sizeof captured,
+    r = fc_process_run(binary, runargs, cwd, cfg ? cfg->run_env : NULL, captured, sizeof captured,
                        10000, &out->run_exit, &tool_missing);
     strcpy(out->run_output, captured);
     if (r != FC_OK) return out->result = r;
@@ -331,14 +367,16 @@ static void log_exec(const char *op, fc_document *doc, const char *compiler,
                  out->compile_exit, out->run_exit, out->build_dir);
 }
 
-fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
-    fc_result r = build_run_internal(doc, cc, cxx, out, 1);
+fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx,
+                       const fc_build_config *cfg, fc_execution *out) {
+    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 1);
     log_exec("build+run", doc, doc->language == FC_CPP ? cxx : cc, r, out);
     return r;
 }
 
-fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx, fc_execution *out) {
-    fc_result r = build_run_internal(doc, cc, cxx, out, 0);
+fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx,
+                    const fc_build_config *cfg, fc_execution *out) {
+    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 0);
     log_exec("compile", doc, doc->language == FC_CPP ? cxx : cc, r, out);
     return r;
 }
