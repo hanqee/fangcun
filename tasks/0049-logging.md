@@ -70,3 +70,4 @@ macOS 之外（Windows 7/10/11）运行时行为全部未测试，需在实机�
 ## 提交记录
 
 - 2026-12-22 分组提交：`567f48e` feat(log)、`22301bd` fix(agent)、`68357e1` feat(ui)、`53e85a1` feat(instrumentation)、`75721e7` test(log)，外加本条 docs(tasks) 记录提交。三远端未推送（用户未要求）。
+- 2026-12-24 手势修正提交 `5dd788b` fix(ui)、`a558cc4` docs(tasks)，同一提交点 `git push origin/gitee/gitcode main` 均快进成功（09d606d..a558cc4）。
