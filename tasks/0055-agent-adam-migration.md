@@ -31,6 +31,8 @@
 - 关键发现（Adam 会话契约修正）：`fc_agent_start` 并不往 `s->h` 写 SYSTEM 轮，SYSTEM 是 `adam_run` 每轮按 identity＋instructions＋bootstrap 组合后注入历史的；`adam_session_save` 会把这个**组合文本**原样落库，`adam_session_load` 又把 SYSTEM 轮转写成 USER，且内容与会话的 `system_prompt` 不相等——按原文剥离的初版实现失效。定案：save 端落库前摘掉头部 SYSTEM 轮（持锁摘除、存完放回，不影响在途历史），load 端得到纯 user/assistant/tool 序列、无需剥离，恢复后由会话自身 instructions 重新注入，不重复堆积。
 - 2026-12-23：新增 `tests/agent_store_test.c`（仅 adam 后端）：假 LLM 免网络，八项断言——存储打开、保存生成 id、列表标题取首条用户消息、恢复后历史为 user,assistant 两条（验证 save 摘除生效）、`fc_agent_history_json` 快照形状（role/text，无 tool 堆积）、同 id 反复保存不增条、纯 CJK 长标题 UTF-8 完整截断（逐字符走序列，杜绝 64 字节二次截断断字符；显示宽度与派生宽度统一为 `fallback[64]`）、删除后列表消失且 load 失败。全新库与复用既有库两种前置各跑一轮，均 8/8；曾暴露测试自身缺陷——drain 预扫描 DONE 不消费导致下一会话读到残留 DONE 提前返回，修正为弹出即返回。回归：门禁②套件重链重跑 10/10；`agent_test`/`agent_img_test`（self＋stub 后端）通过；`make`（adam）与 `make CROSS=win`（self）除 git-log 面板既有 2 条 `-Wmissing-braces` 外零新增告警。GUI 会话行为欢迎页不渲染面板，`.temp` 冒烟不覆盖，归门禁④人工回归。
 
+- 2026-12-23：一期会话持久化分五组提交（`d1cf4ba` Makefile 回退修复、`667d827` Adam 持久化＋stub、`9a5c960` 面板会话行、`ddee7e1` store 测试、`3ca02d2` 本记录），连同既有两提交（`695e6b0`、`c476a8c`）推送 origin（GitHub）、gitee、gitcode 三远程 `main`，三处均 `8944a89..c476a8c` 快进成功；推送后逐一 `ls-remote` 核对，远端最终指针一致为 `c476a8c`。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
