@@ -254,6 +254,7 @@ int main(int argc, char **argv) {
     right_click_rect(alpha_row);
     assert(has_label(T(&state, UI_WS_CTX_OPEN)));
     assert(has_label(T(&state, UI_WS_CTX_COPY_PATH)));
+    assert(has_label(T(&state, UI_WS_CTX_COPY_PATH_REL)));
     assert(has_label(T(&state, UI_WS_CTX_REVEAL)));
     assert(has_label(T(&state, UI_WS_CTX_RENAME)));
     assert(has_label(T(&state, UI_WS_CTX_DELETE)));
@@ -264,6 +265,12 @@ int main(int argc, char **argv) {
     assert(!strcmp(clipboard, alpha));
     assert(!strcmp(state.message, T(&state, UI_WS_PATH_COPIED)));
     assert(!has_label(T(&state, UI_WS_CTX_COPY_PATH))); /* menu closed */
+    assert(state.count == 0);
+
+    /* 相对路径以项目主目录为根。 */
+    right_click_rect(tree_rect("alpha.c"));
+    choose_menu(T(&state, UI_WS_CTX_COPY_PATH_REL));
+    assert(!strcmp(clipboard, "alpha.c"));
     assert(state.count == 0);
 
     /* Reveal failure (helper missing) surfaces a readable status message. */
@@ -299,6 +306,7 @@ int main(int argc, char **argv) {
     int beta_visible = 0;
     right_click_rect(tree_rect("src"));
     assert(has_label(T(&state, UI_WS_CTX_COPY_PATH)));
+    assert(has_label(T(&state, UI_WS_CTX_COPY_PATH_REL)));
     assert(has_label(T(&state, UI_WS_CTX_REVEAL)));
     assert(has_label(T(&state, UI_WS_CTX_REFRESH)));
     assert(has_label(T(&state, UI_WS_CTX_NEW_FILE)));
@@ -316,6 +324,10 @@ int main(int argc, char **argv) {
     choose_menu(T(&state, UI_WS_CTX_COPY_PATH));
     assert(!strcmp(clipboard, src));
     assert(folder_open(&state, src) && *folder_open(&state, src));
+
+    right_click_rect(tree_rect("src"));
+    choose_menu(T(&state, UI_WS_CTX_COPY_PATH_REL));
+    assert(!strcmp(clipboard, "src"));
 
     assert(!remove(log));
     right_click_rect(tree_rect("src"));
