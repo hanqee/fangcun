@@ -34,6 +34,18 @@ static bool rect_for_text(const char *s, cui_rect *r) {
     return false;
 }
 
+static bool rect_for_text_in(const char *s, cui_rect *r, cui_rect in) {
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (n->text && !strcmp(n->text, s) &&
+            n->rect.x >= in.x - 1 && n->rect.x + n->rect.w <= in.x + in.w + 1) {
+            *r = n->rect;
+            return true;
+        }
+    }
+    return false;
+}
+
 static cui_rect tab_rect(void) {
     cui_rect r = {0};
     char label[FC_PATH_CAP + 8];
@@ -56,6 +68,14 @@ static void click_entry(void) {
     /* The project icon is the first button in the narrow stripe. */
     cui_rect stripe = stripe_rect();
     float x = stripe.x + stripe.w / 2, y = stripe.y + 26;
+    cui_input_mouse_move(ui, x, y); frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true); frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false); frame();
+    frame();
+}
+
+static void click_rect(cui_rect r) {
+    float x = r.x + r.w / 2, y = r.y + r.h / 2;
     cui_input_mouse_move(ui, x, y); frame();
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true); frame();
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false); frame();
@@ -100,16 +120,18 @@ static cui_rect agent_panel_rect(const char *title, float w) {
     }
 }
 
-/* Agent panel: docked right of the editor, and its visibility toggles. */
+/* Agent panel: docked right of the editor, and its visibility toggles.
+   TRAE-style top bar: title left, icon tools right (new/history/search/
+   save/close); the old bottom session row is gone. */
 static void check_agent(int visible, float w, float h) {
     cui_set_viewport(ui, w, h, 1);
     state.agent_panel_visible = visible != 0;
     for (int i = 0; i < 4; i++) frame();
     cui_rect title, tab = tab_rect();
-    bool has = rect_for_text(T(&state, UI_AGENT_PANEL), &title);
+    bool has = rect_for_text(T(&state, UI_AGENT_TITLE), &title);
     assert(has == (visible != 0));
     if (visible) {
-        cui_rect panel = agent_panel_rect(T(&state, UI_AGENT_PANEL), w);
+        cui_rect panel = agent_panel_rect(T(&state, UI_AGENT_TITLE), w);
         assert(panel.x > tab.x + tab.w - 1);   /* panel starts right of the editor */
         assert(panel.x + panel.w <= w + 1);   /* inside the viewport */
         assert(title.x >= panel.x && title.x + title.w <= panel.x + panel.w + 1);
@@ -117,6 +139,18 @@ static void check_agent(int visible, float w, float h) {
         assert(rect_for_text(T(&state, UI_AGENT_SEND), &send));
         assert(send.x >= panel.x && send.x + send.w <= panel.x + panel.w + 1);
         assert(send.y > title.y);
+        /* 顶栏右侧五个图标按钮，且横排位于标题右侧（图标字形与标签页
+           关闭按钮重名，只在面板矩形内查找） */
+        const char *tools[5] = { CUI_ICON_PLUS, CUI_ICON_HISTORY, CUI_ICON_SEARCH,
+                                 CUI_ICON_SAVE, CUI_ICON_X };
+        for (int i = 0; i < 5; i++) {
+            cui_rect r;
+            assert(rect_for_text_in(tools[i], &r, panel));
+            assert(r.x > title.x && r.y < send.y);
+        }
+        /* 底部旧会话操作行已移除（原下拉占位文案不再出现） */
+        cui_rect gone;
+        assert(!rect_for_text(T(&state, UI_AGENT_SESSIONS), &gone));
     }
 }
 
@@ -134,6 +168,19 @@ int main(void) {
     new_file(&state, FC_C);
     check(1, 0, 0, 1200, 780);
     check_agent(1, 1200, 780);
+    {   /* 顶栏历史按钮开合浮层（TRAE 风格会话入口） */
+        cui_rect panel = agent_panel_rect(T(&state, UI_AGENT_TITLE), 1200), r;
+        assert(rect_for_text_in(CUI_ICON_HISTORY, &r, panel));
+        click_rect(r);
+        assert(cui_popover_is_open(ui, "agent-hist-pop"));
+        click_rect(r);
+        assert(!cui_popover_is_open(ui, "agent-hist-pop"));
+        assert(rect_for_text_in(CUI_ICON_SEARCH, &r, panel));
+        click_rect(r);
+        assert(cui_popover_is_open(ui, "agent-search-pop"));
+        click_rect(r);
+        assert(!cui_popover_is_open(ui, "agent-search-pop"));
+    }
     check_agent(0, 1200, 780);
     check_agent(1, 932, 581);
     {   /* status bar indent widget renders with the default tab size */
