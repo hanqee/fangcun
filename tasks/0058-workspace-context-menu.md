@@ -37,6 +37,10 @@
   - `src/main.c`：文件/目录/根菜单加入新建文件、新建文件夹、重命名、删除；名称对话框使用固定标题，实时校验并阻止非法或冲突提交，删除确认框展示目标名称、永久删除提示、受影响打开标签页数量及未保存修改数量；名称输入框使用每次打开递增的 epoch 后缀恢复自动聚焦。创建成功后自动展开父目录、刷新树并打开/选中新文件，持久化 `workspace.json`；重命名同步标签页路径并保留内容与 `dirty` 标记，同步目录展开状态、Git 差异选择与探测/工作区状态；删除确认后递归删除、关闭受影响标签页、清理 Git 选择与失效展开状态并落盘，取消不产生副作用。
   - `src/ui_settings.h/c`：追加新建/重命名/删除菜单项、固定对话框标题、名称校验与文件操作错误、删除确认与受影响标签页文案键（中英文）。
   - 测试：`tests/workspace_files_test.c` 扩充名称校验、创建/重命名/删除、重名、非法名、越界与符号链接不跟随断言；`tests/workspace_context_menu_test.c` 扩充真实帧第二阶段流程：根节点新建目录、非法名/重名阻止、含空格与非 ASCII 名称、父目录自动展开、新文件打开标签、`workspace.json` 落盘、文件与目录重命名保留内容/未保存标记并同步标签/目录/Git 路径、删除确认含标签与未保存数量、取消无副作用、确认后关闭受影响标签并清理状态、删除普通文件、脏标签关闭文件夹确认框取消流程。
+- 2026-12-24：第三阶段（复制路径拆分，用户追加需求）完成。
+  - `src/main.c`：文件/目录右键菜单的“复制路径”拆为“复制绝对路径”与“复制相对路径”两项；新增 `ws_relative_path(root, full, out, cap)`，以当前项目主目录 `a->workspace` 为根计算相对路径（容忍根路径末尾斜杠，full 恰为根时输出 `.`，full 不在根下时回退完整路径，保证剪贴板内容始终可用）。
+  - `src/ui_settings.h/c`：`UI_WS_CTX_COPY_PATH` 文案改为“复制绝对路径／Copy Absolute Path”，末尾追加 `UI_WS_CTX_COPY_PATH_REL`（“复制相对路径／Copy Relative Path”）。
+  - 测试：`workspace_context_menu_test` 增补两项菜单断言与剪贴板内容校验（文件节点相对路径为 `alpha.c`，目录节点相对路径为 `src`）。
 
 ## 产物清单
 
@@ -48,7 +52,7 @@
 | `Makefile` | 纳入 `workspace_files.o`（第一阶段已完成） | 已验证 |
 | `src/ui_settings.h` | 工作区菜单、对话框、名称校验与错误提示文案键 | 已验证 |
 | `src/ui_settings.c` | 对应中英文案 | 已验证（ui_settings_test 通过） |
-| `src/main.c` | 目录树右键菜单、新建/重命名/删除对话框、状态同步与自动聚焦 | 已验证（macOS 编译+测试；Win 交叉编译通过） |
+| `src/main.c` | 目录树右键菜单、新建/重命名/删除对话框、状态同步与自动聚焦、复制路径拆分为绝对/相对两项 | 已验证（macOS 编译+测试；Win 交叉编译通过） |
 | `tests/workspace_files_test.c` | 名称校验、创建/重命名/删除与 reveal 模块测试 | 已验证（macOS 通过） |
 | `tests/workspace_context_menu_test.c` | 两阶段真实帧右键菜单与状态同步测试 | 已验证（macOS 通过） |
 | `tests/startup_last_project_test.c` | 编译注释补 `workspace_files.o`（第一阶段） | 已验证 |
@@ -67,6 +71,8 @@
 | 第二阶段 5. 删除 | macOS，`build/workspace_context_menu_test <临时目录>` | 通过 | 删除目录确认框展示目标名、目录永久删除说明、2 个受影响标签与 1 个未保存修改提示；取消后目录/标签/未保存标记/Git 选择均保留；确认后目录递归删除、受影响标签关闭、Git 选择清空、展开状态清理、`workspace.json` 删除对应目录项，剩余标签与激活项有效；删除普通文件展示文件说明且无标签行，确认后文件消失 |
 | 第二阶段 6. 根折叠与关闭文件夹（未保存确认） | macOS，`build/workspace_context_menu_test <临时目录>` | 通过 | 脏标签时根菜单关闭文件夹进入既有确认框，展示 `UI_CLOSE_FOLDER_TITLE`/`UI_CLOSE_FOLDER_DESC`，取消后工作区与标签保留；清除脏标记后再次关闭回到欢迎页且标签清零 |
 | 第一阶段 4. 构建与回归 | macOS `make -j4`、`make CROSS=win -j4`；`workspace_context_menu_test`、`workspace_files_test`、`workspace_refresh_test`、`startup_last_project_test`、`workspace_state_flow_test`、`workspace_tabs_test`、`main_layout_test`、`md_preview_test`、`dialog_layout_test`、`panel_close_id_test`、`ui_settings_test`（临时目录副本+临时 HOME）、`workspace_state_test`、`project_test`、`git_status_parse_test`、`shortcuts_test`、`toolchain_test`、`font_support_test 1`、`cjk_editor_width_test`、`editor_wrap_test`、`menu_dialog_close_test`、`agent_test`、`agent_img_test` | 通过 | 全部打印 PASS（exit 0）；macOS 与 Windows 交叉编译无 error，仅有既有 `src/main.c:2814`/`2819` `-Wmissing-braces` 及 CUI 既有警告；`workspace_state_flow_test` 按测试说明链接 `build/cui.o`；`single_file_test`/`log_test` 失败与 0054 记录一致（测试自建前置条件未满足，与本次改动无关） |
+| 第三阶段 1. 复制路径拆分 | macOS，`build/workspace_context_menu_test <临时目录>`（真实 CUI 帧） | 通过 | 文件与目录菜单均含“复制绝对路径”与“复制相对路径”；绝对路径写入完整路径、相对路径分别写入 `alpha.c` 与 `src`（以项目主目录为根）；菜单关闭、标签数不变 |
+| 第三阶段 2. 构建与回归 | macOS `make`、`make CROSS=win`；`workspace_context_menu_test`、`ui_settings_test` | 通过 | 两侧构建仅既有 `src/main.c` 两条 `-Wmissing-braces`，无新增告警；两测试均打印 PASS（exit 0） |
 | 第一阶段 5. 截图冒烟 | macOS，`FC_SMOKE_WORKSPACE=<临时工作区含 workspace.json>`、`CUI_SCREENSHOT=/tmp/fc_ctx_stage1_smoke.png CUI_SCREENSHOT_FRAMES=4 build/fangcun`（第一阶段时执行） | 通过 | 截图显示工作区根行、展开的 `src` 与 `main.c` 标签正常；临时修改的 `build/config/ui-settings.json` 已用备份还原并逐字节比对一致 |
 | Windows 真机菜单显示、文件管理器调用与文件操作 | 无对应环境 | 未执行 | 仅完成 `make CROSS=win` 交叉编译，真机待验证 |
 
