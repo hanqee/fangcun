@@ -1237,6 +1237,24 @@ static void refresh_workspace(cui_ctx *ui, app_state *a) {
     cui_scroll_to(ui, "workspace-tree", 0);
 }
 
+/* 以 root（当前项目主目录）为根计算 full 的相对路径；full 不在 root
+   之下时回退为完整路径，保证剪贴板内容始终可用。 */
+static const char *ws_relative_path(const char *root, const char *full,
+                                    char *out, size_t cap) {
+    size_t rl = strlen(root);
+    if (rl && root[rl - 1] == '/') rl--;
+    if (rl && !strncmp(full, root, rl) &&
+        (full[rl] == 0 || full[rl] == '/')) {
+        const char *rel = full + rl;
+        if (*rel == '/') rel++;
+        if (!*rel) { if (cap > 1) { out[0] = '.'; out[1] = 0; } return out; }
+        snprintf(out, cap, "%s", rel);
+        return out;
+    }
+    snprintf(out, cap, "%s", full);
+    return out;
+}
+
 /* 目录树节点的右键菜单。id 按完整路径区分，保证不同层级同名节点的菜单互不串扰；
    必须在对应 cui_tree_begin 之后立即调用，右键本身不会触发打开或展开。 */
 static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, bool is_dir) {
@@ -1258,6 +1276,13 @@ static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, boo
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH),
                              &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
             cui_set_clipboard_text(ui, path);
+            message_text(a, UI_WS_PATH_COPIED);
+        }
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH_REL),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
+            char rel[FC_PATH_CAP];
+            ws_relative_path(a->workspace, path, rel, sizeof rel);
+            cui_set_clipboard_text(ui, rel);
             message_text(a, UI_WS_PATH_COPIED);
         }
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REVEAL),
@@ -1283,6 +1308,13 @@ static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, boo
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH),
                              &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
             cui_set_clipboard_text(ui, path);
+            message_text(a, UI_WS_PATH_COPIED);
+        }
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH_REL),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
+            char rel[FC_PATH_CAP];
+            ws_relative_path(a->workspace, path, rel, sizeof rel);
+            cui_set_clipboard_text(ui, rel);
             message_text(a, UI_WS_PATH_COPIED);
         }
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REVEAL),

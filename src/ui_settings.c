@@ -117,7 +117,7 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "会话已保存", "会话已恢复", "会话已删除",
     "当前 Agent 后端不支持会话持久化", "会话操作失败（详见日志）",
     "刷新工作区", "启动",
-    "打开", "复制路径", "在文件管理器中显示", "在文件管理器中打开", "刷新",
+    "打开", "复制绝对路径", "在文件管理器中显示", "在文件管理器中打开", "刷新",
     "已复制路径", "无法在文件管理器中显示该位置",
     "新建文件…", "新建文件夹…", "重命名…", "删除",
     "新建文件", "新建文件夹", "重命名",
@@ -131,7 +131,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "名称过长（最多 255 字节）", "同名文件或文件夹已存在", "文件操作失败",
     "路径无效或超出当前工作区",
     "方寸智能体", "新建任务", "历史任务", "搜索任务",
-    "暂无已保存的会话", "输入关键词筛选会话", "没有匹配的会话"
+    "暂无已保存的会话", "输入关键词筛选会话", "没有匹配的会话",
+    "复制相对路径"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -236,7 +237,7 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Session operation failed (see log)",
     "Refresh workspace",
     "Startup",
-    "Open", "Copy Path", "Reveal in File Manager", "Open in File Manager", "Refresh",
+    "Open", "Copy Absolute Path", "Reveal in File Manager", "Open in File Manager", "Refresh",
     "Path copied", "Could not reveal the location in the file manager",
     "New File...", "New Folder...", "Rename...", "Delete",
     "New File", "New Folder", "Rename",
@@ -251,7 +252,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "A file or folder with this name already exists", "File operation failed",
     "The path is invalid or outside the current workspace",
     "Fangcun Agent", "New Task", "Task History", "Search Tasks",
-    "No saved sessions yet", "Filter sessions by keyword", "No matching sessions"
+    "No saved sessions yet", "Filter sessions by keyword", "No matching sessions",
+    "Copy Relative Path"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
