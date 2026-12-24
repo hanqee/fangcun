@@ -15,8 +15,8 @@
       the panel at every zoom and window — including small windows
       (932x581, 678x540) where scrolling carries whatever genuinely does not
       fit.
-   5. Non-popup controls never overflow horizontally; the toolchain suite
-      popup remains trigger-sized even when many labels are much longer. */
+   5. Non-popup controls never overflow horizontally; the toolchain CMake
+      popup remains trigger-sized even when its label is much longer. */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 /* main.c only reaches these through fangcun_app_main, which this test never
@@ -72,8 +72,9 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
            "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74)");
     strcpy(state.toolchains.suites[0].target, "arm64-apple-darwin24.6.0");
     strcpy(state.toolchains.cmake, "/opt/homebrew/bin/cmake");
-    strcpy(state.toolchains.cmake_version, "cmake version 4.0 (test)");
-    state.toolchains.count = 12;
+    strcpy(state.toolchains.cmake_version,
+           "cmake version 4.0.1 (a deliberately overlong banner to stress the popup)");
+    state.toolchains.count = 2;
     for (int i = 1; i < state.toolchains.count; i++) {
         state.toolchains.suites[i] = state.toolchains.suites[0];
         snprintf(state.toolchains.suites[i].target,
@@ -83,7 +84,7 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     sync_dialog_choices(&state);
     new_file(&state, FC_C);
     state.text_zoom_step = zoom;
-    if (kind == -2) state.dialog_suite = 1;
+    if (kind == -2) state.dialog_cmake_choice = 1; /* trigger shows the long banner */
     if (kind >= 0) {
         state.new_page_open = true;
         state.new_kind = kind;
@@ -111,7 +112,7 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
            select child with the long version label, not a synthesized ID. */
         for (int i = 0; i < ui->node_count; i++) {
             cui_node *n = &ui->nodes[i];
-            if (n->text && strstr(n->text, "clang version 23.1.8")) {
+            if (n->text && strstr(n->text, "cmake version 4.0")) {
                 if (n->parent >= 0) trigger = ui->nodes[n->parent].id;
                 break;
             }
@@ -191,7 +192,7 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         int popup = -1, select = -1;
         for (int i = 0; i < ui->node_count; i++) {
             cui_node *n = &ui->nodes[i];
-            if (n->text && strstr(n->text, "clang version 23.1.8") && n->parent >= 0 &&
+            if (n->text && strstr(n->text, "cmake version 4.0") && n->parent >= 0 &&
                 ui->nodes[n->parent].flags & CUI_NF_INTERACTIVE)
                 select = n->parent;
             if (n->flags & CUI_NF_FLOATING && n->placement == CUI_PLACE_BOTTOM_START)
@@ -199,18 +200,8 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         }
         if (popup >= 0 && select >= 0) {
             cui_rect pop = ui->nodes[popup].rect, anchor = ui->nodes[select].rect;
-            int scrolling = 0;
-            for (int i = 0; i < ui->node_count; i++) {
-                int p = ui->nodes[i].parent;
-                while (p >= 0 && p != popup) p = ui->nodes[p].parent;
-                if (p == popup && ui->nodes[i].flags & CUI_NF_SCROLL_Y) {
-                    cui_scroll_state *ss = cui_state(ui, ui->nodes[i].id, sizeof *ss);
-                    if (ss->content_h > ss->view_h + 0.5f) scrolling = 1;
-                }
-            }
-            if (!scrolling) interactive_bad++;
             if (pop.w > anchor.w + 13 || pop.x + pop.w > vw + 0.5f) {
-                printf("kind=%d zoom=%d window %.0fx%.0f: suite popup %.0f..%.0f wider than select %.0f..%.0f\n",
+                printf("kind=%d zoom=%d window %.0fx%.0f: cmake popup %.0f..%.0f wider than select %.0f..%.0f\n",
                        kind, zoom, vw, vh, pop.x, pop.x + pop.w, anchor.x, anchor.x + anchor.w);
                 interactive_bad++;
             }

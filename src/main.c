@@ -92,10 +92,9 @@ typedef struct {
     fc_result last_result;
     fc_shortcut_state shortcuts;
     bool options_dialog_open;
-    char dialog_cc[FC_PATH_CAP], dialog_cxx[FC_PATH_CAP];
     char dialog_cmake[FC_PATH_CAP], dialog_generator[UI_GENERATOR_MAX];
-    char dialog_git[FC_PATH_CAP];
-    int dialog_suite, dialog_cmake_choice; /* dropdown indices inside 选项 */
+    char dialog_git[FC_PATH_CAP], dialog_compiler_root[FC_PATH_CAP];
+    int dialog_cmake_choice; /* dropdown index inside 选项 */
     fc_toolchains toolchains;
     bool confirm_close_all;
     bool confirm_close_folder;   /* unsaved-tabs prompt before closing the folder */
@@ -805,6 +804,7 @@ static fc_result build_project(app_state *a) {
     };
     fc_result result = fc_project_build(a->workspace, cmake_tool(a), generator,
                                         compiler_cc(a), compiler_cxx(a),
+                                        a->toolchains.count ? a->toolchains.suites[0].make : NULL,
                                         &cfg, &a->project_exec, 60000);
     a->output_visible = true;
     a->output_tab = 0;
@@ -1542,21 +1542,9 @@ static void switch_tab(app_state *a, int step) {
     a->last_message_key = UI_TEXT_COUNT;
 }
 
-/* Dropdown indices inside 选项: 0 = 自动, 1..count = detected suites,
-   count+1 = 手动输入. The CMake dropdown uses the same layout with the
-   detected entry present only when the scan found one. */
-static int suite_index_for(const app_state *a) {
-    for (int i = 0; i < a->toolchains.count; i++) {
-        const fc_suite *s = &a->toolchains.suites[i];
-        if (!strcmp(s->cc, a->preferences.cc_path) && !strcmp(s->cxx, a->preferences.cxx_path))
-            return i + 1;
-    }
-    return -1;
-}
-
+/* Dropdown indices inside 选项: the CMake choice is 0 = 自动, 1 = 探测到的
+   CMake (when found), last = 手动输入. */
 static void sync_dialog_choices(app_state *a) {
-    if (a->preferences.cc_path[0] || a->preferences.cxx_path[0]) a->dialog_suite = suite_index_for(a);
-    else a->dialog_suite = 0;
     if (a->preferences.cmake_path[0]) {
         if (a->toolchains.cmake[0] && !strcmp(a->preferences.cmake_path, a->toolchains.cmake))
             a->dialog_cmake_choice = 1;
@@ -1564,12 +1552,15 @@ static void sync_dialog_choices(app_state *a) {
     } else a->dialog_cmake_choice = 0;
 }
 
-/* Detection with the user's extra search folders (settings v5) plus the
-   bundled compilers/ convention directory, which wins over PATH. */
+/* Detection roots, highest priority first: the user-pinned compiler folder,
+   the bundled compilers/ convention, then legacy search dirs (settings v5,
+   no longer editable here but still honoured). */
 static void rescan_toolchains(app_state *a) {
     char bundled[FC_PATH_CAP];
-    const char *roots[FC_TOOLCHAIN_DIRS_MAX + 1];
+    const char *roots[FC_TOOLCHAIN_DIRS_MAX + 2];
     int count = 0;
+    if (a->preferences.compiler_root[0])
+        roots[count++] = a->preferences.compiler_root;
     if (fc_toolchain_bundled_root(bundled, sizeof bundled))
         roots[count++] = bundled;
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX && a->preferences.toolchain_dirs[i][0]; i++)
@@ -1580,12 +1571,12 @@ static void rescan_toolchains(app_state *a) {
 
 static void open_options(app_state *a) {
     /* First open on a machine where the startup scan never ran still needs
-       dropdown contents; a 重新检测 is one click away. */
+       page contents; a 重新检测 is one click away. */
     if (!a->toolchains.count && !a->toolchains.cmake[0]) rescan_toolchains(a);
-    snprintf(a->dialog_cc, sizeof a->dialog_cc, "%s", a->preferences.cc_path);
-    snprintf(a->dialog_cxx, sizeof a->dialog_cxx, "%s", a->preferences.cxx_path);
     snprintf(a->dialog_cmake, sizeof a->dialog_cmake, "%s", a->preferences.cmake_path);
     snprintf(a->dialog_git, sizeof a->dialog_git, "%s", a->preferences.git_path);
+    snprintf(a->dialog_compiler_root, sizeof a->dialog_compiler_root,
+             "%s", a->preferences.compiler_root);
     snprintf(a->dialog_generator, sizeof a->dialog_generator, "%s", a->preferences.generator);
     memcpy(a->dialog_models, a->preferences.models, sizeof a->dialog_models);
     a->dialog_model_count = a->preferences.model_count;
@@ -3884,20 +3875,6 @@ static void draw_frame(cui_ctx *ui, void *user) {
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
         {
-            char suite_labels[FC_SUITES_MAX + 2][FC_TOOL_VERSION_MAX + FC_TOOL_TARGET_MAX + 8];
-            const char *suite_items[FC_SUITES_MAX + 2];
-            int suite_count = 0;
-            suite_items[suite_count++] = T(&state, UI_SUITE_AUTO);
-            for (int i = 0; i < state.toolchains.count; i++) {
-                const fc_suite *s = &state.toolchains.suites[i];
-                snprintf(suite_labels[suite_count], sizeof suite_labels[suite_count], "%s%s%s",
-                         s->version, s->target[0] ? " · " : "", s->target);
-                suite_items[suite_count] = suite_labels[suite_count];
-                suite_count++;
-            }
-            suite_items[suite_count++] = T(&state, UI_SUITE_MANUAL);
-            if (state.dialog_suite < 0) state.dialog_suite = suite_count - 1;
-            if (state.dialog_suite >= suite_count) state.dialog_suite = suite_count - 1;
             char cmake_label[FC_TOOL_VERSION_MAX + 8];
             const char *cmake_items[3];
             int cmake_count = 0;
@@ -3983,49 +3960,58 @@ static void draw_frame(cui_ctx *ui, void *user) {
                             cui_text_ex(ui, T(&state, UI_TOOLCHAIN_HINT),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
-                            cui_row(ui, .id = "opt-suite", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                cui_label(ui, T(&state, UI_SUITE));
+                            cui_row(ui, .id = "opt-compiler", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_COMPILER_DIR));
                                 cui_spacer(ui);
                                 if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM))
                                     rescan_toolchains(&state);
                             }
-                            cui_select(ui, "options-suite", suite_items, suite_count, &state.dialog_suite,
-                                       .width = CUI_FILL);
-                            if (state.dialog_suite == suite_count - 1) {
-                                cui_column(ui, .gap = 6, .width = CUI_FILL) {
-                                    cui_row(ui, .id = "manual-cc", .gap = 6, .width = CUI_FILL) {
-                                        cui_input(ui, "dialog-cc", state.dialog_cc, sizeof state.dialog_cc,
-                                                  .size = 13.0f, .width = CUI_FILL,
-                                                  .placeholder = T(&state, UI_C_COMPILER));
-                                        if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
-                                            char picked[FC_PATH_CAP];
-                                            if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-                                                    .kind = CUI_FILE_OPEN, .title = T(&state, UI_PICK_CC)
-                                                }, picked, sizeof picked))
-                                                snprintf(state.dialog_cc, sizeof state.dialog_cc, "%s", picked);
-                                        }
-                                    }
-                                    cui_row(ui, .id = "manual-cxx", .gap = 6, .width = CUI_FILL) {
-                                        cui_input(ui, "dialog-cxx", state.dialog_cxx, sizeof state.dialog_cxx,
-                                                  .size = 13.0f, .width = CUI_FILL,
-                                                  .placeholder = T(&state, UI_CXX_COMPILER));
-                                        if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
-                                            char picked[FC_PATH_CAP];
-                                            if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-                                                    .kind = CUI_FILE_OPEN, .title = T(&state, UI_PICK_CXX)
-                                                }, picked, sizeof picked))
-                                                snprintf(state.dialog_cxx, sizeof state.dialog_cxx, "%s", picked);
-                                        }
+                            cui_row(ui, .id = "compiler-root", .gap = 6, .width = CUI_FILL) {
+                                cui_input(ui, "dialog-compiler-root", state.dialog_compiler_root,
+                                          sizeof state.dialog_compiler_root, .size = 13.0f,
+                                          .width = CUI_FILL, .placeholder = "C:\\mingw64");
+                                if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
+                                    char picked[FC_PATH_CAP];
+                                    if (fc_file_dialog(&(cui_file_dialog_opts){
+                                            .kind = CUI_FILE_FOLDER,
+                                            .title = T(&state, UI_PICK_COMPILER_DIR)
+                                        }, picked, sizeof picked)) {
+                                        size_t length = strlen(picked);
+                                        while (length > 1 && (picked[length - 1] == '/' ||
+                                                              picked[length - 1] == '\\') &&
+                                               !(length == 3 && picked[1] == ':')) picked[--length] = 0;
+                                        /* 选目录即时生效：立刻重扫并展示结果，
+                                           用户不用先关对话框再点应用。 */
+                                        snprintf(state.dialog_compiler_root,
+                                                 sizeof state.dialog_compiler_root, "%s", picked);
+                                        snprintf(state.preferences.compiler_root,
+                                                 sizeof state.preferences.compiler_root, "%s", picked);
+                                        persist_preferences(&state);
+                                        rescan_toolchains(&state);
                                     }
                                 }
-                            } else if (state.dialog_suite > 0) {
-                                const fc_suite *s = &state.toolchains.suites[state.dialog_suite - 1];
-                                char cc_line[FC_PATH_CAP + 8], cxx_line[FC_PATH_CAP + 8];
-                                snprintf(cc_line, sizeof cc_line, "C: %s", s->cc);
-                                snprintf(cxx_line, sizeof cxx_line, "C++: %s",
-                                         s->cxx[0] ? s->cxx : "-");
-                                cui_muted(ui, cc_line);
-                                cui_muted(ui, cxx_line);
+                            }
+                            /* 只读展示探测结果；列表按扫描优先级排序，
+                               第一套即「自动」解析使用的套件。gcc/g++/make
+                               同目录，合并为一行控制页高。 */
+                            cui_label(ui, T(&state, UI_DETECTED));
+                            if (!state.toolchains.count) cui_muted(ui, "-");
+                            for (int i = 0; i < state.toolchains.count && i < 6; i++) {
+                                const fc_suite *s = &state.toolchains.suites[i];
+                                char line[FC_PATH_CAP + 96];
+                                snprintf(line, sizeof line, "%s%s%s", s->version,
+                                         s->target[0] ? " · " : "", s->target);
+                                cui_text_ex(ui, line, &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                    .size = 13.0f, .nowrap = true, .width = CUI_FILL });
+                                char dir[FC_PATH_CAP];
+                                snprintf(dir, sizeof dir, "%s", s->cc);
+                                char *sep = strrchr(dir, '/'), *back = strrchr(dir, '\\');
+                                if (back && (!sep || back > sep)) sep = back;
+                                if (sep) *sep = 0;
+                                snprintf(line, sizeof line, "gcc/g++/make: %s%s%s", dir,
+                                         s->cxx[0] ? "" : " (no g++)", s->make[0] ? "" : " (no make)");
+                                cui_text_ex(ui, line, &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                    .size = 13.0f, .nowrap = true, .width = CUI_FILL });
                             }
                             cui_row(ui, .id = "opt-cmake", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_CMAKE_TOOL_LABEL));
@@ -4045,14 +4031,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_row(ui, .id = "manual-cmake", .gap = 6, .width = CUI_FILL) {
                                     cui_input(ui, "dialog-cmake", state.dialog_cmake, sizeof state.dialog_cmake,
                                               .size = 13.0f, .width = CUI_FILL, .placeholder = "cmake");
-                                    if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
-                                        char picked[FC_PATH_CAP];
-                                        if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-                                                .kind = CUI_FILE_OPEN, .title = T(&state, UI_PICK_CMAKE)
-                                            }, picked, sizeof picked))
-                                            snprintf(state.dialog_cmake, sizeof state.dialog_cmake,
-                                                     "%s", picked);
-                                    }
+                                    if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM))
+                                        fc_browse_tool_dir(T(&state, UI_PICK_CMAKE),
+                                                           (const char *[]){ "cmake" }, 1,
+                                                           state.dialog_cmake, sizeof state.dialog_cmake);
                                 }
                             }
                             cui_label(ui, T(&state, UI_GENERATOR));
@@ -4072,63 +4054,15 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 }
                             }
                             cui_row(ui, .id = "manual-git", .gap = 6, .width = CUI_FILL) {
-                                if (!state.dialog_git[0])
-                                    snprintf(state.dialog_git, sizeof state.dialog_git, "%s",
-                                             state.toolchains.git[0] ? state.toolchains.git : "");
+                                /* 留空＝自动（环境变量 → 常见安装目录），不再把
+                                   探测结果回填成固化配置。 */
                                 cui_input(ui, "dialog-git", state.dialog_git, sizeof state.dialog_git,
-                                          .size = 13.0f, .width = CUI_FILL, .placeholder = "git");
-                                if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
-                                    char picked[FC_PATH_CAP];
-                                    if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-                                            .kind = CUI_FILE_OPEN, .title = T(&state, UI_GIT_PICK_GIT)
-                                        }, picked, sizeof picked))
-                                        snprintf(state.dialog_git, sizeof state.dialog_git, "%s", picked);
-                                }
-                            }
-                            /* v5：搜索目录让任何机器上解包到任意位置的工具链都能被
-                               自动检测找到（含目标前缀的交叉编译器单独成套）。 */
-                            cui_column(ui, .gap = 6, .width = CUI_FILL) {
-                                cui_label(ui, T(&state, UI_SEARCH_DIRS));
-                                cui_muted(ui, T(&state, UI_SEARCH_DIRS_HINT));
-                                int dir_count = 0;
-                                for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++) {
-                                    if (!state.preferences.toolchain_dirs[i][0]) continue;
-                                    dir_count = i + 1;
-                                    cui_row(ui, .gap = 6, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                        cui_text_ex(ui, state.preferences.toolchain_dirs[i],
-                                                    &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                                        .size = 13.0f, .nowrap = true,
-                                                        .width = CUI_FILL });
-                                        cui_spacer(ui);
-                                        if (cui_button(ui, T(&state, UI_REMOVE), .size = CUI_SIZE_SM)) {
-                                            for (int j = i; j + 1 < FC_TOOLCHAIN_DIRS_MAX; j++)
-                                                snprintf(state.preferences.toolchain_dirs[j],
-                                                         sizeof state.preferences.toolchain_dirs[j], "%s",
-                                                         state.preferences.toolchain_dirs[j + 1]);
-                                            state.preferences.toolchain_dirs[FC_TOOLCHAIN_DIRS_MAX - 1][0] = 0;
-                                            persist_preferences(&state);
-                                            rescan_toolchains(&state);
-                                        }
-                                    }
-                                }
-                                if (dir_count < FC_TOOLCHAIN_DIRS_MAX &&
-                                    cui_button(ui, T(&state, UI_ADD_DIR), .size = CUI_SIZE_SM)) {
-                                    char picked[FC_PATH_CAP];
-                                    if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
-                                            .kind = CUI_FILE_FOLDER,
-                                            .title = T(&state, UI_SEARCH_DIRS)
-                                        }, picked, sizeof picked)) {
-                                        size_t length = strlen(picked);
-                                        while (length > 1 && (picked[length - 1] == '/' ||
-                                                              picked[length - 1] == '\\') &&
-                                               !(length == 3 && picked[1] == ':')) picked[--length] = 0;
-                                        snprintf(state.preferences.toolchain_dirs[dir_count],
-                                                 sizeof state.preferences.toolchain_dirs[dir_count],
-                                                 "%s", picked);
-                                        persist_preferences(&state);
-                                        rescan_toolchains(&state);
-                                    }
-                                }
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .placeholder = T(&state, UI_GIT_AUTO_HINT));
+                                if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM))
+                                    fc_browse_tool_dir(T(&state, UI_GIT_PICK_GIT),
+                                                       (const char *[]){ "git" }, 1,
+                                                       state.dialog_git, sizeof state.dialog_git);
                             }
                         } else if (state.options_page == 2) {
                             /* 编辑器页：改动即生效并持久化，与外观页同一模式。
@@ -4431,23 +4365,20 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 cui_dialog_footer(ui) {
                     if (cui_button(ui, T(&state, UI_CANCEL))) state.options_dialog_open = false;
                     if (cui_button(ui, T(&state, UI_COMPILER_APPLY), .variant = CUI_BUTTON_PRIMARY)) {
-                        char cc[FC_PATH_CAP], cxx[FC_PATH_CAP], cmake[FC_PATH_CAP];
-                        if (state.dialog_suite == suite_count - 1) {
-                            snprintf(cc, sizeof cc, "%s", state.dialog_cc);
-                            snprintf(cxx, sizeof cxx, "%s", state.dialog_cxx);
-                        } else if (state.dialog_suite == 0) {
-                            cc[0] = cxx[0] = 0;
-                        } else {
-                            const fc_suite *s = &state.toolchains.suites[state.dialog_suite - 1];
-                            snprintf(cc, sizeof cc, "%s", s->cc);
-                            snprintf(cxx, sizeof cxx, "%s", s->cxx);
-                        }
+                        char cmake[FC_PATH_CAP];
                         if (state.dialog_cmake_choice == cmake_count - 1)
                             snprintf(cmake, sizeof cmake, "%s", state.dialog_cmake);
                         else if (state.dialog_cmake_choice == 0) cmake[0] = 0;
                         else snprintf(cmake, sizeof cmake, "%s", state.toolchains.cmake);
-                        snprintf(state.preferences.cc_path, sizeof state.preferences.cc_path, "%s", cc);
-                        snprintf(state.preferences.cxx_path, sizeof state.preferences.cxx_path, "%s", cxx);
+                        if (strcmp(state.preferences.compiler_root, state.dialog_compiler_root)) {
+                            snprintf(state.preferences.compiler_root,
+                                     sizeof state.preferences.compiler_root, "%s",
+                                     state.dialog_compiler_root);
+                            rescan_toolchains(&state);
+                        }
+                        /* 手动 cc/cxx 入口已移除：应用即清除旧的固化路径，回到自动探测。 */
+                        state.preferences.cc_path[0] = 0;
+                        state.preferences.cxx_path[0] = 0;
                         snprintf(state.preferences.cmake_path, sizeof state.preferences.cmake_path, "%s", cmake);
                         snprintf(state.preferences.git_path, sizeof state.preferences.git_path, "%s", state.dialog_git);
                         snprintf(state.preferences.generator, sizeof state.preferences.generator,

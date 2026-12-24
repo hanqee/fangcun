@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
         assert(snprintf(probe, sizeof probe, "%s/probe", argv[1]) < (int)sizeof probe);
         assert(!mkdir(probe, 0777) || errno == EEXIST);
         fc_project_execution probe_exec;
-        fc_result r = fc_project_build(probe, "cmake", NULL, NULL, NULL, NULL, &probe_exec, 2000);
+        fc_result r = fc_project_build(probe, "cmake", NULL, NULL, NULL, NULL, NULL, &probe_exec, 2000);
         cmake_available = r == FC_COMPILE_FAILED || r == FC_OK;
         assert(cmake_available || r == FC_CMAKE_MISSING);
     }
@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
     while (p->count) remove_tab(p, p->count - 1);
     free(p);
 
-    /* 选项: current settings map onto the dropdown selections (auto / suite / manual). */
+    /* 选项: the CMake dropdown maps settings to auto / detected / manual. */
     app_state *o = calloc(1, sizeof *o);
     assert(o);
     o->active = -1;
@@ -220,14 +220,7 @@ int main(int argc, char **argv) {
     strcpy(o->toolchains.cmake, "/opt/homebrew/bin/cmake");
     o->toolchains.count = 1;
     sync_dialog_choices(o);
-    assert(o->dialog_suite == 0 && o->dialog_cmake_choice == 0); /* 未配置 = 自动 */
-    strcpy(o->preferences.cc_path, "/usr/bin/clang");
-    strcpy(o->preferences.cxx_path, "/usr/bin/clang++");
-    sync_dialog_choices(o);
-    assert(o->dialog_suite == 1); /* matches the detected suite */
-    strcpy(o->preferences.cc_path, "/custom/cc");
-    sync_dialog_choices(o);
-    assert(o->dialog_suite == -1); /* no match = manual */
+    assert(o->dialog_cmake_choice == 0); /* 未配置 = 自动 */
     strcpy(o->preferences.cmake_path, "/usr/local/bin/cmake");
     sync_dialog_choices(o);
     assert(o->dialog_cmake_choice == 2); /* manual is the last item */
@@ -263,13 +256,13 @@ int main(int argc, char **argv) {
                                          .continuous = true, .no_vsync = true });
     assert(app);
     for (int pass = 0; pass < 6; pass++) {
-        state.dialog_suite = pass % 3; /* 自动, detected suite, manual */
         state.dialog_cmake_choice = pass % 3;
         state.confirm_close_all = pass == 2;
         state.options_dialog_open = pass >= 4;
         state.options_page = pass == 5;
         state.new_page_open = pass < 4;
         state.new_kind = pass;
+        if (pass == 5) strcpy(state.dialog_compiler_root, "/opt/homebrew");
         for (int frame = 0; frame < 3; frame++) {
             cui_app_frame(app);
             draw_frame(cui_app_ui(app), NULL);
