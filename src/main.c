@@ -73,7 +73,8 @@ typedef struct {
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
     bool clone_dialog_open;          /* welcome page 克隆仓库 dialog */
-    int about_clicks;                /* 连点“关于方寸”的开发者模式手势计数 */
+    bool about_open;                 /* 帮助→关于方寸 弹窗（开发者模式连点载体） */
+    int about_clicks;                /* 弹窗内品牌行连点的开发者模式手势计数 */
     long long about_last_ms;         /* 上一次连点时刻，超 3 秒窗口清零 */
     char clone_url[512];
     char clone_dir[FC_PATH_CAP];
@@ -228,16 +229,18 @@ static long long app_now_ms(void) {
 #endif
 }
 
-/* Android-style hidden toggle: seven 关于方寸 clicks within a rolling 3s
-   window enable developer mode; switching off is an explicit menu item. */
+/* Android-style hidden toggle: the About menu closes after one click, so the
+   gesture counts seven quick clicks on the brand line inside the About dialog
+   (rolling 3s window); switching off stays an explicit menu item. */
 static void message_text(app_state *a, ui_text_key key);
 
 static void about_clicked(app_state *a) {
     long long now = app_now_ms();
     if (now - a->about_last_ms > 3000) a->about_clicks = 0;
     a->about_last_ms = now;
+    if (a->preferences.dev_mode) return;
     a->about_clicks++;
-    if (!a->preferences.dev_mode && a->about_clicks >= 7) {
+    if (a->about_clicks >= 7) {
         a->about_clicks = 0;
         a->preferences.dev_mode = 1;
         if (a->preferences.log_level < 0 || a->preferences.log_level > 3)
@@ -245,15 +248,26 @@ static void about_clicked(app_state *a) {
         persist_preferences(a);
         log_apply(a);
         message_text(a, UI_DEV_ON);
-        return;
     }
-    if (!a->preferences.dev_mode && a->about_clicks >= 3) {
-        snprintf(a->message, sizeof a->message, T(a, UI_DEV_HINT), 7 - a->about_clicks);
-        a->last_message_key = UI_TEXT_COUNT; /* formatted: skip re-derivation */
-        a->has_result_message = false;
-        return;
+}
+
+static void about_dialog(cui_ctx *ui, app_state *a) {
+    cui_dialog(ui, T(a, UI_ABOUT), &a->about_open, .width = 420) {
+        const char *brand = a->preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++";
+        if (cui_button(ui, brand, .variant = CUI_BUTTON_LINK, .size = CUI_SIZE_LG))
+            about_clicked(a);
+        cui_text(ui, T(a, UI_ABOUT_MESSAGE), .size = 13);
+        if (a->preferences.dev_mode) {
+            cui_text(ui, T(a, UI_DEV_ON), .size = 13);
+        } else if (a->about_clicks >= 3) {
+            char hint[96];
+            snprintf(hint, sizeof hint, T(a, UI_DEV_HINT), 7 - a->about_clicks);
+            cui_text(ui, hint, .size = 13);
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, T(a, UI_ABOUT_CLOSE))) a->about_open = false;
+        }
     }
-    message_text(a, UI_ABOUT_MESSAGE);
 }
 
 static void change_language(app_state *a, ui_language language) {
@@ -1481,6 +1495,7 @@ static void ws_draw_delete_dialog(cui_ctx *ui, app_state *a) {
 }
 
 static void ws_draw_dialogs(cui_ctx *ui, app_state *a) {
+    about_dialog(ui, a);
     ws_draw_name_dialog(ui, a, &a->ws_new_file_open, WS_OP_NEW_FILE);
     ws_draw_name_dialog(ui, a, &a->ws_new_folder_open, WS_OP_NEW_FOLDER);
     ws_draw_name_dialog(ui, a, &a->ws_rename_open, WS_OP_RENAME);
@@ -3289,7 +3304,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     git_pull(&state);
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
-                if (cui_menu_item(ui, T(&state, UI_ABOUT))) about_clicked(&state);
+                if (cui_menu_item(ui, T(&state, UI_ABOUT))) {
+                    state.about_open = true;
+                    state.about_clicks = 0;
+                }
                 if (state.preferences.dev_mode) {
                     cui_menu_separator(ui);
                     cui_menu_item(ui, T(&state, UI_LOG_LEVEL), .disabled = true);

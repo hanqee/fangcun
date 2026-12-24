@@ -137,7 +137,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "C 编译参数", "C++ 编译参数", "链接库",
     "命令行参数", "工作目录", "环境变量",
     "附加到编译命令的空格分隔参数；留空保持默认", "传给程序的空格分隔参数",
-    "留空：单文件取源文件目录，项目取项目目录", "NAME=value，多条用分号分隔；留空继承当前环境"
+    "留空：单文件取源文件目录，项目取项目目录", "NAME=value，多条用分号分隔；留空继承当前环境",
+    "关闭"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -265,7 +266,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Space-separated flags appended to the compile command; empty keeps the defaults",
     "Space-separated arguments passed to the program",
     "Empty: single file uses the source folder, projects use the project folder",
-    "NAME=value pairs separated by ';'; empty inherits the current environment"
+    "NAME=value pairs separated by ';'; empty inherits the current environment",
+    "Close"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
