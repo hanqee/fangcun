@@ -14,6 +14,7 @@ typedef struct {
     char target[FC_TOOL_TARGET_MAX];    /* the `--version` Target line; empty when the tool prints none */
     char cc[FC_PATH_CAP];               /* full path to the C compiler */
     char cxx[FC_PATH_CAP];              /* full path to the C++ compiler; may be empty */
+    char make[FC_PATH_CAP];             /* make/gmake/mingw32-make beside the cc; may be empty */
 } fc_suite;
 
 typedef struct {

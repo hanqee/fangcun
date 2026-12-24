@@ -67,7 +67,8 @@ static const char *const platform_dirs[] = {
 #ifdef _WIN32
     "C:\\mingw64\\bin", "C:\\msys64\\mingw64\\bin", "C:\\msys64\\ucrt64\\bin",
     "C:\\TDM-GCC-64\\bin", "C:\\Strawberry\\c\\bin", "C:\\cygwin64\\bin",
-    "C:\\Program Files\\LLVM\\bin", "C:\\Program Files\\CMake\\bin"
+    "C:\\Program Files\\LLVM\\bin", "C:\\Program Files\\CMake\\bin",
+    "C:\\Program Files\\Git\\cmd", "C:\\Program Files (x86)\\Git\\cmd"
 #elif defined(__APPLE__)
     "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin",
     "/Library/Developer/CommandLineTools/usr/bin"
@@ -324,6 +325,33 @@ static int banner_known(const fc_banner *banners, int n, const char *family,
     return 0;
 }
 
+/* The make beside a suite's C compiler: MinGW-w64 ships mingw32-make, MSYS
+   ships make, POSIX systems make/gmake. Existence alone is enough — CMake
+   validates usability at configure time. */
+static void find_make(const char *cc_path, char *out, size_t cap) {
+    out[0] = 0;
+    char dir[FC_PATH_CAP];
+    size_t len = strlen(cc_path);
+    if (len >= sizeof dir) return;
+    memcpy(dir, cc_path, len + 1);
+    char *sep = strrchr(dir, '/'), *back = strrchr(dir, '\\');
+    if (back && (!sep || back > sep)) sep = back;
+    if (!sep || sep == dir) return;
+    *sep = 0;
+#ifdef _WIN32
+    static const char *const names[] = { "mingw32-make", "make" };
+#else
+    static const char *const names[] = { "make", "gmake" };
+#endif
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char cand[FC_PATH_CAP];
+        if (join_tool_path(cand, sizeof cand, dir, names[i]) && tool_exists(cand)) {
+            snprintf(out, cap, "%s", cand);
+            return;
+        }
+    }
+}
+
 static void add_suite(fc_toolchains *out, const char *cc_path, const char *version,
                       const char *target, const char *cxx_path) {
     fc_suite *suite = &out->suites[out->count++];
@@ -333,6 +361,7 @@ static void add_suite(fc_toolchains *out, const char *cc_path, const char *versi
     snprintf(suite->cc, sizeof suite->cc, "%s", cc_path);
     if (cxx_path) snprintf(suite->cxx, sizeof suite->cxx, "%s", cxx_path);
     else suite->cxx[0] = 0;
+    find_make(cc_path, suite->make, sizeof suite->make);
 }
 
 static void add_banner(fc_banner *banners, int *n, const char *family,
@@ -476,8 +505,9 @@ void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, 
     FC_LOGI("toolchain", "detect: suites=%d cmake=%s git=%s dirs=%d", out->count,
             out->cmake[0] ? out->cmake : "-", out->git[0] ? out->git : "-", dir_count);
     for (int i = 0; i < out->count; i++)
-        FC_LOGI("toolchain", "suite %d: %s cc=%s cxx=%s", i, out->suites[i].family,
-                out->suites[i].cc, out->suites[i].cxx);
+        FC_LOGI("toolchain", "suite %d: %s cc=%s cxx=%s make=%s", i, out->suites[i].family,
+                out->suites[i].cc, out->suites[i].cxx,
+                out->suites[i].make[0] ? out->suites[i].make : "-");
     free_dirs(dirs, dir_count);
 }
 

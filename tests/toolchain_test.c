@@ -25,10 +25,15 @@ int main(void) {
             struct stat cs;
             assert(!stat(s->cxx, &cs) && S_ISREG(cs.st_mode));
         }
+        if (s->make[0]) {
+            struct stat ms;
+            assert(!stat(s->make, &ms) && S_ISREG(ms.st_mode));
+        }
         /* The banner decides the family: an Apple gcc shim reports Clang. */
         if (strstr(s->version, "Apple clang")) assert(!strcmp(s->family, "Clang"));
     }
     assert(strchr(scan.suites[0].cc, '/'));
+    assert(scan.suites[0].make[0]); /* this machine has make beside its default cc */
     assert(scan.cmake[0] && scan.cmake_version[0]);
     /* Rescanning replaces the results instead of appending. */
     fc_toolchains again;
@@ -70,10 +75,11 @@ int main(void) {
         assert(fc_toolchain_bundled_root(bundled, sizeof bundled));
         const char *slash = strrchr(bundled, '/');
         assert(slash && !strcmp(slash + 1, "compilers"));
-        char root[FC_PATH_CAP], bin[FC_PATH_CAP], cc[FC_PATH_CAP];
+        char root[FC_PATH_CAP], bin[FC_PATH_CAP], cc[FC_PATH_CAP], mk[FC_PATH_CAP];
         snprintf(root, sizeof root, "%s/compilers-test-%d", P_tmpdir, (int)getpid());
         snprintf(bin, sizeof bin, "%s/bin", root);
         snprintf(cc, sizeof cc, "%s/gcc", bin);
+        snprintf(mk, sizeof mk, "%s/make", bin);
         if (mkdir(root, 0755) && errno != EEXIST) assert(0);
         if (mkdir(bin, 0755) && errno != EEXIST) assert(0);
         FILE *f = fopen(cc, "w");
@@ -83,6 +89,11 @@ int main(void) {
               "printf 'Target: x86_64-pc-linux-gnu-fake\\n'\n", f);
         fclose(f);
         assert(!chmod(cc, 0755));
+        f = fopen(mk, "w");
+        assert(f);
+        fputs("#!/bin/sh\necho fake-make\n", f);
+        fclose(f);
+        assert(!chmod(mk, 0755));
         const char *saved = getenv("PATH");
         setenv("PATH", "", 1);
         const char *roots[] = { root };
@@ -92,8 +103,10 @@ int main(void) {
         assert(prio.count >= 1);
         assert(!strncmp(prio.suites[0].cc, root, strlen(root)));
         assert(!strcmp(prio.suites[0].family, "Clang"));
+        assert(!strncmp(prio.suites[0].make, root, strlen(root))); /* make beside the cc */
         printf("PASS: extra root beats PATH and common locations: %s\n", prio.suites[0].cc);
         remove(cc);
+        remove(mk);
         rmdir(bin);
         rmdir(root);
     }
