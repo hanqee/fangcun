@@ -1008,12 +1008,28 @@ static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, boo
 static void workspace_root_menu(cui_ctx *ui, app_state *a);
 
 /* Enumerate only expanded directories. Limit depth and rows so a large folder
-   cannot freeze the immediate-mode UI. */
+   cannot freeze the immediate-mode UI. Noise entries (Git internals, build
+   output, object files, OS metadata) are filtered by name to keep the tree
+   focused on source. */
+static bool ws_is_noise(const char *name, bool is_dir) {
+    if (!name || !name[0]) return true;
+    if (!strcmp(name, ".git") || !strcmp(name, ".fangcun") ||
+        (is_dir && !strcmp(name, "build")))
+        return true;
+    if (!is_dir) {
+        size_t len = strlen(name);
+        if ((len > 2 && !strcmp(name + len - 2, ".o")) ||
+            (len > 4 && !strcmp(name + len - 4, ".obj")) ||
+            !strcmp(name, ".DS_Store"))
+            return true;
+    }
+    return false;
+}
 static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) {
     if (depth >= MAX_DEPTH) { cui_muted(ui, T(a, UI_DEPTH_LIMIT)); return; }
     cui_file_entry entries[MAX_ENTRIES];
     char names[32768];
-    int count = cui_fs_list(NULL, path, entries, MAX_ENTRIES, names, sizeof names, false);
+    int count = cui_fs_list(NULL, path, entries, MAX_ENTRIES, names, sizeof names, true);
     if (count < 0) { cui_muted(ui, T(a, UI_CANNOT_READ_FOLDER)); return; }
 #ifndef _WIN32
     char root[FC_PATH_CAP];
@@ -1023,6 +1039,7 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
     for (int i = 0; i < count; i++) {
         const char *name = entries[i].name;
         if (!name || !strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (ws_is_noise(name, entries[i].dir)) continue;
         /* Prevent a symlinked directory from escaping the selected workspace. */
 #ifndef _WIN32
         char physical[FC_PATH_CAP];
