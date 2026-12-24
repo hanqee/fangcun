@@ -152,6 +152,7 @@ typedef struct {
     char agent_sess_msg[128];                /* 保存/恢复/删除结果，显示一次 */
     char agent_sess_ids[16][40];             /* 历史会话列表缓存 */
     char agent_sess_names[16][64];
+    char agent_sess_query[64];     /* 历史搜索浮层的过滤关键词 */
     int agent_sess_count;
     int agent_sess_scanned;      /* 本开板周期已扫过存储，避免每帧重开/重查 */
     bool image_view_open;        /* 气泡缩略图点开放大查看 */
@@ -1891,15 +1892,17 @@ static void agent_new_session(app_state *a) {
     a->agent_input[0] = 0;
 }
 
-static void agent_delete_session(app_state *a) {
-    if (!a->agent_sid[0]) return;
+/* 历史浮层里删除任意一条：命中的正是当前会话时同时断开 sid 关联。 */
+static void agent_delete_saved(app_state *a, int idx) {
+    if (idx < 0 || idx >= a->agent_sess_count) return;
     if (!a->agent_store) a->agent_store = fc_agent_store_open();
-    if (!a->agent_store || !fc_agent_store_remove(a->agent_store, a->agent_sid)) {
+    if (!a->agent_store ||
+        !fc_agent_store_remove(a->agent_store, a->agent_sess_ids[idx])) {
         snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
                  T(a, UI_AGENT_SESSION_FAIL));
         return;
     }
-    a->agent_sid[0] = 0;
+    if (!strcmp(a->agent_sid, a->agent_sess_ids[idx])) a->agent_sid[0] = 0;
     snprintf(a->agent_sess_msg, sizeof a->agent_sess_msg, "%s",
              T(a, UI_AGENT_SESSION_DELETED));
     agent_sessions_refresh(a);
@@ -2197,9 +2200,72 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
     }
     cui_column(ui, .id = "agent-panel", .pad = 8, .gap = 6,
                .width = CUI_FILL, .height = CUI_FILL) {
-        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-            cui_text(ui, T(a, UI_AGENT_PANEL), .size = 15);
+        /* 顶栏（TRAE 风格）：左侧标题，右侧依次为新建任务、历史任务、
+           搜索任务、保存会话、关闭面板；历史与搜索用锚定浮层展开列表。 */
+        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 2) {
+            cui_icon(ui, CUI_ICON_SPARKLES, 16.0f, CUI_COLOR_ACCENT);
+            cui_text(ui, T(a, UI_AGENT_TITLE), .size = 14);
             cui_spacer(ui);
+            if (cui_icon_button(ui, CUI_ICON_PLUS,
+                                .tooltip = T(a, UI_AGENT_TASK_NEW),
+                                .disabled = a->agent_busy))
+                agent_new_session(a);
+            if (cui_icon_button(ui, CUI_ICON_HISTORY,
+                                .tooltip = T(a, UI_AGENT_TASK_HISTORY),
+                                .disabled = a->agent_busy))
+                cui_popover_toggle(ui, "agent-hist-pop");
+            cui_popover(ui, "agent-hist-pop", .width = 300,
+                        .placement = CUI_PLACE_BOTTOM_END) {
+                if (!a->agent_sess_scanned) agent_sessions_refresh(a);
+                if (a->agent_sess_count <= 0) {
+                    cui_muted(ui, T(a, UI_AGENT_SESSION_EMPTY));
+                }
+                for (int i = 0; i < a->agent_sess_count; i++) {
+                    cui_row(ui, .width = CUI_FILL, .gap = 4, .align = CUI_ALIGN_CENTER) {
+                        if (cui_button(ui, a->agent_sess_names[i], .size = CUI_SIZE_SM,
+                                       .variant = CUI_BUTTON_GHOST, .width = CUI_FILL,
+                                       .selected = !strcmp(a->agent_sid,
+                                                           a->agent_sess_ids[i]))) {
+                            agent_restore_saved(a, i);
+                            cui_popover_close(ui, "agent-hist-pop");
+                        }
+                        if (cui_icon_button(ui, CUI_ICON_TRASH_2,
+                                            .tooltip = T(a, UI_AGENT_SESSION_DEL)))
+                            agent_delete_saved(a, i);
+                    }
+                }
+            }
+            if (cui_icon_button(ui, CUI_ICON_SEARCH,
+                                .tooltip = T(a, UI_AGENT_TASK_SEARCH),
+                                .disabled = a->agent_busy))
+                cui_popover_toggle(ui, "agent-search-pop");
+            cui_popover(ui, "agent-search-pop", .width = 300,
+                        .placement = CUI_PLACE_BOTTOM_END) {
+                cui_input(ui, "agent-sess-query", a->agent_sess_query,
+                          sizeof a->agent_sess_query,
+                          .placeholder = T(a, UI_AGENT_SEARCH_PLACE));
+                if (!a->agent_sess_scanned) agent_sessions_refresh(a);
+                int shown = 0;
+                for (int i = 0; i < a->agent_sess_count; i++) {
+                    if (a->agent_sess_query[0] &&
+                        !strstr(a->agent_sess_names[i], a->agent_sess_query))
+                        continue;
+                    shown++;
+                    if (cui_button(ui, a->agent_sess_names[i], .size = CUI_SIZE_SM,
+                                   .variant = CUI_BUTTON_GHOST, .width = CUI_FILL,
+                                   .selected = !strcmp(a->agent_sid,
+                                                       a->agent_sess_ids[i]))) {
+                        agent_restore_saved(a, i);
+                        cui_popover_close(ui, "agent-search-pop");
+                    }
+                }
+                if (!shown) cui_muted(ui, T(a, UI_AGENT_NO_MATCH_SESS));
+            }
+            if (cui_icon_button(ui, CUI_ICON_SAVE,
+                                .tooltip = T(a, UI_AGENT_SESSION_SAVE),
+                                .disabled = a->agent_busy || !a->agent ||
+                                            !a->agent_block_count))
+                agent_save_session(a);
             if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_AGENT_CLOSE)))
                 a->agent_panel_visible = false;
         }
@@ -2375,30 +2441,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                                .disabled = !can_chat || a->agent_busy))
                     agent_send_message(a);
             }
-            /* 会话操作行：保存/新建/历史列表/删除；状态提示显示一次。 */
-            cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-                if (cui_button(ui, T(a, UI_AGENT_SESSION_SAVE), .size = CUI_SIZE_SM,
-                               .disabled = a->agent_busy || !a->agent ||
-                                           !a->agent_block_count))
-                    agent_save_session(a);
-                if (cui_button(ui, T(a, UI_AGENT_SESSION_NEW), .size = CUI_SIZE_SM,
-                               .disabled = a->agent_busy))
-                    agent_new_session(a);
-                if (!a->agent_sess_scanned) agent_sessions_refresh(a);
-                const char *sess_names[FC_AGENT_SESS_CACHE];
-                for (int i = 0; i < a->agent_sess_count; i++)
-                    sess_names[i] = a->agent_sess_names[i];
-                int sess_sel = -1;
-                if (cui_select(ui, "agent-sess-pick", sess_names, a->agent_sess_count,
-                               &sess_sel, .placeholder = T(a, UI_AGENT_SESSIONS),
-                               .disabled = a->agent_busy || a->agent_sess_count <= 0))
-                    agent_restore_saved(a, sess_sel);
-                cui_spacer(ui);
-                if (cui_icon_button(ui, CUI_ICON_TRASH_2,
-                                    .tooltip = T(a, UI_AGENT_SESSION_DEL),
-                                    .disabled = a->agent_busy || !a->agent_sid[0]))
-                    agent_delete_session(a);
-            }
+            /* 会话状态提示（保存/恢复/删除结果）显示一次。 */
             if (a->agent_sess_msg[0]) {
                 cui_muted(ui, a->agent_sess_msg);
                 a->agent_sess_msg[0] = 0;

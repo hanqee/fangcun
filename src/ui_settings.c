@@ -129,7 +129,9 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "名称不能为空", "名称不能是 . 或 ..", "名称包含不允许的字符",
     "名称不能以空格开头或结尾，也不能以点结尾", "该名称为系统保留名称",
     "名称过长（最多 255 字节）", "同名文件或文件夹已存在", "文件操作失败",
-    "路径无效或超出当前工作区"
+    "路径无效或超出当前工作区",
+    "方寸智能体", "新建任务", "历史任务", "搜索任务",
+    "暂无已保存的会话", "输入关键词筛选会话", "没有匹配的会话"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -247,7 +249,9 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Name cannot start or end with a space, or end with a dot",
     "This name is reserved by the system", "Name is too long (up to 255 bytes)",
     "A file or folder with this name already exists", "File operation failed",
-    "The path is invalid or outside the current workspace"
+    "The path is invalid or outside the current workspace",
+    "Fangcun Agent", "New Task", "Task History", "Search Tasks",
+    "No saved sessions yet", "Filter sessions by keyword", "No matching sessions"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
