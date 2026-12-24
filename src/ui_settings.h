@@ -24,7 +24,8 @@ typedef struct {
     int text_zoom;                    /* default editor scale: -3..5 (10% steps) */
     char cc_path[FC_PATH_CAP], cxx_path[FC_PATH_CAP];
     char cmake_path[FC_PATH_CAP];      /* empty = env FC_CMAKE / PATH "cmake" */
-    char git_path[FC_PATH_CAP];        /* empty = env FC_GIT / PATH "git" */
+    char git_path[FC_PATH_CAP];        /* empty = env FC_GIT / PATH / common dirs */
+    char compiler_root[FC_PATH_CAP];   /* user-pinned compiler folder, scanned first */
     char generator[UI_GENERATOR_MAX];  /* empty = platform default */
     /* v5: extra toolchain search roots; each is also scanned one level deep
        (its bin/ and every subdirectory + that subdirectory's bin/). */
@@ -93,13 +94,12 @@ typedef enum {
     UI_STATIC_DESC, UI_SHARED_DESC, UI_WIZARD_HINT,
     UI_WINDOW_MENU, UI_SAVE_ALL_MENU, UI_CLOSE_ALL_MENU, UI_EXIT, UI_COMPILE,
     UI_CLOSE_ALL_TITLE, UI_CLOSE_ALL_DESC, UI_DISCARD_ALL_CLOSE, UI_SAVE_ALL_CLOSE,
-    UI_ALL_SAVED, UI_SUITE, UI_SUITE_AUTO, UI_SUITE_MANUAL, UI_RESCAN,
+    UI_ALL_SAVED, UI_SUITE_AUTO, UI_SUITE_MANUAL, UI_RESCAN,
     UI_CMAKE_TOOL_LABEL,
     UI_NEW, UI_NEW_PAGE_TITLE, UI_SECTION_PROJECT, UI_C_FILE_DESC, UI_CPP_FILE_DESC,
     UI_TEMPLATE_PREVIEW, UI_APPEARANCE, UI_TOOLCHAIN_PAGE, UI_DEFAULT_TEXT_SIZE,
     UI_LIB_KIND_LABEL,
-    UI_TOOLCHAIN_HINT, UI_SEARCH_DIRS, UI_SEARCH_DIRS_HINT, UI_ADD_DIR, UI_REMOVE,
-    UI_PICK_CC, UI_PICK_CXX, UI_PICK_CMAKE,
+    UI_TOOLCHAIN_HINT, UI_PICK_CMAKE,
     UI_SHOW_PROJECT_PANEL, UI_HIDE_PROJECT_PANEL,
     UI_GIT_PANEL, UI_GIT_LOG_PANEL, UI_GIT_NO_REPO, UI_GIT_NOT_INSTALLED,
     UI_GIT_CHANGES, UI_GIT_STAGED, UI_GIT_COMMIT_MSG, UI_GIT_COMMIT_BTN,
@@ -166,6 +166,7 @@ typedef enum {
     UI_RUN_ARGS, UI_WORKING_DIR, UI_ENV_VARS,
     UI_COMPILE_HINT, UI_ARGS_HINT, UI_CWD_HINT, UI_ENV_HINT,
     UI_ABOUT_CLOSE,
+    UI_COMPILER_DIR, UI_PICK_COMPILER_DIR, UI_DETECTED, UI_GIT_AUTO_HINT,
     UI_TEXT_COUNT
 } ui_text_key;
 

@@ -56,17 +56,15 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "窗口", "全部保存", "关闭全部标签页", "退出", "编译",
     "关闭全部标签页？", "关闭的某些标签页尚未保存，是否保存修改？",
     "放弃并关闭", "全部保存并关闭", "已保存全部文件",
-    "编译器套件", "自动", "手动输入", "重新检测", "CMake",
+    "自动", "手动输入", "重新检测", "CMake",
     "新建…", "新建", "项目",
     "创建未命名的 main.c 标签页，适合练习、刷题和快速验证想法；保存时再选择位置。",
     "创建未命名的 main.cpp 标签页，适合小规模 C++ 练习；保存时再选择位置。",
     "模板内容",
     "外观", "工具链", "默认文字大小",
     "库类型",
-    "方寸用这些工具编译和构建项目。平时保持「自动」即可；检测不到时再选择套件、手动输入，或添加搜索目录。",
-    "搜索目录", "自动检测会额外扫描这些目录及其子目录（含各自的 bin）。",
-    "添加目录…", "移除",
-    "选择 C 编译器", "选择 C++ 编译器", "选择 CMake",
+    "方寸C 用这些工具编译和构建项目。指定编译器安装目录（如 C:\\mingw64）后自动探测其中的 gcc、g++、make；留空则按 内置目录 → 环境变量 PATH → 常见安装位置 检测。",
+    "选择 CMake",
     "显示项目面板", "隐藏项目面板",
     "Git", "提交记录", "此文件夹不是 Git 仓库", "未检测到 Git，请安装后重试",
     "更改", "已暂存", "提交信息", "提交",
@@ -138,7 +136,8 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "命令行参数", "工作目录", "环境变量",
     "附加到编译命令的空格分隔参数；留空保持默认", "传给程序的空格分隔参数",
     "留空：单文件取源文件目录，项目取项目目录", "NAME=value，多条用分号分隔；留空继承当前环境",
-    "关闭"
+    "关闭",
+    "编译器目录", "选择编译器目录", "探测结果", "留空＝自动（环境变量 → 常见安装目录）"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -178,17 +177,15 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Window", "Save All", "Close All Tabs", "Exit", "Compile",
     "Close all tabs?", "Some tabs to close are unsaved; save their changes?",
     "Discard & Close", "Save All & Close", "All files saved",
-    "Compiler suite", "Automatic", "Manual input", "Rescan", "CMake",
+    "Automatic", "Manual input", "Rescan", "CMake",
     "New...", "New", "Project",
     "An untitled main.c tab for exercises and quick experiments; pick a location when saving.",
     "An untitled main.cpp tab for small C++ exercises; pick a location when saving.",
     "Template",
     "Appearance", "Toolchain", "Default Text Size",
     "Library Type",
-    "Fangcun builds with these tools. Keep Automatic normally; pick a suite, type a path, or add a search folder when nothing is found.",
-    "Search Folders", "Detection also scans these folders and their subfolders (each one's bin).",
-    "Add Folder...", "Remove",
-    "Choose the C compiler", "Choose the C++ compiler", "Choose CMake",
+    "Fangcun builds with these tools. Point it at a compiler install folder (e.g. C:\\mingw64) and it detects gcc, g++ and make inside; leave it empty to scan bundled dir, then PATH, then common locations.",
+    "Choose CMake",
     "Show Project Panel", "Hide Project Panel",
     "Git", "Commit Log", "This folder is not a Git repository", "Git not found; install it and retry",
     "Changes", "Staged", "Commit message", "Commit",
@@ -267,7 +264,8 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Space-separated arguments passed to the program",
     "Empty: single file uses the source folder, projects use the project folder",
     "NAME=value pairs separated by ';'; empty inherits the current environment",
-    "Close"
+    "Close",
+    "Compiler Folder", "Choose the compiler folder", "Detected Tools", "Empty = auto (PATH → common install folders)"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {
@@ -672,7 +670,9 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 !json_string(tc, "cxx", out->cxx_path, sizeof out->cxx_path) ||
                 !json_string(tc, "cmake", out->cmake_path, sizeof out->cmake_path) ||
                 !json_string(tc, "git", out->git_path, sizeof out->git_path) ||
-                !json_string(tc, "generator", out->generator, sizeof out->generator)) break;
+                !json_string(tc, "generator", out->generator, sizeof out->generator) ||
+                !json_string(tc, "compilerRoot", out->compiler_root,
+                             sizeof out->compiler_root)) break;
             const cJSON *dirs = cJSON_GetObjectItemCaseSensitive(tc, "searchDirs");
             if (dirs) {
                 int n = 0;
@@ -817,6 +817,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
     cJSON_AddStringToObject(tc, "cmake", settings.cmake_path);
     cJSON_AddStringToObject(tc, "git", settings.git_path);
     cJSON_AddStringToObject(tc, "generator", settings.generator);
+    cJSON_AddStringToObject(tc, "compilerRoot", settings.compiler_root);
     cJSON *dirs = cJSON_AddArrayToObject(tc, "searchDirs");
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX; i++)
         if (settings.toolchain_dirs[i][0])

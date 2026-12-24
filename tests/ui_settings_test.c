@@ -200,6 +200,14 @@ int main(int argc, char **argv) {
     assert(!strcmp(s.toolchain_dirs[0], "/Users/x/toolchain"));
     assert(!strcmp(s.toolchain_dirs[1], "/opt cross/tools"));
     assert(!s.toolchain_dirs[2][0] && !s.toolchain_dirs[7][0]);
+    /* compilerRoot round-trips; JSON without the key keeps it empty. */
+    ui_settings cr = ui_default_settings();
+    snprintf(cr.compiler_root, sizeof cr.compiler_root, "C:\\mingw64");
+    assert(ui_save_settings(path, cr));
+    assert(ui_load_settings(path, &s) && !strcmp(s.compiler_root, "C:\\mingw64"));
+    write_bytes(path, "{\"version\":1,\"toolchain\":{\"cc\":\"\",\"cxx\":\"\",\"cmake\":\"\","
+                      "\"git\":\"\",\"generator\":\"\"}}");
+    assert(ui_load_settings(path, &s) && !s.compiler_root[0]);
     /* A v4 file upgrades with empty folders; a v5 file picks up partial lines. */
     write_bytes(path, "fangcun-ui-v4\n0 1 0\nc\nc++\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
