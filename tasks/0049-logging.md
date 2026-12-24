@@ -65,6 +65,8 @@ macOS 之外（Windows 7/10/11）运行时行为全部未测试，需在实机�
 
 - 隐藏开关交互借鉴 Android 开发者模式（连点版本号），仅借鉴交互概念，未引入任何外部代码或素材。
 
+- 2026-12-24 实机反馈修正：菜单点一次即收起，原“连点菜单项 7 次”手势不可行。改为：帮助→关于方寸 打开常驻弹窗（`about_dialog`），弹窗内品牌行“方寸C/C++”为 link 按钮，连点 7 次（3 秒滑窗）开启开发者模式；进度提示与已开启状态直接显示在弹窗正文；新增 `UI_ABOUT_CLOSE`（关闭/Close）按钮文案；关闭仍走开发者子菜单显式项。macOS `make`、`make CROSS=win`、`tests/ui_settings_test.c` 通过；弹窗手势仍需 GUI 手动验证。
+
 ## 提交记录
 
 - 2026-12-22 分组提交：`567f48e` feat(log)、`22301bd` fix(agent)、`68357e1` feat(ui)、`53e85a1` feat(instrumentation)、`75721e7` test(log)，外加本条 docs(tasks) 记录提交。三远端未推送（用户未要求）。
