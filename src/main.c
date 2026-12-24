@@ -127,6 +127,15 @@ typedef struct {
     bool ws_ignore_ask;            /* .gitignore 确认弹窗打开中 */
     bool ws_restoring;             /* apply_workspace 恢复期间抑制自动落盘 */
     bool ws_root_collapsed;        /* workspace root row folded (session-only) */
+    bool ws_new_file_open, ws_new_folder_open, ws_rename_open;
+    char ws_name_parent[FC_PATH_CAP]; /* 新建文件/文件夹的目标目录 */
+    char ws_name_target[FC_PATH_CAP]; /* 重命名的原路径 */
+    char ws_name_input[300];
+    ui_text_key ws_name_error;     /* UI_TEXT_COUNT 表示无错误 */
+    unsigned ws_name_epoch;        /* 每次打开名称对话框递增，使输入框重新获得自动聚焦 */
+    bool ws_delete_open;
+    char ws_delete_path[FC_PATH_CAP];
+    ui_text_key ws_delete_error;
     char agent_input[256];         /* draft line of the chat input */
     fc_agent_session *agent;       /* BYOK session; created on first send */
     int agent_model_sel;           /* preferences.models index of the active model */
@@ -486,6 +495,14 @@ static void remove_tab(app_state *a, int index);
 static int dirty_tabs(const app_state *a);
 static const char *git_tool(const app_state *a);
 
+static void ws_reset_dialogs(app_state *a) {
+    a->ws_new_file_open = a->ws_new_folder_open = a->ws_rename_open = false;
+    a->ws_delete_open = false;
+    a->ws_name_error = a->ws_delete_error = UI_TEXT_COUNT;
+    a->ws_name_parent[0] = a->ws_name_target[0] = a->ws_name_input[0] = 0;
+    a->ws_delete_path[0] = 0;
+}
+
 /* 统一的工作区切换入口（open_folder / open_workspace 共用）：
    先为旧项目落盘，关闭旧项目的干净标签（脏标签保留防丢内容），
    装载新项目后恢复其布局比例、面板、目录树与标签页。 */
@@ -498,6 +515,7 @@ static void apply_workspace(app_state *a, const char *path) {
     snprintf(a->workspace, sizeof a->workspace, "%s", path);
     a->folder_count = 0;
     a->ws_root_collapsed = false;
+    ws_reset_dialogs(a);
     a->project_mode = fc_project_is_valid(path);
     reset_project_exec(a);
     a->git_state.is_repo = false;
@@ -663,6 +681,7 @@ static void close_folder(app_state *a) {
     a->workspace[0] = 0;
     a->folder_count = 0;
     a->ws_root_collapsed = false;
+    ws_reset_dialogs(a);
     a->project_mode = false;
     reset_project_exec(a);
     a->git_state.is_repo = false;
@@ -1021,6 +1040,194 @@ static void prune_workspace_folders(app_state *a) {
     a->folder_count = kept;
 }
 
+static bool ws_path_prefix_match(const char *path, const char *prefix) {
+    if (!path || !prefix || !prefix[0]) return false;
+    size_t len = strlen(prefix);
+    while (len > 1 && (prefix[len - 1] == '/' || prefix[len - 1] == '\\')) len--;
+    if (strncmp(path, prefix, len) != 0) return false;
+    return path[len] == 0 || path[len] == '/' || path[len] == '\\';
+}
+
+static bool ws_rewrite_prefix(const char *value, const char *old_prefix, const char *new_prefix,
+                              char *out, size_t cap) {
+    if (!ws_path_prefix_match(value, old_prefix)) return false;
+    size_t len = strlen(old_prefix);
+    while (len > 1 && (old_prefix[len - 1] == '/' || old_prefix[len - 1] == '\\')) len--;
+    int n = snprintf(out, cap, "%s%s", new_prefix, value + len);
+    return n > 0 && (size_t)n < cap;
+}
+
+static bool ws_relative_to(const char *root, const char *path, char *rel, size_t cap) {
+    if (!root || !root[0] || !path) return false;
+    size_t len = strlen(root);
+    while (len > 1 && (root[len - 1] == '/' || root[len - 1] == '\\')) len--;
+    if (strncmp(path, root, len) != 0) return false;
+    const char *p = path + len;
+    if (*p && *p != '/' && *p != '\\') return false;
+    if (*p == '/' || *p == '\\') p++;
+    if (!*p) return false;
+    size_t plen = strlen(p);
+    if (plen >= cap) return false;
+    for (size_t i = 0; i < plen; i++) rel[i] = p[i] == '\\' ? '/' : p[i];
+    rel[plen] = 0;
+    return true;
+}
+
+static ui_text_key ws_error_key(fc_result result) {
+    if (result == FC_CONFLICT) return UI_WS_ERR_EXISTS;
+    if (result == FC_INVALID) return UI_WS_ERR_OUTSIDE;
+    return UI_WS_ERR_IO;
+}
+
+static ui_text_key ws_name_status_key(fc_ws_name_status status) {
+    switch (status) {
+    case FC_WS_NAME_DOT: return UI_WS_ERR_NAME_DOT;
+    case FC_WS_NAME_INVALID_CHARS: return UI_WS_ERR_NAME_CHARS;
+    case FC_WS_NAME_TRAILING: return UI_WS_ERR_NAME_TRAILING;
+    case FC_WS_NAME_RESERVED: return UI_WS_ERR_NAME_RESERVED;
+    case FC_WS_NAME_TOO_LONG: return UI_WS_ERR_NAME_LONG;
+    case FC_WS_NAME_EMPTY: return UI_WS_ERR_NAME_EMPTY;
+    case FC_WS_NAME_OK: default: return UI_TEXT_COUNT;
+    }
+}
+
+static void ws_expand_dir(app_state *a, const char *dir) {
+    a->ws_root_collapsed = false;
+    if (!dir || !dir[0] || !strcmp(dir, a->workspace)) return;
+    bool *expanded = folder_open(a, dir);
+    if (expanded) *expanded = true;
+}
+
+static void ws_tab_counts_under(const app_state *a, const char *path, int *total, int *dirty) {
+    int t = 0, d = 0;
+    for (int i = 0; i < a->count; i++) {
+        if (!a->tabs[i]->doc.has_path || !ws_path_prefix_match(a->tabs[i]->doc.path, path))
+            continue;
+        t++;
+        if (a->tabs[i]->doc.dirty) d++;
+    }
+    if (total) *total = t;
+    if (dirty) *dirty = d;
+}
+
+static void ws_close_tabs_under(app_state *a, const char *path) {
+    for (int i = a->count - 1; i >= 0; i--)
+        if (a->tabs[i]->doc.has_path && ws_path_prefix_match(a->tabs[i]->doc.path, path))
+            remove_tab(a, i);
+}
+
+static bool ws_clear_git_selection_under(app_state *a, const char *path) {
+    if (!a->git_diff_path[0]) return false;
+    char rel[FC_PATH_CAP];
+    if (!ws_relative_to(a->workspace, path, rel, sizeof rel)) return false;
+    if (!ws_path_prefix_match(a->git_diff_path, rel)) return false;
+    a->git_diff_path[0] = 0;
+    a->git_diff_text[0] = 0;
+    a->git_diff_loaded = false;
+    return true;
+}
+
+/* 重命名后同步标签页、展开目录与 Git 差异选择；返回差异选择是否被改写。 */
+static bool ws_sync_rename_state(app_state *a, const char *old_path, const char *new_path) {
+    for (int i = 0; i < a->count; i++) {
+        editor_tab *tab = a->tabs[i];
+        if (!tab->doc.has_path) continue;
+        char updated[FC_PATH_CAP];
+        if (ws_rewrite_prefix(tab->doc.path, old_path, new_path, updated, sizeof updated))
+            snprintf(tab->doc.path, sizeof tab->doc.path, "%s", updated);
+    }
+    for (int i = 0; i < a->folder_count; i++) {
+        char updated[FC_PATH_CAP];
+        if (ws_rewrite_prefix(a->folders[i].path, old_path, new_path, updated, sizeof updated))
+            snprintf(a->folders[i].path, sizeof a->folders[i].path, "%s", updated);
+    }
+    if (!a->git_diff_path[0]) return false;
+    char old_rel[FC_PATH_CAP], new_rel[FC_PATH_CAP];
+    if (!ws_relative_to(a->workspace, old_path, old_rel, sizeof old_rel) ||
+        !ws_relative_to(a->workspace, new_path, new_rel, sizeof new_rel)) return false;
+    char updated[FC_PATH_CAP];
+    if (!ws_rewrite_prefix(a->git_diff_path, old_rel, new_rel, updated, sizeof updated))
+        return false;
+    snprintf(a->git_diff_path, sizeof a->git_diff_path, "%s", updated);
+    a->git_diff_loaded = false;
+    a->git_diff_text[0] = 0;
+    return true;
+}
+
+static void ws_begin_create(app_state *a, const char *parent, bool folder) {
+    snprintf(a->ws_name_parent, sizeof a->ws_name_parent, "%s", parent);
+    a->ws_name_input[0] = 0;
+    a->ws_name_error = UI_TEXT_COUNT;
+    a->ws_name_epoch++;
+    if (folder) a->ws_new_folder_open = true;
+    else a->ws_new_file_open = true;
+}
+
+static void ws_begin_rename(app_state *a, const char *path) {
+    snprintf(a->ws_name_target, sizeof a->ws_name_target, "%s", path);
+    snprintf(a->ws_name_input, sizeof a->ws_name_input, "%s", base_name(path));
+    a->ws_name_error = UI_TEXT_COUNT;
+    a->ws_name_epoch++;
+    a->ws_rename_open = true;
+}
+
+static void ws_begin_delete(app_state *a, const char *path) {
+    snprintf(a->ws_delete_path, sizeof a->ws_delete_path, "%s", path);
+    a->ws_delete_error = UI_TEXT_COUNT;
+    a->ws_delete_open = true;
+}
+
+static void ws_do_create(app_state *a, bool folder) {
+    char created[FC_PATH_CAP];
+    fc_result r = folder
+        ? fc_ws_create_folder(a->workspace, a->ws_name_parent, a->ws_name_input,
+                              created, sizeof created)
+        : fc_ws_create_file(a->workspace, a->ws_name_parent, a->ws_name_input,
+                            created, sizeof created);
+    if (r != FC_OK) { a->ws_name_error = ws_error_key(r); return; }
+    if (folder) a->ws_new_folder_open = false;
+    else a->ws_new_file_open = false;
+    a->ws_name_error = UI_TEXT_COUNT;
+    prune_workspace_folders(a);
+    ws_expand_dir(a, a->ws_name_parent);
+    ws_persist(a);
+    clear_message(a);
+    if (!folder) open_path(a, created);
+}
+
+static void ws_do_rename(app_state *a) {
+    char old_path[FC_PATH_CAP], new_path[FC_PATH_CAP];
+    snprintf(old_path, sizeof old_path, "%s", a->ws_name_target);
+    fc_result r = fc_ws_rename(a->workspace, old_path, a->ws_name_input,
+                               new_path, sizeof new_path);
+    if (r != FC_OK) { a->ws_name_error = ws_error_key(r); return; }
+    a->ws_rename_open = false;
+    a->ws_name_error = UI_TEXT_COUNT;
+    if (strcmp(old_path, new_path) != 0) {
+        bool diff_changed = ws_sync_rename_state(a, old_path, new_path);
+        prune_workspace_folders(a);
+        refresh_git(a);
+        if (diff_changed) git_load_diff(a);
+        ws_persist(a);
+    }
+    clear_message(a);
+}
+
+static void ws_do_delete(app_state *a) {
+    char target[FC_PATH_CAP];
+    snprintf(target, sizeof target, "%s", a->ws_delete_path);
+    fc_result r = fc_ws_delete(a->workspace, target);
+    if (r != FC_OK) { a->ws_delete_error = ws_error_key(r); return; }
+    a->ws_delete_open = false;
+    a->ws_delete_error = UI_TEXT_COUNT;
+    ws_close_tabs_under(a, target);
+    ws_clear_git_selection_under(a, target);
+    prune_workspace_folders(a);
+    refresh_git(a);
+    ws_persist(a);
+    clear_message(a);
+}
+
 /* 工作区面板的刷新按钮：清理失效目录状态并把目录树滚回顶部；
    目录内容由下一帧 draw_folder 从磁盘重新枚举（立即模式）。 */
 static void refresh_workspace(cui_ctx *ui, app_state *a) {
@@ -1040,6 +1247,13 @@ static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, boo
                              &(cui_menu_item_opts){ .icon = CUI_ICON_FILE }))
             open_path(a, path);
         cui_menu_separator(ui);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_RENAME),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_PENCIL }))
+            ws_begin_rename(a, path);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_DELETE),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_TRASH_2, .danger = true }))
+            ws_begin_delete(a, path);
+        cui_menu_separator(ui);
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH),
                              &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
             cui_set_clipboard_text(ui, path);
@@ -1051,6 +1265,20 @@ static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, boo
             else clear_message(a);
         }
     } else {
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_NEW_FILE),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_FILE }))
+            ws_begin_create(a, path, false);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_NEW_FOLDER),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_FOLDER }))
+            ws_begin_create(a, path, true);
+        cui_menu_separator(ui);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_RENAME),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_PENCIL }))
+            ws_begin_rename(a, path);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_DELETE),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_TRASH_2, .danger = true }))
+            ws_begin_delete(a, path);
+        cui_menu_separator(ui);
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH),
                              &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
             cui_set_clipboard_text(ui, path);
@@ -1074,6 +1302,13 @@ static void workspace_root_menu(cui_ctx *ui, app_state *a) {
     char root[FC_PATH_CAP];
     snprintf(root, sizeof root, "%s", a->workspace);
     if (!root[0] || !cui_context_menu_begin(ui, "workspace-root-menu")) return;
+    if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_NEW_FILE),
+                         &(cui_menu_item_opts){ .icon = CUI_ICON_FILE }))
+        ws_begin_create(a, root, false);
+    if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_NEW_FOLDER),
+                         &(cui_menu_item_opts){ .icon = CUI_ICON_FOLDER }))
+        ws_begin_create(a, root, true);
+    cui_menu_separator(ui);
     if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REFRESH),
                          &(cui_menu_item_opts){ .icon = CUI_ICON_REFRESH_CW }))
         refresh_workspace(ui, a);
@@ -1085,6 +1320,103 @@ static void workspace_root_menu(cui_ctx *ui, app_state *a) {
     cui_menu_separator(ui);
     if (cui_menu_item_ex(ui, T(a, UI_CLOSE_FOLDER), NULL)) request_close_folder(a);
     cui_context_menu_end(ui);
+}
+
+enum { WS_OP_NEW_FILE, WS_OP_NEW_FOLDER, WS_OP_RENAME };
+
+/* 新建/重命名共用名称对话框：固定标题与输入 id，名称非法时禁用主按钮并
+   行内提示；创建/重命名失败的原因保存在 ws_name_error，直到名称被修改。 */
+static void ws_draw_name_dialog(cui_ctx *ui, app_state *a, bool *open, int op) {
+    ui_text_key title_key = op == WS_OP_NEW_FILE ? UI_WS_NEW_FILE_TITLE
+                          : op == WS_OP_NEW_FOLDER ? UI_WS_NEW_FOLDER_TITLE
+                                                   : UI_WS_RENAME_TITLE;
+    const char *input_base = op == WS_OP_NEW_FILE ? "ws-new-file-name"
+                           : op == WS_OP_NEW_FOLDER ? "ws-new-folder-name"
+                                                    : "ws-rename-name";
+    char input_id[64];
+    snprintf(input_id, sizeof input_id, "%s:%u", input_base, a->ws_name_epoch);
+    const char *action = op == WS_OP_RENAME ? T(a, UI_WS_RENAME_ACTION) : T(a, UI_CREATE);
+    char hint[FC_PATH_CAP + 32];
+    if (op == WS_OP_RENAME)
+        snprintf(hint, sizeof hint, T(a, UI_WS_RENAME_HINT), base_name(a->ws_name_target));
+    else
+        snprintf(hint, sizeof hint, T(a, UI_WS_CREATE_HINT), a->ws_name_parent);
+    fc_ws_name_status check = fc_ws_check_name(a->ws_name_input);
+    ui_text_key err_key = UI_TEXT_COUNT;
+    if (check != FC_WS_NAME_OK) {
+        if (a->ws_name_input[0] || a->ws_name_error != UI_TEXT_COUNT)
+            err_key = ws_name_status_key(check);
+    } else if (a->ws_name_error != UI_TEXT_COUNT) {
+        err_key = a->ws_name_error;
+    }
+    const char *err = err_key != UI_TEXT_COUNT ? T(a, err_key) : NULL;
+    cui_dialog(ui, T(a, title_key), open, .width = 460) {
+        int r = cui_input(ui, input_id, a->ws_name_input, sizeof a->ws_name_input,
+                          .label = T(a, UI_WS_NAME_LABEL),
+                          .placeholder = T(a, UI_WS_NAME_PLACEHOLDER),
+                          .hint = err ? NULL : hint,
+                          .error = err,
+                          .autofocus = true, .width = CUI_FILL);
+        if (r & CUI_CHANGED) a->ws_name_error = UI_TEXT_COUNT;
+        fc_ws_name_status after = fc_ws_check_name(a->ws_name_input);
+        bool submitted = (r & CUI_SUBMITTED) != 0;
+        if (submitted && after != FC_WS_NAME_OK && after != FC_WS_NAME_EMPTY)
+            a->ws_name_error = UI_TEXT_COUNT;
+        else if (submitted && after == FC_WS_NAME_EMPTY)
+            a->ws_name_error = UI_WS_ERR_NAME_EMPTY;
+        bool valid = after == FC_WS_NAME_OK;
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, T(a, UI_CANCEL))) *open = false;
+            bool clicked = cui_button(ui, action, .variant = CUI_BUTTON_PRIMARY,
+                                      .disabled = !valid);
+            if ((clicked || submitted) && valid) {
+                if (op == WS_OP_RENAME) ws_do_rename(a);
+                else ws_do_create(a, op == WS_OP_NEW_FOLDER);
+            }
+        }
+    }
+}
+
+/* 删除确认：写明目标名称、将关闭的标签页数与其中未保存修改数；取消无副作用。 */
+static void ws_draw_delete_dialog(cui_ctx *ui, app_state *a) {
+    const char *target = a->ws_delete_path;
+    bool is_dir = target[0] && fc_ws_is_dir(target);
+    char desc[FC_PATH_CAP + 160];
+    snprintf(desc, sizeof desc,
+             T(a, is_dir ? UI_WS_DELETE_DIR_DESC : UI_WS_DELETE_FILE_DESC),
+             base_name(target));
+    cui_dialog(ui, T(a, UI_WS_DELETE_TITLE), &a->ws_delete_open,
+               .description = desc, .width = 480) {
+        int total = 0, dirty = 0;
+        ws_tab_counts_under(a, target, &total, &dirty);
+        if (total > 0) {
+            char line[192];
+            snprintf(line, sizeof line, T(a, UI_WS_DELETE_TABS), total);
+            cui_text_ex(ui, line, &(cui_text_opts){ .size = 13.0f, .width = CUI_FILL });
+        }
+        if (dirty > 0) {
+            char line[192];
+            snprintf(line, sizeof line, T(a, UI_WS_DELETE_TABS_DIRTY), dirty);
+            cui_text_ex(ui, line, &(cui_text_opts){
+                .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
+        }
+        if (a->ws_delete_error != UI_TEXT_COUNT) {
+            cui_text_ex(ui, T(a, a->ws_delete_error), &(cui_text_opts){
+                .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, T(a, UI_CANCEL))) a->ws_delete_open = false;
+            if (cui_button(ui, T(a, UI_WS_CTX_DELETE), .variant = CUI_BUTTON_DANGER))
+                ws_do_delete(a);
+        }
+    }
+}
+
+static void ws_draw_dialogs(cui_ctx *ui, app_state *a) {
+    ws_draw_name_dialog(ui, a, &a->ws_new_file_open, WS_OP_NEW_FILE);
+    ws_draw_name_dialog(ui, a, &a->ws_new_folder_open, WS_OP_NEW_FOLDER);
+    ws_draw_name_dialog(ui, a, &a->ws_rename_open, WS_OP_RENAME);
+    ws_draw_delete_dialog(ui, a);
 }
 
 static void switch_tab(app_state *a, int step) {
@@ -2759,7 +3091,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
         fc_action shortcut = fc_shortcut_poll(&state.shortcuts,
                                                state.confirm_close || state.confirm_exit ||
                                                state.confirm_close_all || state.confirm_close_folder ||
-                                               state.new_page_open || state.options_dialog_open);
+                                               state.new_page_open || state.options_dialog_open ||
+                                               state.ws_new_file_open || state.ws_new_folder_open ||
+                                               state.ws_rename_open || state.ws_delete_open);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
         if (!state.welcome_page) {
         cui_menu_bar(ui, "menubar") {
@@ -3312,6 +3646,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+        ws_draw_dialogs(ui, &state);
         /* 模型可用性后台校验：完成帧提交表单或显示失败原因；对话框关闭则丢弃结果 */
         if (state.model_check) {
             char verr[256] = "";

@@ -118,7 +118,18 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "当前 Agent 后端不支持会话持久化", "会话操作失败（详见日志）",
     "刷新工作区", "启动",
     "打开", "复制路径", "在文件管理器中显示", "在文件管理器中打开", "刷新",
-    "已复制路径", "无法在文件管理器中显示该位置"
+    "已复制路径", "无法在文件管理器中显示该位置",
+    "新建文件…", "新建文件夹…", "重命名…", "删除",
+    "新建文件", "新建文件夹", "重命名",
+    "重命名", "名称", "输入名称",
+    "位置：%s", "当前名称：%s",
+    "删除", "确定要永久删除文件“%s”吗？此操作无法撤销。",
+    "确定要永久删除文件夹“%s”及其全部内容吗？此操作无法撤销。",
+    "%d 个已打开的标签页将同时关闭。", "其中有 %d 个未保存的修改将丢失。",
+    "名称不能为空", "名称不能是 . 或 ..", "名称包含不允许的字符",
+    "名称不能以空格开头或结尾，也不能以点结尾", "该名称为系统保留名称",
+    "名称过长（最多 255 字节）", "同名文件或文件夹已存在", "文件操作失败",
+    "路径无效或超出当前工作区"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -224,7 +235,19 @@ static const char *const en[UI_TEXT_COUNT] = {
     "Refresh workspace",
     "Startup",
     "Open", "Copy Path", "Reveal in File Manager", "Open in File Manager", "Refresh",
-    "Path copied", "Could not reveal the location in the file manager"
+    "Path copied", "Could not reveal the location in the file manager",
+    "New File...", "New Folder...", "Rename...", "Delete",
+    "New File", "New Folder", "Rename",
+    "Rename", "Name", "Enter a name",
+    "Location: %s", "Current name: %s",
+    "Delete", "Permanently delete file \"%s\"? This cannot be undone.",
+    "Permanently delete folder \"%s\" and everything inside? This cannot be undone.",
+    "%d open tabs will be closed.", "%d unsaved changes will be lost.",
+    "Name cannot be empty", "Name cannot be . or ..", "Name contains invalid characters",
+    "Name cannot start or end with a space, or end with a dot",
+    "This name is reserved by the system", "Name is too long (up to 255 bytes)",
+    "A file or folder with this name already exists", "File operation failed",
+    "The path is invalid or outside the current workspace"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

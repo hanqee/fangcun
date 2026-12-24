@@ -126,7 +126,165 @@ int main(int argc, char **argv) {
 #endif
     assert(!strcmp(got, expected));
 
+    /* === 名称校验：空名、点、非法字符、首尾/结尾点、保留设备名、长度 === */
+    assert(fc_ws_check_name(NULL) == FC_WS_NAME_EMPTY);
+    assert(fc_ws_check_name("") == FC_WS_NAME_EMPTY);
+    assert(fc_ws_check_name(".") == FC_WS_NAME_DOT);
+    assert(fc_ws_check_name("..") == FC_WS_NAME_DOT);
+    const char *bad_names[] = { "a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b",
+                                "a>b", "a|b", "a\nb", "a\tb", "a\x7f" };
+    for (size_t i = 0; i < sizeof bad_names / sizeof bad_names[0]; i++)
+        assert(fc_ws_check_name(bad_names[i]) == FC_WS_NAME_INVALID_CHARS);
+    assert(fc_ws_check_name(" lead") == FC_WS_NAME_TRAILING);
+    assert(fc_ws_check_name("trail ") == FC_WS_NAME_TRAILING);
+    assert(fc_ws_check_name("trail.") == FC_WS_NAME_TRAILING);
+    assert(fc_ws_check_name(" ") == FC_WS_NAME_TRAILING);
+    const char *reserved_names[] = { "CON", "con", "Con.txt", "prn.c", "AUX", "nul",
+                                     "COM1", "com9.txt", "LPT1", "lpt9.log", "CON .txt" };
+    for (size_t i = 0; i < sizeof reserved_names / sizeof reserved_names[0]; i++)
+        assert(fc_ws_check_name(reserved_names[i]) == FC_WS_NAME_RESERVED);
+    const char *good_names[] = { "a", "main.c", "中文 目录", "文件 名.c", ".gitignore",
+                                 "a.b.c", "COM0", "COM10", "CONSOLE", "LPT0" };
+    for (size_t i = 0; i < sizeof good_names / sizeof good_names[0]; i++)
+        assert(fc_ws_check_name(good_names[i]) == FC_WS_NAME_OK);
+    char long_name[300];
+    memset(long_name, 'a', 255);
+    long_name[255] = 0;
+    assert(fc_ws_check_name(long_name) == FC_WS_NAME_OK);
+    long_name[255] = 'a';
+    long_name[256] = 0;
+    assert(fc_ws_check_name(long_name) == FC_WS_NAME_TOO_LONG);
+
+    /* === 新建文件/文件夹：成功、重名冲突、非法/越界拒绝 === */
+    char outside[FC_PATH_CAP], outside_file[FC_PATH_CAP], linkout[FC_PATH_CAP];
+    char created[FC_PATH_CAP], expected2[FC_PATH_CAP], folder[FC_PATH_CAP];
+    assert(snprintf(outside, sizeof outside, "%s/outside", argv[1]) < (int)sizeof outside);
+    assert(snprintf(outside_file, sizeof outside_file, "%s/keep.txt", outside)
+           < (int)sizeof outside_file);
+    assert(snprintf(linkout, sizeof linkout, "%s/linkout", ws) < (int)sizeof linkout);
+    make_dir(outside);
+    write_file(outside_file, "keep\n");
+    assert(symlink(outside, linkout) == 0);
+
+    assert(fc_ws_create_file(ws, ws, "新建 文件.c", created, sizeof created) == FC_OK);
+    assert(snprintf(expected2, sizeof expected2, "%s/新建 文件.c", ws) < (int)sizeof expected2);
+    assert(!strcmp(created, expected2));
+    assert(fc_ws_exists(created) && !fc_ws_is_dir(created));
+    assert(fc_ws_create_file(ws, ws, "新建 文件.c", created, sizeof created) == FC_CONFLICT);
+    assert(fc_ws_create_file(ws, ws, "bad/name.c", created, sizeof created) == FC_INVALID);
+    assert(fc_ws_create_file(ws, ws, "CON", created, sizeof created) == FC_INVALID);
+    assert(fc_ws_create_file(ws, ws, "tiny.c", created, 4) == FC_INVALID);
+    assert(fc_ws_create_file(ws, linkout, "escape.c", created, sizeof created) == FC_INVALID);
+    assert(snprintf(expected2, sizeof expected2, "%s/escape.c", outside)
+           < (int)sizeof expected2);
+    assert(!fc_ws_exists(expected2));
+    assert(fc_ws_create_file(ws, outside, "escape2.c", created, sizeof created) == FC_INVALID);
+    assert(snprintf(expected2, sizeof expected2, "%s/escape2.c", outside)
+           < (int)sizeof expected2);
+    assert(!fc_ws_exists(expected2));
+
+    assert(fc_ws_create_folder(ws, ws, "新 目录", folder, sizeof folder) == FC_OK);
+    assert(snprintf(expected2, sizeof expected2, "%s/新 目录", ws) < (int)sizeof expected2);
+    assert(!strcmp(folder, expected2) && fc_ws_is_dir(folder));
+    assert(fc_ws_create_folder(ws, ws, "新 目录", folder, sizeof folder) == FC_CONFLICT);
+    assert(fc_ws_create_file(ws, folder, "inner file.c", created, sizeof created) == FC_OK);
+    assert(fc_ws_is_dir(folder));
+
+    /* === 重命名：保留内容、同目录冲突、同名无操作、非法与越界拒绝 === */
+    write_file(created, "int value = 1;\n");
+    char renamed[FC_PATH_CAP];
+    assert(fc_ws_rename(ws, created, "改名 后.c", renamed, sizeof renamed) == FC_OK);
+    assert(snprintf(expected2, sizeof expected2, "%s/新 目录/改名 后.c", ws)
+           < (int)sizeof expected2);
+    assert(!strcmp(renamed, expected2));
+    assert(!fc_ws_exists(created) && fc_ws_exists(renamed));
+    char text[128];
+    read_all(renamed, text, sizeof text);
+    assert(!strcmp(text, "int value = 1;\n"));
+
+    char a_txt[FC_PATH_CAP], b_txt[FC_PATH_CAP], tmp_out[FC_PATH_CAP];
+    assert(snprintf(a_txt, sizeof a_txt, "%s/a.txt", ws) < (int)sizeof a_txt);
+    assert(snprintf(b_txt, sizeof b_txt, "%s/b.txt", ws) < (int)sizeof b_txt);
+    write_file(a_txt, "A\n");
+    write_file(b_txt, "B\n");
+    assert(fc_ws_rename(ws, a_txt, "b.txt", tmp_out, sizeof tmp_out) == FC_CONFLICT);
+    assert(fc_ws_exists(a_txt) && fc_ws_exists(b_txt));
+    assert(fc_ws_rename(ws, a_txt, "a.txt", tmp_out, sizeof tmp_out) == FC_OK);
+    assert(fc_ws_exists(a_txt));
+    assert(fc_ws_rename(ws, a_txt, "bad/name", tmp_out, sizeof tmp_out) == FC_INVALID);
+    assert(fc_ws_exists(a_txt));
+    assert(fc_ws_rename(ws, a_txt, "CON", tmp_out, sizeof tmp_out) == FC_INVALID);
+    assert(fc_ws_rename(ws, linkout, "linkout2", tmp_out, sizeof tmp_out) == FC_INVALID);
+    assert(fc_ws_exists(linkout));
+    assert(fc_ws_rename(ws, ws, "ws2", tmp_out, sizeof tmp_out) == FC_INVALID);
+    assert(fc_ws_exists(ws));
+    char nope[FC_PATH_CAP];
+    assert(snprintf(nope, sizeof nope, "%s/no-such.txt", ws) < (int)sizeof nope);
+    assert(fc_ws_rename(ws, nope, "x.txt", tmp_out, sizeof tmp_out) == FC_IO);
+
+    char rd[FC_PATH_CAP], rd_file[FC_PATH_CAP], rd_new[FC_PATH_CAP];
+    assert(snprintf(rd, sizeof rd, "%s/rd", ws) < (int)sizeof rd);
+    assert(snprintf(rd_file, sizeof rd_file, "%s/nested.txt", rd) < (int)sizeof rd_file);
+    assert(fc_ws_create_folder(ws, ws, "rd", rd, sizeof rd) == FC_OK);
+    write_file(rd_file, "nested\n");
+    assert(fc_ws_rename(ws, rd, "rd renamed", rd_new, sizeof rd_new) == FC_OK);
+    assert(!fc_ws_exists(rd) && fc_ws_exists(rd_new));
+    assert(snprintf(expected2, sizeof expected2, "%s/nested.txt", rd_new)
+           < (int)sizeof expected2);
+    assert(fc_ws_exists(expected2));
+
+    /* === 删除：文件、递归目录、不跟随符号链接、拒绝工作区外与根自身 === */
+    assert(fc_ws_delete(ws, a_txt) == FC_OK);
+    assert(!fc_ws_exists(a_txt));
+    assert(fc_ws_delete(ws, a_txt) == FC_IO);
+    assert(fc_ws_exists(b_txt));
+
+    char delroot[FC_PATH_CAP], del_inner[FC_PATH_CAP], del_nested[FC_PATH_CAP];
+    char del_deep[FC_PATH_CAP], del_link[FC_PATH_CAP];
+    assert(snprintf(delroot, sizeof delroot, "%s/delroot", ws) < (int)sizeof delroot);
+    assert(snprintf(del_inner, sizeof del_inner, "%s/inner file.txt", delroot)
+           < (int)sizeof del_inner);
+    assert(snprintf(del_nested, sizeof del_nested, "%s/nested", delroot)
+           < (int)sizeof del_nested);
+    assert(snprintf(del_deep, sizeof del_deep, "%s/deep.txt", del_nested)
+           < (int)sizeof del_deep);
+    assert(snprintf(del_link, sizeof del_link, "%s/outlink", delroot)
+           < (int)sizeof del_link);
+    assert(fc_ws_create_folder(ws, ws, "delroot", delroot, sizeof delroot) == FC_OK);
+    assert(fc_ws_create_folder(ws, delroot, "nested", del_nested, sizeof del_nested) == FC_OK);
+    write_file(del_inner, "inner\n");
+    write_file(del_deep, "deep\n");
+    assert(symlink(outside, del_link) == 0);
+    assert(fc_ws_delete(ws, delroot) == FC_OK);
+    assert(!fc_ws_exists(delroot));
+    assert(fc_ws_exists(outside_file)); /* 链接目标与外部文件未被跟随删除 */
+    assert(fc_ws_exists(outside) && fc_ws_exists(outside_file));
+
+    char del_link2[FC_PATH_CAP];
+    assert(snprintf(del_link2, sizeof del_link2, "%s/del_link2", ws) < (int)sizeof del_link2);
+    assert(symlink(outside, del_link2) == 0);
+    assert(fc_ws_delete(ws, del_link2) == FC_OK);
+    assert(!fc_ws_exists(del_link2) && fc_ws_exists(outside_file));
+
+    assert(fc_ws_delete(ws, outside_file) == FC_INVALID);
+    assert(fc_ws_exists(outside_file));
+    assert(fc_ws_delete(ws, ws) == FC_INVALID);
+    assert(fc_ws_exists(ws));
+    char root_slash[FC_PATH_CAP + 2];
+    assert(snprintf(root_slash, sizeof root_slash, "%s/", ws) < (int)sizeof root_slash);
+    assert(fc_ws_delete(ws, root_slash) == FC_INVALID);
+    assert(fc_ws_exists(ws));
+    char escape_path[FC_PATH_CAP + 32];
+    assert(snprintf(escape_path, sizeof escape_path, "%s/../outside", ws)
+           < (int)sizeof escape_path);
+    assert(fc_ws_delete(ws, escape_path) == FC_INVALID);
+    assert(fc_ws_exists(outside_file));
+    assert(fc_ws_delete(ws, renamed) == FC_OK);
+    assert(!fc_ws_exists(renamed));
+    assert(fc_ws_delete(ws, rd_new) == FC_OK);
+    assert(!fc_ws_exists(rd_new));
+
     assert(!setenv("PATH", old_path, 1));
-    puts("PASS: workspace reveal maps reveal/open arguments, refuses missing paths and reports a missing file-manager helper");
+    puts("PASS: workspace files validate names, create/rename/delete inside the root, refuse conflicts and escapes, and delete without following symlinks");
     return 0;
 }

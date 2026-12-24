@@ -1,6 +1,10 @@
-/* Workspace tree context menu (stage 1): file/directory/root menus, right click
-   does not open or fold nodes, copy path, reveal via a fake open script, refresh,
+/* Workspace tree context menu: file/directory/root menus, right click does not
+   open or fold nodes, copy path, reveal via a fake open script, refresh,
    duplicate names at different paths, root fold and root close-folder.
+   Stage 2: create file/folder with live validation and conflict blocking,
+   rename preserving content/dirty/tab/folder/git state, recursive delete with
+   affected-tab and dirty confirmation, workspace.json sync and dirty
+   close-folder confirmation.
    Includes the real CUI frame so actions travel the app's own input path.
    Compile (macOS, after make; includes cui.c, so do not link build/cui.o):
    clang -std=c99 -O2 -Wall -Wextra -Ithird_party/cui -Ithird_party/cjson \
@@ -133,6 +137,46 @@ static cui_rect tree_rect(const char *text) {
 
 static void choose_menu(const char *text) { click_rect(menu_label_rect(text)); }
 
+static void press_key(cui_key key, int mods) {
+    cui_input_key(ui, key, true, mods);
+    frame();
+    cui_input_key(ui, key, false, 0);
+    if (mods) cui_input_key(ui, CUI_KEY_NONE, false, 0); /* clear sticky modifiers */
+    frame();
+    /* Let dialog open/close springs settle before the next mouse action. */
+    for (int i = 0; i < 18; i++) frame();
+}
+
+static void type_text(const char *text) {
+    cui_input_text(ui, text);
+    frame();
+    frame();
+}
+
+static void replace_text(const char *text) {
+    press_key(CUI_KEY_A, CUI_MOD_PRIMARY);
+    type_text(text);
+    frame();
+}
+
+static cui_rect bottom_label_rect(const char *text) {
+    bool found = false;
+    cui_rect best = {0};
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (n->text && !strcmp(n->text, text) && n->rect.w > 0 && n->rect.h > 0) {
+            if (!found || n->rect.y > best.y) { best = n->rect; found = true; }
+        }
+    }
+    assert(found && "label not found");
+    return best;
+}
+
+static bool file_exists(const char *path) {
+    struct stat st;
+    return !stat(path, &st);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     char ws[FC_PATH_CAP], src[FC_PATH_CAP], deep[FC_PATH_CAP], a[FC_PATH_CAP], b[FC_PATH_CAP];
@@ -211,6 +255,8 @@ int main(int argc, char **argv) {
     assert(has_label(T(&state, UI_WS_CTX_OPEN)));
     assert(has_label(T(&state, UI_WS_CTX_COPY_PATH)));
     assert(has_label(T(&state, UI_WS_CTX_REVEAL)));
+    assert(has_label(T(&state, UI_WS_CTX_RENAME)));
+    assert(has_label(T(&state, UI_WS_CTX_DELETE)));
     assert(!has_label(T(&state, UI_WS_CTX_REFRESH)));
     assert(state.count == 0); /* right click must not open a tab */
 
@@ -255,6 +301,10 @@ int main(int argc, char **argv) {
     assert(has_label(T(&state, UI_WS_CTX_COPY_PATH)));
     assert(has_label(T(&state, UI_WS_CTX_REVEAL)));
     assert(has_label(T(&state, UI_WS_CTX_REFRESH)));
+    assert(has_label(T(&state, UI_WS_CTX_NEW_FILE)));
+    assert(has_label(T(&state, UI_WS_CTX_NEW_FOLDER)));
+    assert(has_label(T(&state, UI_WS_CTX_RENAME)));
+    assert(has_label(T(&state, UI_WS_CTX_DELETE)));
     assert(!has_label(T(&state, UI_WS_CTX_OPEN)));
     bool *src_state = folder_open(&state, src);
     assert(src_state && *src_state); /* right click did not fold it */
@@ -312,6 +362,8 @@ int main(int argc, char **argv) {
     assert(has_label(T(&state, UI_WS_CTX_REFRESH)));
     assert(has_label(T(&state, UI_WS_CTX_REVEAL_OPEN)));
     assert(has_label(T(&state, UI_CLOSE_FOLDER)));
+    assert(has_label(T(&state, UI_WS_CTX_NEW_FILE)));
+    assert(has_label(T(&state, UI_WS_CTX_NEW_FOLDER)));
     assert(!has_label(T(&state, UI_WS_CTX_COPY_PATH)));
 
     assert(!remove(log));
@@ -338,6 +390,313 @@ int main(int argc, char **argv) {
     assert(!state.ws_root_collapsed);
     assert(has_label("src"));
 
+    /* === Stage 2: create folder with live validation, cancel and non-ASCII name. === */
+    {
+        char newdir[FC_PATH_CAP], existing[FC_PATH_CAP], newfile[FC_PATH_CAP];
+        char fresh[FC_PATH_CAP], taken[FC_PATH_CAP], ws_json[FC_PATH_CAP];
+        char new_alpha[FC_PATH_CAP], new_a[FC_PATH_CAP], new_util[FC_PATH_CAP];
+        char bad_dir[FC_PATH_CAP];
+        assert(snprintf(newdir, sizeof newdir, "%s/新 建 目录", ws) < (int)sizeof newdir);
+        assert(snprintf(existing, sizeof existing, "%s/existing.c", newdir) < (int)sizeof existing);
+        assert(snprintf(newfile, sizeof newfile, "%s/新 文件.c", newdir) < (int)sizeof newfile);
+        assert(snprintf(fresh, sizeof fresh, "%s/b/fresh.c", ws) < (int)sizeof fresh);
+        assert(snprintf(taken, sizeof taken, "%s/taken.c", ws) < (int)sizeof taken);
+        assert(snprintf(ws_json, sizeof ws_json, "%s/.fangcun/workspace.json", ws)
+               < (int)sizeof ws_json);
+        assert(snprintf(new_alpha, sizeof new_alpha, "%s/alpha renamed.c", ws)
+               < (int)sizeof new_alpha);
+        assert(snprintf(new_a, sizeof new_a, "%s/a renamed", ws) < (int)sizeof new_a);
+        assert(snprintf(new_util, sizeof new_util, "%s/util.c", new_a)
+               < (int)sizeof new_util);
+        assert(snprintf(bad_dir, sizeof bad_dir, "%s/bad", ws) < (int)sizeof bad_dir);
+        fc_ws_state probe;
+
+        right_click_rect(tree_rect("ws"));
+        choose_menu(T(&state, UI_WS_CTX_NEW_FOLDER));
+        assert(state.ws_new_folder_open);
+        assert(!strcmp(state.ws_name_parent, ws));
+        assert(has_label(T(&state, UI_WS_NEW_FOLDER_TITLE)));
+        assert(has_label(T(&state, UI_WS_NAME_LABEL)));
+        type_text("bad/name");
+        assert(!strcmp(state.ws_name_input, "bad/name"));
+        assert(has_label(T(&state, UI_WS_ERR_NAME_CHARS)));
+        press_key(CUI_KEY_ENTER, 0);
+        assert(state.ws_new_folder_open);
+        assert(state.count == 2);
+        assert(!file_exists(bad_dir));
+        click_rect(menu_label_rect(T(&state, UI_CANCEL)));
+        assert(!state.ws_new_folder_open);
+
+        right_click_rect(tree_rect("ws"));
+        choose_menu(T(&state, UI_WS_CTX_NEW_FOLDER));
+        assert(state.ws_new_folder_open);
+        assert(!state.ws_name_input[0]);
+        type_text("新 建 目录");
+        assert(!strcmp(state.ws_name_input, "新 建 目录"));
+        press_key(CUI_KEY_ENTER, 0);
+        assert(!state.ws_new_folder_open);
+        assert(fc_ws_is_dir(newdir));
+        assert(!state.ws_root_collapsed);
+        assert(has_label("新 建 目录"));
+        assert(file_exists(ws_json));
+
+        /* Expand the new folder, add an existing file on disk, then conflict. */
+        click_rect(tree_rect("新 建 目录"));
+        bool *newdir_state = folder_open(&state, newdir);
+        assert(newdir_state && *newdir_state);
+        write_file(existing, "int existing(void) { return 1; }\n");
+        frame();
+        frame();
+        assert(has_label("existing.c"));
+
+        right_click_rect(tree_rect("新 建 目录"));
+        choose_menu(T(&state, UI_WS_CTX_NEW_FILE));
+        assert(state.ws_new_file_open);
+        assert(!strcmp(state.ws_name_parent, newdir));
+        type_text("existing.c");
+        press_key(CUI_KEY_ENTER, 0);
+        assert(state.ws_new_file_open);
+        assert(has_label(T(&state, UI_WS_ERR_EXISTS)));
+        assert(state.count == 2);
+        replace_text("新 文件.c");
+        assert(!strcmp(state.ws_name_input, "新 文件.c"));
+        assert(!has_label(T(&state, UI_WS_ERR_EXISTS)));
+        press_key(CUI_KEY_ENTER, 0);
+        assert(!state.ws_new_file_open);
+        assert(fc_ws_exists(newfile) && !fc_ws_is_dir(newfile));
+        assert(state.count == 3 && state.active == 2);
+        assert(!strcmp(state.tabs[2]->doc.path, newfile));
+        assert(fc_ws_load(ws, &probe));
+        assert(probe.tab_count == 3);
+        assert(!strcmp(probe.tabs[2].path, "新 建 目录/新 文件.c"));
+        bool saved_newdir_open = false;
+        for (int i = 0; i < probe.folder_count; i++)
+            if (!strcmp(probe.folders[i].path, "新 建 目录") && probe.folders[i].open)
+                saved_newdir_open = true;
+        assert(saved_newdir_open);
+
+        /* Creating inside a collapsed directory expands it and opens the file. */
+        click_rect(tree_rect("b"));
+        bool *b_state = folder_open(&state, b);
+        assert(b_state && !*b_state);
+        right_click_rect(tree_rect("b"));
+        choose_menu(T(&state, UI_WS_CTX_NEW_FILE));
+        assert(state.ws_new_file_open);
+        type_text("fresh.c");
+        press_key(CUI_KEY_ENTER, 0);
+        assert(!state.ws_new_file_open);
+        assert(fc_ws_exists(fresh));
+        b_state = folder_open(&state, b);
+        assert(b_state && *b_state);
+        assert(has_label("fresh.c"));
+        assert(state.count == 4 && state.active == 3);
+        assert(!strcmp(state.tabs[3]->doc.path, fresh));
+        assert(fc_ws_load(ws, &probe));
+        bool saved_b_open = false;
+        for (int i = 0; i < probe.folder_count; i++)
+            if (!strcmp(probe.folders[i].path, "b") && probe.folders[i].open)
+                saved_b_open = true;
+        assert(saved_b_open);
+
+        /* === Rename file: prefill, invalid/conflict reject, tab/dirty/git sync. === */
+        write_file(taken, "taken\n");
+        frame();
+        frame();
+        assert(has_label("taken.c"));
+        assert(state.tabs[0]->doc.has_path && !strcmp(state.tabs[0]->doc.path, alpha));
+        const char *alpha_unsaved = "int alpha(void) { return 99; } /* unsaved */\n";
+        snprintf(state.tabs[0]->doc.text, sizeof state.tabs[0]->doc.text, "%s", alpha_unsaved);
+        state.tabs[0]->doc.dirty = 1;
+        snprintf(state.git_diff_path, sizeof state.git_diff_path, "%s", "alpha.c");
+        state.git_diff_text[0] = 0;
+        state.git_diff_loaded = false;
+
+        right_click_rect(tree_rect("alpha.c"));
+        choose_menu(T(&state, UI_WS_CTX_RENAME));
+        assert(state.ws_rename_open);
+        assert(!strcmp(state.ws_name_target, alpha));
+        assert(!strcmp(state.ws_name_input, "alpha.c"));
+        assert(has_label(T(&state, UI_WS_RENAME_TITLE)));
+        replace_text("bad/name");
+        assert(!strcmp(state.ws_name_input, "bad/name"));
+        press_key(CUI_KEY_ENTER, 0);
+        assert(state.ws_rename_open);
+        assert(has_label(T(&state, UI_WS_ERR_NAME_CHARS)));
+        assert(fc_ws_exists(alpha));
+        assert(!strcmp(state.tabs[0]->doc.path, alpha));
+        assert(state.tabs[0]->doc.dirty == 1);
+
+        replace_text("taken.c");
+        press_key(CUI_KEY_ENTER, 0);
+        assert(state.ws_rename_open);
+        assert(has_label(T(&state, UI_WS_ERR_EXISTS)));
+        assert(fc_ws_exists(alpha));
+        assert(!strcmp(state.tabs[0]->doc.path, alpha));
+
+        replace_text("alpha renamed.c");
+        assert(!has_label(T(&state, UI_WS_ERR_EXISTS)));
+        press_key(CUI_KEY_ENTER, 0);
+        assert(!state.ws_rename_open);
+        assert(fc_ws_exists(new_alpha) && !fc_ws_exists(alpha));
+        assert(state.tabs[0]->doc.has_path);
+        assert(!strcmp(state.tabs[0]->doc.path, new_alpha));
+        assert(state.tabs[0]->doc.dirty == 1);
+        assert(!strcmp(state.tabs[0]->doc.text, alpha_unsaved));
+        assert(state.count == 4);
+        assert(!strcmp(state.git_diff_path, "alpha renamed.c"));
+        assert(fc_ws_load(ws, &probe));
+        bool old_alpha_tab = false, new_alpha_tab = false;
+        for (int i = 0; i < probe.tab_count; i++) {
+            if (!strcmp(probe.tabs[i].path, "alpha.c")) old_alpha_tab = true;
+            if (!strcmp(probe.tabs[i].path, "alpha renamed.c")) new_alpha_tab = true;
+        }
+        assert(!old_alpha_tab && new_alpha_tab);
+
+        /* === Rename directory: nested tab, folder state, git selection, disk state. === */
+        assert(!strcmp(state.tabs[1]->doc.path, util_a));
+        const char *util_unsaved = "int ua(void) { return 77; }\n";
+        snprintf(state.tabs[1]->doc.text, sizeof state.tabs[1]->doc.text, "%s", util_unsaved);
+        state.tabs[1]->doc.dirty = 1;
+        snprintf(state.git_diff_path, sizeof state.git_diff_path, "%s", "a/util.c");
+        state.git_diff_loaded = false;
+        state.git_diff_text[0] = 0;
+
+        right_click_rect(tree_rect("a"));
+        choose_menu(T(&state, UI_WS_CTX_RENAME));
+        assert(state.ws_rename_open);
+        assert(!strcmp(state.ws_name_target, a));
+        assert(!strcmp(state.ws_name_input, "a"));
+        replace_text("a renamed");
+        press_key(CUI_KEY_ENTER, 0);
+        assert(!state.ws_rename_open);
+        assert(fc_ws_is_dir(new_a) && !fc_ws_exists(a));
+        assert(!strcmp(state.tabs[1]->doc.path, new_util));
+        assert(state.tabs[1]->doc.dirty == 1);
+        assert(!strcmp(state.tabs[1]->doc.text, util_unsaved));
+        bool old_folder_state = false, new_folder_state = false, new_folder_open = false;
+        for (int i = 0; i < state.folder_count; i++) {
+            if (!strcmp(state.folders[i].path, a)) old_folder_state = true;
+            if (!strcmp(state.folders[i].path, new_a)) {
+                new_folder_state = true;
+                if (state.folders[i].open) new_folder_open = true;
+            }
+        }
+        assert(!old_folder_state && new_folder_state && new_folder_open);
+        assert(!strcmp(state.git_diff_path, "a renamed/util.c"));
+        assert(fc_ws_load(ws, &probe));
+        bool old_saved_folder = false, new_saved_folder = false, new_saved_open = false;
+        for (int i = 0; i < probe.folder_count; i++) {
+            if (!strcmp(probe.folders[i].path, "a")) old_saved_folder = true;
+            if (!strcmp(probe.folders[i].path, "a renamed")) {
+                new_saved_folder = true;
+                if (probe.folders[i].open) new_saved_open = true;
+            }
+        }
+        assert(!old_saved_folder && new_saved_folder && new_saved_open);
+        bool old_saved_tab = false, new_saved_tab = false;
+        for (int i = 0; i < probe.tab_count; i++) {
+            if (!strcmp(probe.tabs[i].path, "a/util.c")) old_saved_tab = true;
+            if (!strcmp(probe.tabs[i].path, "a renamed/util.c")) new_saved_tab = true;
+        }
+        assert(!old_saved_tab && new_saved_tab);
+        frame();
+        assert(has_label("a renamed"));
+
+        /* === Delete directory: confirmation counts, cancel, delete and sync. === */
+        open_path(&state, existing);
+        assert(state.count == 5 && state.active == 4);
+        assert(!strcmp(state.tabs[4]->doc.path, existing));
+        assert(state.tabs[4]->doc.dirty == 0);
+        snprintf(state.tabs[2]->doc.text, sizeof state.tabs[2]->doc.text, "%s", "dirty unsaved\n");
+        state.tabs[2]->doc.dirty = 1;
+        snprintf(state.git_diff_path, sizeof state.git_diff_path, "%s", "新 建 目录/新 文件.c");
+        snprintf(state.git_diff_text, sizeof state.git_diff_text, "%s", "old diff\n");
+        state.git_diff_loaded = true;
+
+        right_click_rect(tree_rect("新 建 目录"));
+        choose_menu(T(&state, UI_WS_CTX_DELETE));
+        assert(state.ws_delete_open);
+        assert(!strcmp(state.ws_delete_path, newdir));
+        char expected_desc[FC_PATH_CAP + 160], expected_tabs[192], expected_dirty[192];
+        assert(snprintf(expected_desc, sizeof expected_desc,
+                        T(&state, UI_WS_DELETE_DIR_DESC), "新 建 目录")
+               < (int)sizeof expected_desc);
+        assert(has_label(expected_desc));
+        assert(snprintf(expected_tabs, sizeof expected_tabs,
+                        T(&state, UI_WS_DELETE_TABS), 2) < (int)sizeof expected_tabs);
+        assert(has_label(expected_tabs));
+        assert(snprintf(expected_dirty, sizeof expected_dirty,
+                        T(&state, UI_WS_DELETE_TABS_DIRTY), 1) < (int)sizeof expected_dirty);
+        assert(has_label(expected_dirty));
+        click_rect(menu_label_rect(T(&state, UI_CANCEL)));
+        assert(!state.ws_delete_open);
+        assert(fc_ws_is_dir(newdir));
+        assert(state.count == 5);
+        assert(state.tabs[2]->doc.dirty == 1);
+        assert(!strcmp(state.git_diff_path, "新 建 目录/新 文件.c"));
+
+        right_click_rect(tree_rect("新 建 目录"));
+        choose_menu(T(&state, UI_WS_CTX_DELETE));
+        assert(state.ws_delete_open);
+        click_rect(bottom_label_rect(T(&state, UI_WS_CTX_DELETE)));
+        assert(!state.ws_delete_open);
+        assert(!fc_ws_exists(newdir));
+        assert(state.count == 3);
+        for (int i = 0; i < state.count; i++)
+            assert(strncmp(state.tabs[i]->doc.path, newdir, strlen(newdir)) != 0);
+        assert(!state.git_diff_path[0]);
+        assert(!state.git_diff_loaded);
+        bool deleted_folder_state = false;
+        for (int i = 0; i < state.folder_count; i++)
+            if (!strcmp(state.folders[i].path, newdir)) deleted_folder_state = true;
+        assert(!deleted_folder_state);
+        assert(fc_ws_load(ws, &probe));
+        assert(probe.tab_count == 3);
+        assert(!strcmp(probe.tabs[0].path, "alpha renamed.c"));
+        assert(!strcmp(probe.tabs[1].path, "a renamed/util.c"));
+        assert(!strcmp(probe.tabs[2].path, "b/fresh.c"));
+        bool saved_deleted_folder = false;
+        for (int i = 0; i < probe.folder_count; i++)
+            if (!strcmp(probe.folders[i].path, "新 建 目录")) saved_deleted_folder = true;
+        assert(!saved_deleted_folder);
+        frame();
+        assert(!has_label("新 建 目录"));
+        assert(state.active >= 0 && state.active < state.count);
+
+        /* Delete a plain file: description names the file, cancel then confirm. */
+        right_click_rect(tree_rect("taken.c"));
+        choose_menu(T(&state, UI_WS_CTX_DELETE));
+        assert(state.ws_delete_open);
+        char file_desc[FC_PATH_CAP + 160];
+        assert(snprintf(file_desc, sizeof file_desc,
+                        T(&state, UI_WS_DELETE_FILE_DESC), "taken.c")
+               < (int)sizeof file_desc);
+        assert(has_label(file_desc));
+        assert(!has_label(expected_tabs));
+        click_rect(menu_label_rect(T(&state, UI_CANCEL)));
+        assert(!state.ws_delete_open);
+        assert(fc_ws_exists(taken));
+        right_click_rect(tree_rect("taken.c"));
+        choose_menu(T(&state, UI_WS_CTX_DELETE));
+        assert(state.ws_delete_open);
+        click_rect(bottom_label_rect(T(&state, UI_WS_CTX_DELETE)));
+        assert(!state.ws_delete_open);
+        assert(!fc_ws_exists(taken));
+
+        /* Dirty tabs keep the close-folder menu on the existing confirmation flow. */
+        state.tabs[0]->doc.dirty = 1;
+        right_click_rect(tree_rect("ws"));
+        choose_menu(T(&state, UI_CLOSE_FOLDER));
+        assert(state.confirm_close_folder);
+        assert(state.workspace[0] && state.count == 3);
+        assert(has_label(T(&state, UI_CLOSE_FOLDER_TITLE)));
+        assert(has_label(T(&state, UI_CLOSE_FOLDER_DESC)));
+        click_rect(menu_label_rect(T(&state, UI_CANCEL)));
+        assert(!state.confirm_close_folder);
+        assert(state.workspace[0] && state.count == 3);
+        for (int i = 0; i < state.count; i++) state.tabs[i]->doc.dirty = 0;
+    }
+
     /* Close folder from the root menu follows the existing close flow. */
     right_click_rect(tree_rect("ws"));
     choose_menu(T(&state, UI_CLOSE_FOLDER));
@@ -349,6 +708,6 @@ int main(int argc, char **argv) {
 
     assert(!setenv("PATH", old_path, 1));
     cui_destroy(ui);
-    puts("PASS: workspace tree context menus open files, copy paths, reveal and refresh via the real UI, keep duplicate names separate, fold the root and close the folder");
+    puts("PASS: workspace tree context menus open, reveal, refresh, create, rename and delete entries via the real UI with state sync, validate names, keep duplicate names separate, fold the root and close the folder");
     return 0;
 }
