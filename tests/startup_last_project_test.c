@@ -7,7 +7,7 @@
    clang build/startup_last_project_test.o build/single_file.o build/process.o \
      build/log.o build/project.o build/ui_settings.o build/font_support.o \
      build/shortcuts.o build/toolchain.o build/git.o build/agent.o \
-     build/workspace_state.o build/cJSON.o \
+     build/workspace_state.o build/workspace_files.o build/cJSON.o \
      -o build/startup_last_project_test -framework Cocoa -framework QuartzCore \
      -framework CoreGraphics -framework OpenGL -liconv -pthread
    Run: build/startup_last_project_test <临时目录> */

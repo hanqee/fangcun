@@ -116,7 +116,9 @@ static const char *const zh[UI_TEXT_COUNT] = {
     "保存会话", "新会话", "历史会话", "删除会话",
     "会话已保存", "会话已恢复", "会话已删除",
     "当前 Agent 后端不支持会话持久化", "会话操作失败（详见日志）",
-    "刷新工作区", "启动"
+    "刷新工作区", "启动",
+    "打开", "复制路径", "在文件管理器中显示", "在文件管理器中打开", "刷新",
+    "已复制路径", "无法在文件管理器中显示该位置"
 };
 static const char *const en[UI_TEXT_COUNT] = {
     "File", "Execute", "Help", "Tools", "C file", "C++ file",
@@ -220,7 +222,9 @@ static const char *const en[UI_TEXT_COUNT] = {
     "The current Agent backend does not support session persistence",
     "Session operation failed (see log)",
     "Refresh workspace",
-    "Startup"
+    "Startup",
+    "Open", "Copy Path", "Reveal in File Manager", "Open in File Manager", "Refresh",
+    "Path copied", "Could not reveal the location in the file manager"
 };
 
 const char *ui_text(ui_language language, ui_text_key key) {

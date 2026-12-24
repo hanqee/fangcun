@@ -5,7 +5,7 @@
    clang build/workspace_state_flow_test.o build/single_file.o build/process.o \
      build/log.o build/project.o build/ui_settings.o build/font_support.o \
      build/shortcuts.o build/toolchain.o build/git.o build/agent.o \
-     build/workspace_state.o build/cJSON.o build/cui.o \
+     build/workspace_state.o build/workspace_files.o build/cJSON.o build/cui.o \
      -o build/workspace_state_flow_test -framework Cocoa -framework QuartzCore \
      -framework CoreGraphics -framework OpenGL -liconv -pthread
    运行：build/workspace_state_flow_test <临时目录> */

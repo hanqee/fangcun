@@ -10,6 +10,7 @@
 #include "process.h"
 #include "log.h"
 #include "workspace_state.h"
+#include "workspace_files.h"
 #include "agent.h"
 #include "cJSON.h"
 #include <math.h>
@@ -125,6 +126,7 @@ typedef struct {
     bool ws_ignore_asked;          /* 本项目已就 .fangcun/ 写入 .gitignore 做过选择 */
     bool ws_ignore_ask;            /* .gitignore 确认弹窗打开中 */
     bool ws_restoring;             /* apply_workspace 恢复期间抑制自动落盘 */
+    bool ws_root_collapsed;        /* workspace root row folded (session-only) */
     char agent_input[256];         /* draft line of the chat input */
     fc_agent_session *agent;       /* BYOK session; created on first send */
     int agent_model_sel;           /* preferences.models index of the active model */
@@ -310,6 +312,12 @@ static void message_text(app_state *a, ui_text_key key) {
     snprintf(a->message, sizeof a->message, "%s", T(a, key));
 }
 
+static void clear_message(app_state *a) {
+    a->message[0] = 0;
+    a->has_result_message = false;
+    a->last_message_key = UI_TEXT_COUNT;
+}
+
 static void reset_execution(editor_tab *tab) {
     memset(&tab->execution, 0, sizeof tab->execution);
     tab->execution.compile_exit = tab->execution.run_exit = -1;
@@ -489,6 +497,7 @@ static void apply_workspace(app_state *a, const char *path) {
         if (!a->tabs[i]->doc.dirty) remove_tab(a, i);
     snprintf(a->workspace, sizeof a->workspace, "%s", path);
     a->folder_count = 0;
+    a->ws_root_collapsed = false;
     a->project_mode = fc_project_is_valid(path);
     reset_project_exec(a);
     a->git_state.is_repo = false;
@@ -653,6 +662,7 @@ static void close_folder(app_state *a) {
     a->ws_ignore_asked = false;
     a->workspace[0] = 0;
     a->folder_count = 0;
+    a->ws_root_collapsed = false;
     a->project_mode = false;
     reset_project_exec(a);
     a->git_state.is_repo = false;
@@ -923,6 +933,11 @@ static bool *folder_open(app_state *a, const char *path) {
     return &folder->open;
 }
 
+static bool folder_state_valid(const app_state *a, const char *path);
+static void refresh_workspace(cui_ctx *ui, app_state *a);
+static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, bool is_dir);
+static void workspace_root_menu(cui_ctx *ui, app_state *a);
+
 /* Enumerate only expanded directories. Limit depth and rows so a large folder
    cannot freeze the immediate-mode UI. */
 static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) {
@@ -954,8 +969,12 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
         if (entries[i].dir) {
             bool *expanded = folder_open(a, child);
             if (!expanded) { cui_muted(ui, T(a, UI_FOLDER_LIMIT)); break; }
-            if (cui_tree_begin(ui, name, expanded, &(cui_tree_opts){0})) {
-                draw_folder(ui, a, child, depth + 1);
+            bool open_now = cui_tree_begin(ui, name, expanded, &(cui_tree_opts){0});
+            /* 右键菜单必须紧跟产生 last_id 的树节点构建；菜单里的删除/刷新
+               可能改动目录状态，之后重新校验再决定是否递归子目录。 */
+            workspace_tree_menu(ui, a, child, true);
+            if (open_now) {
+                if (folder_state_valid(a, child)) draw_folder(ui, a, child, depth + 1);
                 cui_tree_end(ui);
             }
         } else {
@@ -963,6 +982,7 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
             cui_tree_begin(ui, name, &ignored, &(cui_tree_opts){ .leaf = true,
                 .selected = current(a) && current(a)->doc.has_path &&
                     !strcmp(current(a)->doc.path, child) });
+            workspace_tree_menu(ui, a, child, false);
             if (cui_tree_clicked(ui)) open_path(a, child);
         }
     }
@@ -1007,6 +1027,64 @@ static void refresh_workspace(cui_ctx *ui, app_state *a) {
     if (!a->workspace[0]) return;
     prune_workspace_folders(a);
     cui_scroll_to(ui, "workspace-tree", 0);
+}
+
+/* 目录树节点的右键菜单。id 按完整路径区分，保证不同层级同名节点的菜单互不串扰；
+   必须在对应 cui_tree_begin 之后立即调用，右键本身不会触发打开或展开。 */
+static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, bool is_dir) {
+    char menu_id[FC_PATH_CAP + 24];
+    int n = snprintf(menu_id, sizeof menu_id, "ws-ctx:%s", path);
+    if (n <= 0 || (size_t)n >= sizeof menu_id || !cui_context_menu_begin(ui, menu_id)) return;
+    if (!is_dir) {
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_OPEN),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_FILE }))
+            open_path(a, path);
+        cui_menu_separator(ui);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
+            cui_set_clipboard_text(ui, path);
+            message_text(a, UI_WS_PATH_COPIED);
+        }
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REVEAL),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_EXTERNAL_LINK })) {
+            if (fc_ws_reveal(path, false) != FC_OK) message_text(a, UI_WS_ERR_REVEAL);
+            else clear_message(a);
+        }
+    } else {
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_COPY_PATH),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_COPY })) {
+            cui_set_clipboard_text(ui, path);
+            message_text(a, UI_WS_PATH_COPIED);
+        }
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REVEAL),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_EXTERNAL_LINK })) {
+            if (fc_ws_reveal(path, false) != FC_OK) message_text(a, UI_WS_ERR_REVEAL);
+            else clear_message(a);
+        }
+        cui_menu_separator(ui);
+        if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REFRESH),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_REFRESH_CW }))
+            refresh_workspace(ui, a);
+    }
+    cui_context_menu_end(ui);
+}
+
+/* 工作区根行右键菜单；根路径先快照，菜单项“关闭文件夹”可能清空 workspace。 */
+static void workspace_root_menu(cui_ctx *ui, app_state *a) {
+    char root[FC_PATH_CAP];
+    snprintf(root, sizeof root, "%s", a->workspace);
+    if (!root[0] || !cui_context_menu_begin(ui, "workspace-root-menu")) return;
+    if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REFRESH),
+                         &(cui_menu_item_opts){ .icon = CUI_ICON_REFRESH_CW }))
+        refresh_workspace(ui, a);
+    if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REVEAL_OPEN),
+                         &(cui_menu_item_opts){ .icon = CUI_ICON_EXTERNAL_LINK })) {
+        if (fc_ws_reveal(root, true) != FC_OK) message_text(a, UI_WS_ERR_REVEAL);
+        else clear_message(a);
+    }
+    cui_menu_separator(ui);
+    if (cui_menu_item_ex(ui, T(a, UI_CLOSE_FOLDER), NULL)) request_close_folder(a);
+    cui_context_menu_end(ui);
 }
 
 static void switch_tab(app_state *a, int step) {
@@ -2435,9 +2513,15 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
         }
         cui_separator(ui);
         if (a->workspace[0]) {
-            cui_muted(ui, base_name(a->workspace));
-            cui_scroll(ui, .id = "workspace-tree", .width = CUI_FILL, .height = CUI_FILL) {
-                draw_folder(ui, a, a->workspace, 0);
+            if (cui_list_item_ex(ui, base_name(a->workspace), &(cui_list_item_opts){
+                    .icon = a->ws_root_collapsed ? CUI_ICON_FOLDER : CUI_ICON_FOLDER_OPEN }))
+                a->ws_root_collapsed = !a->ws_root_collapsed;
+            workspace_root_menu(ui, a);
+            /* 菜单里的“关闭文件夹”可能已清空工作区并关闭全部标签。 */
+            if (a->workspace[0] && !a->ws_root_collapsed) {
+                cui_scroll(ui, .id = "workspace-tree", .width = CUI_FILL, .height = CUI_FILL) {
+                    draw_folder(ui, a, a->workspace, 0);
+                }
             }
         } else {
             cui_muted(ui, T(a, UI_NO_FOLDER));
