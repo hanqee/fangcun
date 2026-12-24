@@ -49,7 +49,7 @@ DIST_ZIP = dist/fangcun-win.zip
 ifeq ($(CROSS),win)
 CC = /Users/hanqee/toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
 CUIFLAGS =
-LDFLAGS = -static -mwindows
+LDFLAGS = -static -mwindows -Wl,--stack,8388608
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp -lwinpthread
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc

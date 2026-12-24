@@ -383,7 +383,7 @@ static void ws_capture(const app_state *a, fc_ws_state *s) {
 /* 落盘当前工作区状态；无工作区或恢复进行中跳过。写失败只记日志，不打断操作。 */
 static void ws_persist(app_state *a) {
     if (!a->workspace[0] || a->ws_restoring) return;
-    fc_ws_state s;
+    static fc_ws_state s; /* 约 550KB，理由同 refresh_git 的 static 快照 */
     fc_ws_default(&s);
     ws_capture(a, &s);
     if (!fc_ws_save(a->workspace, &s))
@@ -544,7 +544,7 @@ static void apply_workspace(app_state *a, const char *path) {
     welcome_refresh_branches(a);
     a->welcome_page = false;
 
-    fc_ws_state s;
+    static fc_ws_state s; /* 约 550KB，不能放 Windows 默认 1MB 栈上 */
     fc_ws_load(path, &s);
     a->sidebar_ratio = s.sidebar_ratio;
     a->editor_ratio = s.editor_ratio;
@@ -829,7 +829,9 @@ static void run_project(app_state *a) {
 
 static void refresh_git(app_state *a) {
     if (!a->workspace[0]) return;
-    fc_git_state prev;
+    /* fc_git_state 约 2MB，放栈上会击穿 Windows 默认 1MB 栈（0xc00000fd）；
+       仅 UI 线程调用且不重入，用 static 快照。 */
+    static fc_git_state prev;
     memcpy(&prev, &a->git_state, sizeof prev);
     fc_result r = fc_git_refresh(git_tool(a), a->workspace, &a->git_state);
     if (r != FC_OK) memcpy(&a->git_state, &prev, sizeof prev); /* 瞬时失败不清空已知仓库状态，否则侧栏 Git 图标会闪没 */
@@ -3120,7 +3122,7 @@ static int fangcun_main(void) {
             .placement = &wpl,
             .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
             .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-        if (!wapp) return 1;
+        if (!wapp) { FC_LOGE("app", "welcome window create failed"); return 1; }
         if (fc_font_setup(cui_app_ui(wapp)) == FC_FONT_MISSING) {
             cui_app_destroy(wapp);
             return 1;
@@ -3129,10 +3131,12 @@ static int fangcun_main(void) {
         fc_editor_font_apply(cui_app_ui(wapp), state.preferences.font_family);
         state.welcome_page = true;
         cui_app_set_frame_callback(wapp, draw_frame, NULL);
+        FC_LOGI("app", "welcome window ready");
         while (cui_app_frame(wapp)) {
             draw_frame(cui_app_ui(wapp), NULL);
             if (welcome_choice >= 0) break;
         }
+        FC_LOGI("app", "welcome loop end choice=%d", welcome_choice);
         cui_app_destroy(wapp);
         state.welcome_page = false;
         if (welcome_choice < 0) return 0; /* user closed without choosing */
@@ -3148,7 +3152,7 @@ static int fangcun_main(void) {
         .placement = &placement,
         .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
         .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-    if (!app) return 1;
+    if (!app) { FC_LOGE("app", "main window create failed"); return 1; }
     if (fc_font_setup(cui_app_ui(app)) == FC_FONT_MISSING) {
         fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
         cui_app_destroy(app);
@@ -3206,8 +3210,30 @@ static int fangcun_main(void) {
     return 0;
 }
 
+#if defined(_WIN32)
+/* 闪退取证：把未处理异常的异常码与故障地址（相对模块基址的 RVA）写进日志，
+   可在构建机上用 llvm-addr2line 对同一次构建的 fangcun.exe 还原到函数行。 */
+static LONG WINAPI fc_exception_filter(EXCEPTION_POINTERS *info) {
+    DWORD code = info->ExceptionRecord->ExceptionCode;
+    void *addr = info->ExceptionRecord->ExceptionAddress;
+    unsigned long rva = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(addr, &mbi, sizeof mbi))
+        rva = (unsigned long)((size_t)addr - (size_t)mbi.AllocationBase);
+    FC_LOGE("crash", "exception code=0x%08lx fault=+0x%lx", (unsigned long)code, rva);
+    /* 栈溢出场景下 EXCEPTION_EXECUTE_HANDLER 的展开会二次故障、进程滞留不退；
+       记完日志直接 ExitProcess，保证不产生僵尸进程。 */
+    ExitProcess(code);
+    return EXCEPTION_EXECUTE_HANDLER; /* 不可达 */
+}
+#endif
+
 int main(void) {
+#if defined(_WIN32)
+    SetUnhandledExceptionFilter(fc_exception_filter);
+#endif
     int rc = fangcun_main();
+    FC_LOGI("app", "exit rc=%d", rc);
     fc_log_close();
     return rc;
 }
@@ -4583,5 +4609,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (cui_button(ui, T(&state, UI_GIT_COMMIT_BTN), .variant = CUI_BUTTON_PRIMARY))
                     git_do_commit(&state);
             }
+        }
+        /* 首帧完成标记：闪退取证用，区分“崩在首帧内”与“崩在后续帧”。 */
+        static bool first_frame_logged;
+        if (!first_frame_logged) {
+            first_frame_logged = true;
+            FC_LOGI("app", "first frame done welcome=%d", state.welcome_page);
         }
 }
