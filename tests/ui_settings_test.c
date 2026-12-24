@@ -1,3 +1,6 @@
+/* 本测试会向「可执行文件所在目录/config/ui-settings.json」写夹具值：
+   二进制必须编到独立子目录运行，严禁与 build/fangcun 共用目录，
+   否则会污染真实应用的配置（含 git_path 等，导致侧栏 Git 图标消失）。 */
 #include "../src/ui_settings.h"
 #include "../src/toolchain.h"
 #include <assert.h>
