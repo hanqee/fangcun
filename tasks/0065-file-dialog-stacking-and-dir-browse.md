@@ -48,7 +48,9 @@
 
 ## 提交
 
-（待用户复测通过后按 AGENTS.md 约定分组提交）
+- c6e47eb fix(ui): 修复文件选择器叠层、初始化仓库关框与提交记录面板状态栏错位（src/main.c 对话框/面板 hunk＋tests/statusbar_gitlog_test.c＋本记录）
+- 工具链页 UI 部分（fc_browse_tool_dir 调用点、目录式选项页）与并发会话的 3e8d12c（ui_settings/文案）合并收尾于 e5480f1 feat(toolchain)
+- 已随 8496b0d..e5480f1 推送 origin/gitee/gitcode 三远端（2026-12-24 23:33）
 
 ## 外部参考（如适用）
 
