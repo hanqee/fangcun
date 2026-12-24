@@ -420,9 +420,21 @@ static void new_file(app_state *a, fc_language language) {
 static void welcome_refresh_branches(app_state *a);
 static void apply_workspace(app_state *a, const char *path);
 
+/* 原生文件对话框自带模态循环，期间 CUI 可能因重绘再次进入 draw_frame；
+   不加保护会叠开多层选择器，用户要确定/取消好几次才能关完。此包装把
+   对话框期间的重入调用直接判为取消。 */
+static bool fc_file_dialog(const cui_file_dialog_opts *opts, char *out, size_t cap) {
+    static bool open;
+    if (open) { if (out && cap) out[0] = 0; return false; }
+    open = true;
+    bool ok = cui_app_file_dialog(NULL, opts, out, cap);
+    open = false;
+    return ok;
+}
+
 static void open_folder(app_state *a) {
     char path[FC_PATH_CAP];
-    if (!cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+    if (!fc_file_dialog(&(cui_file_dialog_opts){
             .kind = CUI_FILE_FOLDER, .title = T(a, UI_OPEN_FOLDER_TITLE)
         }, path, sizeof path)) return;
     size_t length = strlen(path);
@@ -493,7 +505,7 @@ static void open_path(app_state *a, const char *path) {
 
 static void open_file(app_state *a) {
     char path[FC_PATH_CAP];
-    if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+    if (fc_file_dialog(&(cui_file_dialog_opts){
             .kind = CUI_FILE_OPEN, .title = T(a, UI_OPEN_SOURCE_TITLE)
         }, path, sizeof path)) open_path(a, path);
 }
@@ -596,7 +608,7 @@ static bool save_file(app_state *a) {
     char path[FC_PATH_CAP];
     if (tab->doc.has_path) {
         snprintf(path, sizeof path, "%s", tab->doc.path);
-    } else if (!cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+    } else if (!fc_file_dialog(&(cui_file_dialog_opts){
             .kind = CUI_FILE_SAVE, .title = T(a, UI_SAVE_SOURCE_TITLE),
             .filter_name = T(a, UI_SOURCE_FILTER), .filter = "c;cpp",
             .default_name = tab->doc.language == FC_C ? "main.c" : "main.cpp"
@@ -841,6 +853,7 @@ static void git_init_repo(app_state *a) {
     char output[FC_OUTPUT_CAP];
     fc_result result = fc_git_init(git_tool(a), a->workspace, output, sizeof output);
     if (result != FC_OK) { status(a, result); return; }
+    a->git_init_dialog_open = false; /* 成功即关闭确认框，失败保留让用户看到状态栏报错 */
     refresh_git(a);
     message_text(a, UI_RESULT_OK);
 }
@@ -2533,7 +2546,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                                .disabled = !can_chat || a->agent_busy ||
                                            a->agent_attach_count >= FC_AGENT_ATTACH_MAX)) {
                     char path[FC_PATH_CAP] = "";
-                    if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                    if (fc_file_dialog(&(cui_file_dialog_opts){
                             .kind = CUI_FILE_OPEN, .title = T(a, UI_AGENT_IMG_VIEW),
                             .filter_name = "Images", .filter = "png;jpg;jpeg;gif;webp" },
                             path, sizeof path))
@@ -2583,6 +2596,33 @@ static bool path_exists(const char *p) {
     struct stat st;
     return !stat(p, &st);
 #endif
+}
+
+/* 工具链路径的"浏览"按目录选：在所选目录、bin、cmd 下依次找候选程序名，
+   命中回填完整路径；未命中回填目录本身，由用户在输入框里补全。
+   比逐层点进 bin 找 exe 省事，也天然兼容"只想选安装根目录"的用法。 */
+static bool fc_browse_tool_dir(const char *title, const char *const *names, int name_count,
+                               char *out, size_t cap) {
+    char dir[FC_PATH_CAP];
+    if (!fc_file_dialog(&(cui_file_dialog_opts){ .kind = CUI_FILE_FOLDER, .title = title },
+                        dir, sizeof dir)) return false;
+    size_t length = strlen(dir);
+    while (length > 1 && (dir[length - 1] == '/' || dir[length - 1] == '\\') &&
+           !(length == 3 && dir[1] == ':')) dir[--length] = 0;
+    const char *subs[] = { "", "/bin", "/cmd" };
+    char cand[FC_PATH_CAP];
+    for (size_t s = 0; s < sizeof subs / sizeof subs[0]; s++) {
+        for (int i = 0; i < name_count; i++) {
+#ifdef _WIN32
+            snprintf(cand, sizeof cand, "%s%s%s.exe", dir, subs[s], names[i]);
+#else
+            snprintf(cand, sizeof cand, "%s%s%s", dir, subs[s], names[i]);
+#endif
+            if (path_exists(cand)) { snprintf(out, cap, "%s", cand); return true; }
+        }
+    }
+    snprintf(out, cap, "%s", dir);
+    return true;
 }
 
 /* Validate the welcome-page clone inputs, then start a background job cloning
@@ -2946,25 +2986,27 @@ static void draw_git_log_panel(cui_ctx *ui, app_state *a) {
                 a->git_log_visible = false;
         }
         cui_separator(ui);
+        /* 注意：块宏靠作用域末尾收尾，块内绝不能 return，否则容器栈错位
+           （曾导致状态栏被嵌进主区域行、整体向右上方漂移）。 */
         if (a->git_state.commit_count == 0) {
             cui_muted(ui, T(a, UI_GIT_NO_CHANGES));
-            return;
-        }
-        cui_scroll(ui, .id = "git-log-list", .width = CUI_FILL, .height = CUI_FILL) {
-            for (int i = 0; i < a->git_state.commit_count; i++) {
-                const fc_git_commit_info *c = &a->git_state.commits[i];
-                cui_row(ui, .id = "git-log-row", .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .pad_y = 3) {
-                    cui_badge(ui, c->hash, .tone = CUI_TONE_ACCENT, .size = CUI_SIZE_SM);
-                    cui_spacer(ui);
-                    cui_text_ex(ui, c->subject, &(cui_text_opts){
-                        .size = 13.0f, .width = 400.0f,
-                        .color = CUI_COLOR_TEXT_SECONDARY
-                    });
-                    cui_spacer(ui);
-                    cui_text_ex(ui, c->author, &(cui_text_opts){
-                        .size = 12.0f, .width = 200.0f,
-                        .color = CUI_COLOR_TEXT_MUTED, .align = CUI_TEXT_RIGHT
-                    });
+        } else {
+            cui_scroll(ui, .id = "git-log-list", .width = CUI_FILL, .height = CUI_FILL) {
+                for (int i = 0; i < a->git_state.commit_count; i++) {
+                    const fc_git_commit_info *c = &a->git_state.commits[i];
+                    cui_row(ui, .id = "git-log-row", .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .pad_y = 3) {
+                        cui_badge(ui, c->hash, .tone = CUI_TONE_ACCENT, .size = CUI_SIZE_SM);
+                        cui_spacer(ui);
+                        cui_text_ex(ui, c->subject, &(cui_text_opts){
+                            .size = 13.0f, .width = CUI_PX(400),
+                            .color = CUI_COLOR_TEXT_SECONDARY
+                        });
+                        cui_spacer(ui);
+                        cui_text_ex(ui, c->author, &(cui_text_opts){
+                            .size = 12.0f, .width = CUI_PX(200),
+                            .color = CUI_COLOR_TEXT_MUTED, .align = CUI_TEXT_RIGHT
+                        });
+                    }
                 }
             }
         }
@@ -3692,7 +3734,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         .width = CUI_FILL });
                     if (cui_button(ui, T(&state, UI_CLONE_PICK), .size = CUI_SIZE_SM)) {
                         char picked[FC_PATH_CAP];
-                        if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                        if (fc_file_dialog(&(cui_file_dialog_opts){
                                 .kind = CUI_FILE_FOLDER, .title = T(&state, UI_CLONE_TARGET)
                             }, picked, sizeof picked)) {
                             size_t length = strlen(picked);
@@ -4554,7 +4596,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                               .size = 13.0f, .width = CUI_FILL);
                                     if (cui_button(ui, T(&state, UI_BROWSE))) {
                                         char path[FC_PATH_CAP];
-                                        if (cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+                                        if (fc_file_dialog(&(cui_file_dialog_opts){
                                                 .kind = CUI_FILE_FOLDER, .title = T(&state, UI_OPEN_FOLDER_TITLE)
                                             }, path, sizeof path)) {
                                             size_t length = strlen(path);
