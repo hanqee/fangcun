@@ -258,7 +258,7 @@ static void about_clicked(app_state *a) {
 
 static void change_language(app_state *a, ui_language language) {
     a->preferences.language = language;
-    cui_app_set_title(NULL, language == UI_EN ? "Fangcun C" : "方寸C");
+    cui_app_set_title(NULL, language == UI_EN ? "Fangcun C/C++" : "方寸C/C++");
     if (a->has_result_message)
         snprintf(a->message, sizeof a->message, "%s", ui_result_text(language, a->last_result));
     else if (a->message[0] && a->last_message_key != UI_TEXT_COUNT) {
@@ -2593,7 +2593,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
                 cui_icon(ui, CUI_ICON_CODE, 26.0f, CUI_COLOR_ACCENT);
                 cui_column(ui, .gap = 0) {
-                    cui_heading(ui, a->preferences.language == UI_EN ? "Fangcun C" : "方寸C", 3);
+                    cui_heading(ui, a->preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++", 3);
                     cui_muted(ui, T(a, UI_WELCOME_TAGLINE));
                 }
             }
@@ -3052,7 +3052,7 @@ static int fangcun_main(void) {
         cui_window_placement wpl;
         compute_window_geometry(&wpl, 960, 640, 640, 420);
         cui_app *wapp = cui_app_create(&(cui_app_desc){
-            .title = state.preferences.language == UI_EN ? "Fangcun C" : "方寸C",
+            .title = state.preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++",
             .placement = &wpl,
             .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
             .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -3080,7 +3080,7 @@ static int fangcun_main(void) {
     compute_window_geometry(&placement, 1200, 780, 800, 500);
 
     app = cui_app_create(&(cui_app_desc){
-        .title = state.preferences.language == UI_EN ? "Fangcun C" : "方寸C",
+        .title = state.preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++",
         .placement = &placement,
         .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
         .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -3106,7 +3106,7 @@ static int fangcun_main(void) {
             if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
 #endif
             cui_app *new_app = cui_app_create(&(cui_app_desc){
-                .title = state.preferences.language == UI_EN ? "Fangcun C" : "方寸C",
+                .title = state.preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++",
                 .placement = &placement,
                 .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
                 .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
