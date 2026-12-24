@@ -105,10 +105,11 @@ static void project_flow(const char *base, const char *name, fc_project_type typ
     if (!cmake_available) return;
 
     fc_project_execution *e = calloc(1, sizeof *e); assert(e);
-    expect(fc_project_build(root, "cmake", NULL, "cc", "c++", NULL, e, 120000), FC_OK, "configure+build");
+    expect(fc_project_build(root, "cmake", NULL, "cc", "c++", NULL, NULL, e, 120000), FC_OK, "configure+build");
     assert(e->configure_exit == 0 && e->build_exit == 0);
     /* Incremental rebuild through the same call path. */
-    expect(fc_project_build(root, "cmake", NULL, "cc", "c++", NULL, e, 120000), FC_OK, "rebuild");
+    expect(fc_project_build(root, "cmake", NULL, "cc", "c++", "make", NULL, e, 120000),
+           FC_OK, "rebuild with CMAKE_MAKE_PROGRAM");
     /* App projects produce build/<name>; libraries do not (only <name>_example). */
     if (type == FC_PROJECT_APP)
         assert(fc_project_binary_exists(root, name) == 1);
@@ -152,13 +153,13 @@ int main(int argc, char **argv) {
     int cmake_available = 0;
     {
         fc_project_execution probe; memset(&probe, 0, sizeof probe);
-        fc_result r = fc_project_build(base, "fc-definitely-missing-cmake", NULL, NULL, NULL, NULL,
+        fc_result r = fc_project_build(base, "fc-definitely-missing-cmake", NULL, NULL, NULL, NULL, NULL,
                                        &probe, 1000);
         expect(r, FC_CMAKE_MISSING, "missing cmake");
         char probe_dir[FC_PATH_CAP];
         snprintf(probe_dir, sizeof probe_dir, "%s/probe-cmake", base);
         mkdir(probe_dir, 0777);
-        r = fc_project_build(probe_dir, "cmake", NULL, NULL, NULL, NULL, &probe, 1000);
+        r = fc_project_build(probe_dir, "cmake", NULL, NULL, NULL, NULL, NULL, &probe, 1000);
         if (r == FC_OK || r == FC_COMPILE_FAILED || r == FC_TIMED_OUT) cmake_available = 1;
         else expect(r, FC_CMAKE_MISSING, "cmake probe");
         rmdir(probe_dir);
@@ -178,7 +179,7 @@ int main(int argc, char **argv) {
         snprintf(src, sizeof src, "%s/src/main.c", root);
         file_write(src, "int main( {\n");
         fc_project_execution *e = calloc(1, sizeof *e); assert(e);
-        expect(fc_project_build(root, "cmake", NULL, "cc", "c++", NULL, e, 120000), FC_COMPILE_FAILED, "broken source");
+        expect(fc_project_build(root, "cmake", NULL, "cc", "c++", NULL, NULL, e, 120000), FC_COMPILE_FAILED, "broken source");
         assert(e->configure_exit == 0 && e->build_exit != 0);
         /* Invalid run arguments are rejected before any process starts. */
         expect(fc_project_run(root, "bad name", NULL, e, 1000), FC_INVALID, "bad run name");
@@ -189,7 +190,7 @@ int main(int argc, char **argv) {
         fc_build_config cfg;
         memset(&cfg, 0, sizeof cfg);
         cfg.extra_cflags = "-definitely-not-a-real-flag";
-        expect(fc_project_build(root, "cmake", NULL, "cc", "c++", &cfg, e, 120000),
+        expect(fc_project_build(root, "cmake", NULL, "cc", "c++", NULL, &cfg, e, 120000),
                FC_COMPILE_FAILED, "extra flags reach cmake build");
         cfg.extra_cflags = NULL;
         free(e);
@@ -216,7 +217,7 @@ int main(int argc, char **argv) {
         assert(fc_project_is_valid(root));
         if (cmake_available) {
             fc_project_execution *e = calloc(1, sizeof *e); assert(e);
-            expect(fc_project_build(root, "cmake", NULL, "cc", NULL, NULL, e, 120000), FC_OK, "custom layout build");
+            expect(fc_project_build(root, "cmake", NULL, "cc", NULL, NULL, NULL, e, 120000), FC_OK, "custom layout build");
             assert(fc_project_binary_exists(root, "custom"));
             expect(fc_project_run(root, "custom", NULL, e, 10000), FC_OK, "custom layout run");
             assert(strstr(e->run_output, "custom layout"));
@@ -230,7 +231,7 @@ int main(int argc, char **argv) {
             expect(fc_project_create(&d, report, sizeof report), FC_OK, "create in space path");
             char sroot[FC_PATH_CAP];
             snprintf(sroot, sizeof sroot, "%s/spaceapp", parent);
-            expect(fc_project_build(sroot, "cmake", NULL, "cc", "c++", NULL, e, 120000), FC_OK, "space path build");
+            expect(fc_project_build(sroot, "cmake", NULL, "cc", "c++", NULL, NULL, e, 120000), FC_OK, "space path build");
             expect(fc_project_run(sroot, "spaceapp", NULL, e, 10000), FC_OK, "space path run");
             assert(strstr(e->run_output, "Hello, Fangcun!"));
             free(e);

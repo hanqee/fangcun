@@ -366,7 +366,8 @@ fc_result fc_project_preview(const fc_project_desc *desc, char *preview, size_t 
 }
 
 fc_result fc_project_build(const char *dir, const char *cmake, const char *generator,
-                           const char *cc, const char *cxx, const fc_build_config *cfg,
+                           const char *cc, const char *cxx, const char *make,
+                           const fc_build_config *cfg,
                            fc_project_execution *out, int timeout_ms) {
     memset(out, 0, sizeof *out);
     out->configure_exit = out->build_exit = out->run_exit = -1;
@@ -414,6 +415,13 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
 #else
         "Unix Makefiles";
 #endif
+    /* A detected make beside an off-PATH toolchain keeps configure working;
+       only Makefiles generators consume CMAKE_MAKE_PROGRAM. */
+    char make_flag[FC_PATH_CAP + 32];
+    if (make && *make && strstr(effective_generator, "Makefiles")) {
+        snprintf(make_flag, sizeof make_flag, "-DCMAKE_MAKE_PROGRAM=%s", make);
+        configure_argv[argc++] = make_flag;
+    }
     configure_argv[argc++] = (char *)"-G";
     configure_argv[argc++] = (char *)effective_generator;
     configure_argv[argc] = NULL;
