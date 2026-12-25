@@ -20,7 +20,10 @@ typedef struct {
     int context_window;               /* token budget; 0 = FC_AGENT_CTX_DEFAULT */
 } fc_model;
 typedef struct {
-    ui_language language; ui_theme theme;
+    /* v14: 语言改存 locale code（"zh-CN"／"en"／任意包 code），
+       空串＝跟随系统。二进制降级或语言包卸载时旧值仍可按 code 找回。 */
+    char lang_code[16];
+    ui_theme theme;
     int text_zoom;                    /* default editor scale: -3..5 (10% steps) */
     char cc_path[FC_PATH_CAP], cxx_path[FC_PATH_CAP];
     char cmake_path[FC_PATH_CAP];      /* empty = env FC_CMAKE / PATH "cmake" */

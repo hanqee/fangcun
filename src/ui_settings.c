@@ -22,7 +22,6 @@
 ui_settings ui_default_settings(void) {
     ui_settings s;
     memset(&s, 0, sizeof s);
-    s.language = UI_ZH_CN;
     s.theme = UI_THEME_SYSTEM;
     s.open_last_project = 1;
     s.show_line_numbers = 1;
@@ -142,7 +141,7 @@ static int ui_load_txt_text(char *data, ui_settings *out) {
         if (strlen(cc) >= FC_PATH_CAP || strlen(cxx) >= FC_PATH_CAP ||
             strlen(cmake) >= FC_PATH_CAP || strlen(git) >= FC_PATH_CAP ||
             strlen(generator) >= UI_GENERATOR_MAX) return 0;
-        out->language = (ui_language)language;
+        snprintf(out->lang_code, sizeof out->lang_code, "%s", ui_lang_names[language]);
         out->theme = (ui_theme)theme;
         out->text_zoom = zoom;
         snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
@@ -279,7 +278,7 @@ static int ui_load_txt_text(char *data, ui_settings *out) {
             (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK)) return 0;
         if (strlen(cc) >= FC_PATH_CAP || strlen(cxx) >= FC_PATH_CAP ||
             strlen(cmake) >= FC_PATH_CAP || strlen(generator) >= UI_GENERATOR_MAX) return 0;
-        out->language = (ui_language)language;
+        snprintf(out->lang_code, sizeof out->lang_code, "%s", ui_lang_names[language]);
         out->theme = (ui_theme)theme;
         snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
         snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
@@ -296,7 +295,7 @@ static int ui_load_txt_text(char *data, ui_settings *out) {
         !used || data[used] ||
         (language != UI_ZH_CN && language != UI_EN) ||
         (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK)) return 0;
-    out->language = (ui_language)language;
+    snprintf(out->lang_code, sizeof out->lang_code, "%s", ui_lang_names[language]);
     out->theme = (ui_theme)theme;
     snprintf(out->cc_path, sizeof out->cc_path, "%s", cc);
     snprintf(out->cxx_path, sizeof out->cxx_path, "%s", cxx);
@@ -392,10 +391,8 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
     int ok = 0, v = 0, found = 0;
     if (!cJSON_IsObject(root)) { cJSON_Delete(root); return 0; }
     do {
-        if (!json_int(root, "version", 1, 1, &v, &found) || !found) break;
-        v = (int)out->language;
-        if (!json_enum(root, "language", ui_lang_names, 2, &v)) break;
-        out->language = (ui_language)v;
+        if (!json_int(root, "version", 1, 2, &v, &found) || !found) break;
+        if (!json_string(root, "language", out->lang_code, sizeof out->lang_code)) break;
         v = (int)out->theme;
         if (!json_enum(root, "theme", ui_theme_names, 3, &v)) break;
         out->theme = (ui_theme)v;
@@ -520,8 +517,7 @@ static int file_exists(const char *path) {
 static int ensure_dir(const char *dir);
 
 int ui_save_settings(const char *path, ui_settings settings) {
-    if (!path || (settings.language != UI_ZH_CN && settings.language != UI_EN) ||
-        settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
+    if (!path || settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
         settings.text_zoom < -3 || settings.text_zoom > 5 ||
         settings.font_size < 6 || settings.font_size > 72 ||
         settings.tab_size < 1 || settings.tab_size > 16 ||
@@ -544,8 +540,8 @@ int ui_save_settings(const char *path, ui_settings settings) {
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return 0;
-    cJSON_AddNumberToObject(root, "version", 1);
-    cJSON_AddStringToObject(root, "language", ui_lang_names[settings.language]);
+    cJSON_AddNumberToObject(root, "version", 2);
+    cJSON_AddStringToObject(root, "language", settings.lang_code);
     cJSON_AddStringToObject(root, "theme", ui_theme_names[settings.theme]);
     cJSON_AddNumberToObject(root, "textZoom", settings.text_zoom);
     cJSON *tc = cJSON_AddObjectToObject(root, "toolchain");

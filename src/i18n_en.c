@@ -46,6 +46,7 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_FOLDER_LIMIT] = "Folder limit reached",
     [UI_OPEN_URL_REJECT] = "Preview: {0}",
     [UI_CLONE_START_FAIL] = "Clone failed: {0}",
+    [UI_LANG_AUTO] = "System default",
     [UI_ENTRY_LIMIT] = "Only the first 256 entries are shown",
     [UI_ONLY_SOURCE] = "Only .c and .cpp files can be edited",
     [UI_EMPTY_EDITOR] = "Open or create a C/C++ source file to begin.",

@@ -28,6 +28,16 @@ const fc_bundle *fc_bundle_builtin(int index);      /* 越界返回 NULL */
 void fc_bundle_activate(const fc_bundle *bundle);   /* NULL 保持当前活动语言 */
 const fc_bundle *fc_bundle_active(void);
 
+/* 注册表遍历（当前为内置两语言，P4 语言包并入后可见）。 */
+int fc_bundle_count(void);
+const fc_bundle *fc_bundle_at(int index);
+/* 按 locale code 找包：先不区分大小写精确匹配（'-' 与 '_' 等价），
+   再按主语言子标签前缀匹配（"en-US"→en，"zh_CN"→zh-CN）。找不到返回 NULL。 */
+const fc_bundle *fc_bundle_find(const char *code);
+/* 侦测系统界面语言，写入 out（如 "zh-CN"／"en"／"ja_JP"），
+   无法判定时 out 为空串。返回 out，参数非法返回 NULL。 */
+const char *fc_locale_default_code(char *out, size_t cap);
+
 const char *fc_text(ui_text_key key);               /* 活动语言 → en → "" */
 /* 占位格式化：取 fc_text(key) 模板填充参数到 out，返回 out。
    模板语法：{N} 取第 N 个参数（字符串），{N:d} 取整数（十进制）。

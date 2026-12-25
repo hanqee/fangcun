@@ -1,7 +1,7 @@
 # 决策 0003：界面文案采用语言注册表与回退链（Java i18n 语义，非载体照搬）
 
-状态：已采纳（P1、P2 已实施）；P3–P4 见文末阶段计划。
-关联任务：`tasks/0070-i18n-core-p1.md`、`tasks/0071-i18n-format-p2.md`
+状态：已采纳（P1、P2、P3 已实施）；P4 见文末阶段计划。
+关联任务：`tasks/0070-i18n-core-p1.md`、`tasks/0071-i18n-format-p2.md`、`tasks/0072-i18n-locale-p3.md`
 
 ## 背景与问题
 
@@ -60,6 +60,14 @@
 - 因此用户安装的语言包字符串不可能携带 `%n` 等 printf 攻击面；截断时落在 UTF-8 序列中间的残缺字节整段丢弃，输出恒为完整字符序列。
 - zh 与 en 表同键的占位符序列必须一致，由 `tests/i18n_test.c` 全表扫描保证；语言包作者不得改动某索引的参数类型。
 
+### 8. 语言偏好与系统侦测（P3 定稿）
+
+- `ui_settings` 存 `lang_code[16]`（locale code 字符串），空串＝跟随系统；磁盘 JSON 的 `language` 字段本就是 code 字符串，版本升为 2（1 仍可读取）。二进制降级时旧版按枚举校验拒绝未知/空值属可接受降级；卸载语言包后配置原样保留，重装即恢复。
+- 启动激活链：`fc_bundle_find(lang_code)` → `fc_bundle_find(fc_locale_default_code())` → 第一个内置包。`fc_bundle_find` 先不区分大小写精确匹配（`'-'`/`'_'`/`'.'` 等价），再按主语言子标签前缀匹配（`en-US`→en、`zh-Hans-CN`→zh-CN）。
+- `fc_locale_default_code` 平台实现：Windows 用 `GetUserDefaultUILanguage`（Win7 起可用，中文→`zh-CN`，其余→`en`）；macOS 用 CoreFoundation `CFLocaleCopyCurrent`（纯 C 调用，不引 ObjC 编译单元）；其他平台读 `LC_ALL`/`LC_MESSAGES`/`LANG`。返回原始 locale 串，由 `fc_bundle_find` 归一，因此 P4 装包后无需改侦测代码。
+- 设置页语言列表遍历 `fc_bundle_count()/fc_bundle_at()`，首项固定为“跟随系统”；P4 语言包注册后自动出现在列表中。
+- `ui_lang_names` 仅保留给 v2–v4 旧格式 txt 的整数下标映射。
+
 ## 未采用的方案
 
 - **全部文本进外部文件（properties／JSON 常驻）**：违背只驻留活动包、离线轻量、键编译期校验的目标；外部文件只留给可选语言包层。
@@ -81,7 +89,7 @@
 | --- | --- | --- |
 | P1 | 文案清单迁移＋zh/en 表＋注册表＋`fc_text`＋T 宏垫片＋品牌函数＋i18n 测试 | 已完成 |
 | P2 | `{0}` 占位格式化（`fc_format`），替换运行期拼接文案 | 已完成 |
-| P3 | 语言偏好存 code 字符串＋OS locale 侦测（`GetUserDefaultUILanguage`／AppleLocale）＋设置页动态语言列表 | 未开始 |
+| P3 | 语言偏好存 code 字符串＋OS locale 侦测（`GetUserDefaultUILanguage`／`CFLocaleCopyCurrent`）＋设置页动态语言列表 | 已完成 |
 | P4 | JSON 语言包加载与安装/卸载入口 | 未开始 |
 | P5 | 清理 T 宏垫片，全部直调 `fc_text` | 未开始 |
 

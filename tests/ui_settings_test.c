@@ -84,19 +84,19 @@ int main(int argc, char **argv) {
 #endif
         assert(snprintf(legacy, sizeof legacy, "%s/.fangcun/ui-settings.txt", argv[1]) < (int)sizeof legacy);
         ui_settings legacy_s = ui_default_settings();
-        legacy_s.language = UI_EN;
+        snprintf(legacy_s.lang_code, sizeof legacy_s.lang_code, "%s", "en");
         snprintf(legacy_s.cc_path, sizeof legacy_s.cc_path, "%s", "/legacy/gcc");
         assert(ui_save_settings(legacy, legacy_s));
         remove(path);
         ui_settings s0 = ui_default_settings();
         assert(ui_load_settings_migrating(path, &s0));
-        assert(s0.language == UI_EN && !strcmp(s0.cc_path, "/legacy/gcc"));
+        assert(!strcmp(s0.lang_code, "en") && !strcmp(s0.cc_path, "/legacy/gcc"));
         assert(ui_load_settings(path, &s0) && !strcmp(s0.cc_path, "/legacy/gcc"));
     }
     ui_settings s = ui_default_settings();
-    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM && s.text_zoom == 0);
+    assert(!s.lang_code[0] && s.theme == UI_THEME_SYSTEM && s.text_zoom == 0);
     assert(!s.cc_path[0] && !s.cxx_path[0] && !s.cmake_path[0] && !s.generator[0]);
-    assert(!ui_load_settings("/nonexistent-fangcun-dir/ui-settings.json", &s) && s.language == UI_ZH_CN);
+    assert(!ui_load_settings("/nonexistent-fangcun-dir/ui-settings.json", &s) && !s.lang_code[0]);
     for (int key = 0; key < UI_TEXT_COUNT; key++) {
         assert(*ui_text(UI_ZH_CN, (ui_text_key)key));
         assert(*ui_text(UI_EN, (ui_text_key)key));
@@ -114,19 +114,19 @@ int main(int argc, char **argv) {
 
     /* v4 roundtrip with spaces in every tool field and a non-default zoom. */
     ui_settings saved = ui_default_settings();
-    saved.language = UI_EN; saved.theme = UI_THEME_DARK; saved.text_zoom = -2;
+    snprintf(saved.lang_code, sizeof saved.lang_code, "%s", "en"); saved.theme = UI_THEME_DARK; saved.text_zoom = -2;
     snprintf(saved.cc_path, sizeof saved.cc_path, "%s", "/opt/my tools/clang");
     snprintf(saved.cxx_path, sizeof saved.cxx_path, "%s", "/opt/my tools/clang++");
     snprintf(saved.cmake_path, sizeof saved.cmake_path, "%s", "/Program Files/CMake/bin/cmake");
     snprintf(saved.generator, sizeof saved.generator, "%s", "MinGW Makefiles");
     assert(ui_save_settings(path, saved));
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_EN && s.theme == UI_THEME_DARK && s.text_zoom == -2);
+    assert(!strcmp(s.lang_code, "en") && s.theme == UI_THEME_DARK && s.text_zoom == -2);
     assert(!strcmp(s.cc_path, saved.cc_path) && !strcmp(s.cxx_path, saved.cxx_path));
     assert(!strcmp(s.cmake_path, saved.cmake_path));
     assert(!strcmp(s.generator, saved.generator));
     assert(ui_save_settings(path, ui_default_settings()));
-    assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
+    assert(ui_load_settings(path, &s) && !s.lang_code[0] && s.theme == UI_THEME_SYSTEM);
     assert(!s.generator[0] && s.text_zoom == 0);
 
     /* The developer block round-trips; JSON without the key keeps defaults. */
@@ -142,14 +142,14 @@ int main(int argc, char **argv) {
     /* v2 (single line) still upgrades with empty cmake/generator. */
     write_bytes(path, "fangcun-ui-v2 1 2 /usr/local/bin/gcc /usr/local/bin/g++\n");
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_EN && s.theme == UI_THEME_DARK);
+    assert(!strcmp(s.lang_code, "en") && s.theme == UI_THEME_DARK);
     assert(!strcmp(s.cc_path, "/usr/local/bin/gcc") && !strcmp(s.cxx_path, "/usr/local/bin/g++"));
     assert(!s.cmake_path[0] && !s.generator[0]);
 
     /* v3 line format upgrades with the default zoom (0). */
     write_bytes(path, "fangcun-ui-v3\n0 1\nc\nc++\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT && s.text_zoom == 0);
+    assert(!strcmp(s.lang_code, "zh-CN") && s.theme == UI_THEME_LIGHT && s.text_zoom == 0);
     assert(!strcmp(s.cc_path, "c") && !strcmp(s.cxx_path, "c++"));
     assert(!strcmp(s.cmake_path, "cmake") && !strcmp(s.generator, "Ninja"));
     /* Empty lines are valid values (use the default tool discovery). */
@@ -157,17 +157,17 @@ int main(int argc, char **argv) {
     assert(ui_load_settings(path, &s) && !s.cc_path[0] && !s.generator[0]);
     /* Truncated files fall back to defaults. */
     write_bytes(path, "fangcun-ui-v3\n0 0\ncc\n");
-    assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN);
+    assert(!ui_load_settings(path, &s) && !s.lang_code[0]);
     write_bytes(path, "fangcun-ui-v3\n9 0\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
 
     /* v1 and unknown versions are rejected. */
     write_bytes(path, "fangcun-ui-v1 1 2");
-    assert(!ui_load_settings(path, &s) && s.language == UI_ZH_CN && s.theme == UI_THEME_SYSTEM);
+    assert(!ui_load_settings(path, &s) && !s.lang_code[0] && s.theme == UI_THEME_SYSTEM);
     /* v4 loads its zoom; values outside -3..5 or malformed zoom fail. */
     write_bytes(path, "fangcun-ui-v4\n1 2 3\nc\ncxx\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_EN && s.theme == UI_THEME_DARK && s.text_zoom == 3);
+    assert(!strcmp(s.lang_code, "en") && s.theme == UI_THEME_DARK && s.text_zoom == 3);
     write_bytes(path, "fangcun-ui-v4\n0 0 6\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
     write_bytes(path, "fangcun-ui-v4\n0 0 -4\n\n\n\n\n");
@@ -181,7 +181,7 @@ int main(int argc, char **argv) {
         zoom_bad.text_zoom = 6;
         assert(!ui_save_settings(path, zoom_bad));
     }
-    assert(!ui_save_settings(path, (ui_settings){ .language = (ui_language)2, .theme = UI_THEME_DARK }));
+    assert(!ui_save_settings(path, (ui_settings){ .theme = (ui_theme)9 }));
     /* JSON escapes newlines, so they round-trip instead of being refused. */
     ui_settings evil = ui_default_settings();
     snprintf(evil.generator, sizeof evil.generator, "Ninja\n0 0");
@@ -189,13 +189,13 @@ int main(int argc, char **argv) {
     assert(ui_load_settings(path, &s) && !strcmp(s.generator, "Ninja\n0 0"));
     /* v5 roundtrip carries the toolchain search folders (save writes 8 lines). */
     ui_settings v5 = ui_default_settings();
-    v5.language = UI_EN; v5.theme = UI_THEME_LIGHT; v5.text_zoom = 1;
+    snprintf(v5.lang_code, sizeof v5.lang_code, "%s", "en"); v5.theme = UI_THEME_LIGHT; v5.text_zoom = 1;
     snprintf(v5.cc_path, sizeof v5.cc_path, "/tools/llvm-mingw/bin/clang");
     snprintf(v5.toolchain_dirs[0], sizeof v5.toolchain_dirs[0], "/Users/x/toolchain");
     snprintf(v5.toolchain_dirs[1], sizeof v5.toolchain_dirs[1], "/opt cross/tools");
     assert(ui_save_settings(path, v5));
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_EN && s.theme == UI_THEME_LIGHT && s.text_zoom == 1);
+    assert(!strcmp(s.lang_code, "en") && s.theme == UI_THEME_LIGHT && s.text_zoom == 1);
     assert(!strcmp(s.cc_path, v5.cc_path));
     assert(!strcmp(s.toolchain_dirs[0], "/Users/x/toolchain"));
     assert(!strcmp(s.toolchain_dirs[1], "/opt cross/tools"));
@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
     /* A v4 file upgrades with empty folders; a v5 file picks up partial lines. */
     write_bytes(path, "fangcun-ui-v4\n0 1 0\nc\nc++\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
-    assert(s.language == UI_ZH_CN && s.theme == UI_THEME_LIGHT && s.text_zoom == 0);
+    assert(!strcmp(s.lang_code, "zh-CN") && s.theme == UI_THEME_LIGHT && s.text_zoom == 0);
     assert(!s.toolchain_dirs[0][0] && !s.toolchain_dirs[7][0]);
     write_bytes(path, "fangcun-ui-v5\n0 1 0\nc\nc++\ncmake\nNinja\nd1\nd2\n");
     assert(ui_load_settings(path, &s));
@@ -227,7 +227,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(s.toolchain_dirs[0], "a\nb") && !s.toolchain_dirs[1][0]);
     /* v7 roundtrip carries the git path and recent folders (most recent first). */
     ui_settings v7 = ui_default_settings();
-    v7.language = UI_EN; v7.theme = UI_THEME_DARK; v7.text_zoom = 2;
+    snprintf(v7.lang_code, sizeof v7.lang_code, "%s", "en"); v7.theme = UI_THEME_DARK; v7.text_zoom = 2;
     snprintf(v7.git_path, sizeof v7.git_path, "/opt/tools/bin/git");
     ui_note_recent_folder(&v7, "/work/alpha");
     ui_note_recent_folder(&v7, "/work/beta");
@@ -391,7 +391,7 @@ int main(int argc, char **argv) {
     /* JSON roundtrip keeps unicode, spaces and newlines in every field. */
     {
         ui_settings full = ui_default_settings();
-        full.language = UI_EN; full.theme = UI_THEME_DARK; full.text_zoom = -1;
+        snprintf(full.lang_code, sizeof full.lang_code, "%s", "en"); full.theme = UI_THEME_DARK; full.text_zoom = -1;
         snprintf(full.cc_path, sizeof full.cc_path, "%s", "/opt/方寸 tools/clang");
         ui_note_recent_folder(&full, "/tmp/we ird\npath");
         full.model_count = 1; full.default_model = 0;
@@ -430,14 +430,15 @@ int main(int argc, char **argv) {
     }
     /* JSON tolerance: minimal file, unknown fields, and rejections. */
     write_bytes(path, "{\"version\":1}");
-    assert(ui_load_settings(path, &s) && s.language == UI_ZH_CN &&
+    assert(ui_load_settings(path, &s) && !s.lang_code[0] &&
            s.model_count == 0 && s.default_model == -1);
     write_bytes(path, "{\"version\":1,\"future\":{\"a\":1},\"x\":\"y\"}");
     assert(ui_load_settings(path, &s));
-    write_bytes(path, "{\"version\":2}");
+    write_bytes(path, "{\"version\":3}");   /* 未来版本仍被拒 */
     assert(!ui_load_settings(path, &s));
-    write_bytes(path, "{\"version\":1,\"language\":\"fr\"}");
-    assert(!ui_load_settings(path, &s));
+    /* P3：未知语言 code 保留原值（语言包卸载后重装即恢复），不再判坏档 */
+    write_bytes(path, "{\"version\":2,\"language\":\"fr\"}");
+    assert(ui_load_settings(path, &s) && !strcmp(s.lang_code, "fr"));
     write_bytes(path, "{\"version\":1,\"textZoom\":9}");
     assert(!ui_load_settings(path, &s));
     write_bytes(path, "{\"version\":1,\"editor\":{\"fontSize\":5}}");
@@ -469,7 +470,7 @@ int main(int argc, char **argv) {
         remove(path);
         ui_settings m = ui_default_settings();
         assert(ui_load_settings_migrating(path, &m));
-        assert(m.language == UI_EN && m.theme == UI_THEME_DARK && m.text_zoom == 3);
+        assert(!strcmp(m.lang_code, "en") && m.theme == UI_THEME_DARK && m.text_zoom == 3);
         assert(!strcmp(m.git_path, "/git") && !strcmp(m.generator, "MinGW Makefiles"));
         assert(!strcmp(m.font_family, "My Font") && m.font_size == 16 &&
                m.tab_size == 2 && m.use_tabs && !m.soft_wrap);
@@ -487,7 +488,7 @@ int main(int argc, char **argv) {
         write_bytes(txt, "garbage-not-a-format");
         ui_settings m2 = ui_default_settings();
         assert(ui_load_settings_migrating(path, &m2));
-        assert(m2.language == UI_EN && m2.model_count == 1);
+        assert(!strcmp(m2.lang_code, "en") && m2.model_count == 1);
         remove(txt);
         remove(bak);
     }

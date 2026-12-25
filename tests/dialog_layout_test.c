@@ -94,9 +94,9 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     }
     int interactive_bad = 0, body_scrolls = 0, footer_ok = 0;
     int opened_suite_popup = 0;
-    const char *cancel = ui_text(state.preferences.language, UI_CANCEL);
+    const char *cancel = fc_text(UI_CANCEL);
     /* The new page footer offers 创建, the options pages offer 应用. */
-    const char *confirm = ui_text(state.preferences.language, kind >= 0 ? UI_CREATE : UI_COMPILER_APPLY);
+    const char *confirm = fc_text(kind >= 0 ? UI_CREATE : UI_COMPILER_APPLY);
     float cancel_bottom = 0, confirm_bottom = 0;
     float clip_excess = 0;
     int panel = -1, scroll_col = -1;

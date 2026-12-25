@@ -270,9 +270,17 @@ static void about_dialog(cui_ctx *ui, app_state *a) {
     }
 }
 
-static void change_language(app_state *a, ui_language language) {
-    a->preferences.language = language;
-    fc_bundle_activate(fc_bundle_builtin(language));
+static void change_language(app_state *a, const fc_bundle *bundle) {
+    if (!bundle) {   /* NULL＝跟随系统：清偏好并即时侦测激活 */
+        a->preferences.lang_code[0] = 0;
+        char code[32];
+        bundle = fc_bundle_find(fc_locale_default_code(code, sizeof code));
+        if (!bundle) bundle = fc_bundle_builtin(0);
+    } else {
+        snprintf(a->preferences.lang_code, sizeof a->preferences.lang_code,
+                 "%s", bundle->code);
+    }
+    fc_bundle_activate(bundle);
     cui_app_set_title(NULL, fc_brand_title());
     if (a->has_result_message)
         snprintf(a->message, sizeof a->message, "%s", fc_result_text(a->last_result));
@@ -3157,7 +3165,15 @@ static int fangcun_main(void) {
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
     if (state.preferences_ready)
         state.preferences_ready = ui_load_settings_migrating(state.preferences_path, &state.preferences);
-    fc_bundle_activate(fc_bundle_builtin(state.preferences.language));
+    {   /* 语言激活链：偏好 code → 系统 locale → 内置默认 */
+        const fc_bundle *lb = fc_bundle_find(state.preferences.lang_code);
+        if (!lb) {
+            char os_code[32];
+            lb = fc_bundle_find(fc_locale_default_code(os_code, sizeof os_code));
+        }
+        if (!lb) lb = fc_bundle_builtin(0);
+        fc_bundle_activate(lb);
+    }
     /* Diagnostic log: developer mode setting plus environment overrides. */
     log_apply(&state);
     FC_LOGI("app", "start");
@@ -3936,10 +3952,25 @@ static void draw_frame(cui_ctx *ui, void *user) {
                             cui_row(ui, .id = "opt-language", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_LANGUAGE));
                                 cui_spacer(ui);
-                                int lang = state.preferences.language;
-                                const char *languages[] = { T(&state, UI_ZH_LABEL), T(&state, UI_EN_LABEL) };
-                                if (cui_segmented(ui, "options-language", languages, 2, &lang))
-                                    change_language(&state, (ui_language)lang);
+                                /* 动态列表：跟随系统 + 注册表全部语言（P4 装包后自动出现） */
+                                const fc_bundle *langs[8];
+                                const char *lang_names[9];
+                                int lang_n = 0;
+                                lang_names[lang_n++] = T(&state, UI_LANG_AUTO);
+                                for (int i = 0; i < fc_bundle_count() && lang_n < (int)(sizeof lang_names / sizeof lang_names[0]); i++) {
+                                    const fc_bundle *b = fc_bundle_at(i);
+                                    langs[lang_n - 1] = b;
+                                    lang_names[lang_n] = b->native_name;
+                                    lang_n++;
+                                }
+                                int lang = 0;
+                                const fc_bundle *cur =
+                                    fc_bundle_find(state.preferences.lang_code);
+                                if (cur)
+                                    for (int i = 0; i + 1 < lang_n; i++)
+                                        if (langs[i] == cur) lang = i + 1;
+                                if (cui_segmented(ui, "options-language", lang_names, lang_n, &lang))
+                                    change_language(&state, lang ? langs[lang - 1] : NULL);
                             }
                             cui_row(ui, .id = "opt-theme", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_THEME));

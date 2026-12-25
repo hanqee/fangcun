@@ -2,7 +2,13 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 extern const char *const fc_i18n_zh[UI_TEXT_COUNT];
 extern const char *const fc_i18n_en[UI_TEXT_COUNT];
@@ -25,6 +31,72 @@ void fc_bundle_activate(const fc_bundle *bundle) {
 }
 
 const fc_bundle *fc_bundle_active(void) { return active_bundle; }
+
+#define FC_BUILTIN_COUNT ((int)(sizeof builtin / sizeof builtin[0]))
+
+int fc_bundle_count(void) { return FC_BUILTIN_COUNT; }
+
+const fc_bundle *fc_bundle_at(int index) {
+    return (unsigned)index < (unsigned)FC_BUILTIN_COUNT ? &builtin[index] : NULL;
+}
+
+/* locale code 比较：不区分大小写，'-' 与 '_' 等价，遇界符停止。 */
+static int code_char(char c) {
+    if (c == '_' || c == '.') return '-';
+    if (c >= 'A' && c <= 'Z') return (char)(c + 32);
+    return c;
+}
+
+static int code_eq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++)
+        if ((char)code_char(*a) != (char)code_char(*b)) return 0;
+    return *a == *b;
+}
+
+/* 主语言子标签（首段）不区分大小写比较。 */
+static int primary_eq(const char *a, const char *b) {
+    for (;; a++, b++) {
+        char x = *a, y = *b;
+        if (x == '-' || x == '_' || x == '.') x = 0;
+        if (y == '-' || y == '_' || y == '.') y = 0;
+        if (!x || !y) return x == y;
+        x = (char)code_char(x); y = (char)code_char(y);
+        if (x != y) return 0;
+    }
+}
+
+const fc_bundle *fc_bundle_find(const char *code) {
+    if (!code || !*code) return NULL;
+    for (int i = 0; i < FC_BUILTIN_COUNT; i++)
+        if (code_eq(builtin[i].code, code)) return &builtin[i];
+    for (int i = 0; i < FC_BUILTIN_COUNT; i++)
+        if (primary_eq(builtin[i].code, code)) return &builtin[i];
+    return NULL;
+}
+
+const char *fc_locale_default_code(char *out, size_t cap) {
+    if (!out || !cap) return NULL;
+    out[0] = 0;
+#if defined(_WIN32)
+    LANGID lid = GetUserDefaultUILanguage();
+    snprintf(out, cap, PRIMARYLANGID(lid) == LANG_CHINESE ? "zh-CN" : "en");
+#elif defined(__APPLE__)
+    CFLocaleRef loc = CFLocaleCopyCurrent();
+    if (loc) {
+        CFStringRef id = CFLocaleGetIdentifier(loc);
+        char buf[64];
+        if (id && CFStringGetCString(id, buf, sizeof buf, kCFStringEncodingUTF8))
+            snprintf(out, cap, "%s", buf);
+        CFRelease(loc);
+    }
+#else
+    const char *e = getenv("LC_ALL");
+    if (!e || !*e) e = getenv("LC_MESSAGES");
+    if (!e || !*e) e = getenv("LANG");
+    if (e) snprintf(out, cap, "%s", e);   /* 形如 "zh_CN.UTF-8"，交由 find 归一 */
+#endif
+    return out;
+}
 
 const char *fc_text(ui_text_key key) {
     if ((unsigned)key >= UI_TEXT_COUNT) return "";

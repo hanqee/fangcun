@@ -131,7 +131,29 @@ int main(void) {
     assert(fc_format(tiny, 0, UI_FILE, "x") == tiny);
     fc_bundle_activate(fc_bundle_builtin(UI_ZH_CN));
 
-    printf("PASS: i18n core (%d keys, completeness + fallback + brand + format)\n",
+    /* 10. P3 注册表遍历、code 查找与 OS locale 侦测 */
+    assert(fc_bundle_count() == 2);
+    assert(fc_bundle_at(0) == fc_bundle_builtin(UI_ZH_CN));
+    assert(fc_bundle_at(1) == fc_bundle_builtin(UI_EN));
+    assert(fc_bundle_at(-1) == NULL && fc_bundle_at(2) == NULL);
+    assert(fc_bundle_find("zh-CN") == fc_bundle_builtin(UI_ZH_CN));
+    assert(fc_bundle_find("en") == fc_bundle_builtin(UI_EN));
+    assert(fc_bundle_find("EN") == fc_bundle_builtin(UI_EN));       /* 大小写 */
+    assert(fc_bundle_find("zh_CN") == fc_bundle_builtin(UI_ZH_CN)); /* '_' 等价 */
+    assert(fc_bundle_find("en-US") == fc_bundle_builtin(UI_EN));    /* 主子标签 */
+    assert(fc_bundle_find("zh-TW") == fc_bundle_builtin(UI_ZH_CN));
+    assert(fc_bundle_find("zh-Hans-CN") == fc_bundle_builtin(UI_ZH_CN));
+    assert(fc_bundle_find("") == NULL && fc_bundle_find(NULL) == NULL);
+    assert(fc_bundle_find("fr") == NULL);
+    assert(fc_bundle_find("C") == NULL && fc_bundle_find("POSIX") == NULL);
+    {   /* 侦测结果可能为空（无法判定），但必须落在缓冲区且可安全进 find */
+        char os_code[32];
+        assert(fc_locale_default_code(os_code, sizeof os_code) == os_code);
+        (void)fc_bundle_find(os_code);   /* 任何侦测结果进查找链都不崩溃 */
+        assert(fc_locale_default_code(NULL, 8) == NULL);
+    }
+
+    printf("PASS: i18n core (%d keys, completeness + fallback + brand + format + registry)\n",
            UI_TEXT_COUNT);
     return 0;
 }

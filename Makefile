@@ -53,7 +53,7 @@ LDFLAGS = -static -mwindows -Wl,--stack,8388608
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp -lwinpthread
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
-LDFLAGS += -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework OpenGL
+LDFLAGS += -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework OpenGL -framework CoreFoundation
 LDLIBS += -liconv -pthread
 else ifeq ($(OS),Windows_NT)
 CUIFLAGS =
