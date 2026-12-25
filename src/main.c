@@ -1058,12 +1058,46 @@ static bool ws_is_noise(const char *name, bool is_dir) {
     }
     return false;
 }
+
+/* Tree sort: directories first (a→z), then non-dot files (a→z), then dotfiles
+   (a→z by name after stripping leading dots). */
+static int ws_tree_cmp(const void *pa, const void *pb) {
+    const cui_file_entry *ea = pa, *eb = pb;
+    bool da = ea->dir, db = eb->dir;
+    if (da != db) return da ? -1 : 1;
+    const char *na = ea->name, *nb = eb->name;
+    bool dot_a = na[0] == '.', dot_b = nb[0] == '.';
+    if (dot_a != dot_b) return dot_a ? 1 : -1;
+    if (dot_a) { na++; nb++; }   /* strip leading dot for dotfile sort key */
+    int c = strcmp(na, nb);
+    return c ? c : (na[0] ? 0 : (nb[0] ? -1 : 0));
+}
+
+/* File-type icon by extension: C/C++ source gets CODE, text gets FILE_TEXT,
+   images get IMAGE, everything else gets the generic FILE icon. */
+static const char *ws_file_icon(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || !dot[1]) return CUI_ICON_FILE;
+    const char *ext = dot + 1;
+    if (!strcmp(ext, "c") || !strcmp(ext, "h") || !strcmp(ext, "cpp") ||
+        !strcmp(ext, "cc") || !strcmp(ext, "hpp") || !strcmp(ext, "cxx"))
+        return CUI_ICON_CODE;
+    if (!strcmp(ext, "txt") || !strcmp(ext, "md") || !strcmp(ext, "log"))
+        return CUI_ICON_FILE_TEXT;
+    if (!strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg") ||
+        !strcmp(ext, "gif") || !strcmp(ext, "webp") || !strcmp(ext, "svg") ||
+        !strcmp(ext, "bmp"))
+        return CUI_ICON_IMAGE;
+    return CUI_ICON_FILE;
+}
+
 static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) {
     if (depth >= MAX_DEPTH) { cui_muted(ui, T(a, UI_DEPTH_LIMIT)); return; }
     cui_file_entry entries[MAX_ENTRIES];
     char names[32768];
     int count = cui_fs_list(NULL, path, entries, MAX_ENTRIES, names, sizeof names, true);
     if (count < 0) { cui_muted(ui, T(a, UI_CANNOT_READ_FOLDER)); return; }
+    qsort(entries, (size_t)count, sizeof entries[0], ws_tree_cmp);
 #ifndef _WIN32
     char root[FC_PATH_CAP];
     if (!realpath(a->workspace, root)) { cui_muted(ui, T(a, UI_CANNOT_READ_WORKSPACE)); return; }
@@ -1099,6 +1133,7 @@ static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) 
         } else {
             bool ignored = false;
             cui_tree_begin(ui, name, &ignored, &(cui_tree_opts){ .leaf = true,
+                .icon = ws_file_icon(name),
                 .selected = current(a) && current(a)->doc.has_path &&
                     !strcmp(current(a)->doc.path, child) });
             workspace_tree_menu(ui, a, child, false);
