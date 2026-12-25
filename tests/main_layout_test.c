@@ -190,6 +190,21 @@ int main(void) {
         assert(f.y < ag.y);
         assert(ag.y + ag.h > stripe.y + stripe.h - 60);
     }
+    {   /* 非仓库不画 Git 图标；is_repo 为真时分支与历史两图标依序出现（0073 回归） */
+        cui_rect stripe = stripe_rect(), r;
+        assert(!rect_for_text_in(CUI_ICON_GIT_BRANCH, &r, stripe));
+        assert(!rect_for_text_in(CUI_ICON_HISTORY, &r, stripe));
+        state.git_state.is_repo = true;
+        frame();
+        cui_rect f, br, hist, ag;
+        stripe = stripe_rect();
+        assert(rect_for_text_in(CUI_ICON_FOLDER_OPEN, &f, stripe));
+        assert(rect_for_text_in(CUI_ICON_GIT_BRANCH, &br, stripe));
+        assert(rect_for_text_in(CUI_ICON_HISTORY, &hist, stripe));
+        assert(rect_for_text_in(CUI_ICON_SPARKLES, &ag, stripe));
+        assert(f.y < br.y && br.y < hist.y && hist.y < ag.y);
+        state.git_state.is_repo = false;
+    }
     check_agent(1, 1200, 780);
     {   /* 顶栏历史按钮开合浮层（TRAE 风格会话入口） */
         cui_rect panel = agent_panel_rect(T(&state, UI_AGENT_TITLE), 1200), r;

@@ -24,8 +24,10 @@
 #elif defined(__APPLE__)
 #include <CoreGraphics/CoreGraphics.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #define MAX_TABS 12
@@ -800,8 +802,27 @@ static const char *cmake_tool(const app_state *a) {
     return "cmake";
 }
 
+/* 配置里保存的 Git 路径可能失效（工具链被卸载，或配置文件被外部写坏，
+   如 0060 的测试夹具污染）。路径型值不存在就视为不可用，交给后续回退，
+   否则侧栏两个 Git 图标会因探测恒失败而永久隐藏；裸命令名仍交给 PATH 解析。 */
+static int git_path_usable(const char *path) {
+    if (!path || !*path) return 0;
+    if (!strchr(path, '/') && !strchr(path, '\\')) return 1;
+#ifdef _WIN32
+    wchar_t *wide = fc_wide(path);
+    if (!wide) return 0;
+    DWORD attr = GetFileAttributesW(wide);
+    free(wide);
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return !stat(path, &st) && S_ISREG(st.st_mode) && !access(path, X_OK);
+#endif
+}
+
 static const char *git_tool(const app_state *a) {
-    if (a->preferences.git_path[0]) return a->preferences.git_path;
+    if (a->preferences.git_path[0] && git_path_usable(a->preferences.git_path))
+        return a->preferences.git_path;
     const char *env = getenv("FC_GIT");
     if (env && *env) return env;
     if (a->toolchains.git[0]) return a->toolchains.git;
