@@ -261,7 +261,7 @@ static void about_dialog(cui_ctx *ui, app_state *a) {
             cui_text(ui, T(a, UI_DEV_ON), .size = 13);
         } else if (a->about_clicks >= 3) {
             char hint[96];
-            snprintf(hint, sizeof hint, T(a, UI_DEV_HINT), 7 - a->about_clicks);
+            fc_format(hint, sizeof hint, UI_DEV_HINT, 7 - a->about_clicks);
             cui_text(ui, hint, .size = 13);
         }
         cui_dialog_footer(ui) {
@@ -278,8 +278,12 @@ static void change_language(app_state *a, ui_language language) {
         snprintf(a->message, sizeof a->message, "%s", fc_result_text(a->last_result));
     else if (a->message[0] && a->last_message_key != UI_TEXT_COUNT) {
         if (a->last_message_key == UI_TOO_MANY_TABS)
-            snprintf(a->message, sizeof a->message, T(a, UI_TOO_MANY_TABS), MAX_TABS);
-        else snprintf(a->message, sizeof a->message, "%s", T(a, a->last_message_key));
+            fc_format(a->message, sizeof a->message, UI_TOO_MANY_TABS, MAX_TABS);
+        else {   /* 带占位符的模板无法重放参数，保留旧文案（P5 记参数后重渲染） */
+            const char *tpl = T(a, a->last_message_key);
+            if (!strchr(tpl, '{'))
+                snprintf(a->message, sizeof a->message, "%s", tpl);
+        }
     }
     persist_preferences(a);
 }
@@ -402,7 +406,7 @@ static editor_tab *add_tab(app_state *a) {
     if (a->count == MAX_TABS) {
         a->has_result_message = false;
         a->last_message_key = UI_TOO_MANY_TABS;
-        snprintf(a->message, sizeof a->message, T(a, UI_TOO_MANY_TABS), MAX_TABS);
+        fc_format(a->message, sizeof a->message, UI_TOO_MANY_TABS, MAX_TABS);
         return NULL;
     }
     editor_tab *tab = calloc(1, sizeof *tab);
@@ -494,7 +498,7 @@ static void open_path(app_state *a, const char *path) {
     if (a->count == MAX_TABS) {
         a->has_result_message = false;
         a->last_message_key = UI_TOO_MANY_TABS;
-        snprintf(a->message, sizeof a->message, T(a, UI_TOO_MANY_TABS), MAX_TABS);
+        fc_format(a->message, sizeof a->message, UI_TOO_MANY_TABS, MAX_TABS);
         return;
     }
     editor_tab *tab = calloc(1, sizeof *tab);
@@ -1010,7 +1014,7 @@ static void create_from_page(app_state *a) {
     }
     a->has_result_message = false;
     a->last_message_key = UI_PROJECT_CREATED;
-    snprintf(a->message, sizeof a->message, T(a, UI_PROJECT_CREATED), desc.name);
+    fc_format(a->message, sizeof a->message, UI_PROJECT_CREATED, desc.name);
 }
 
 static bool *folder_open(app_state *a, const char *path) {
@@ -1458,9 +1462,9 @@ static void ws_draw_name_dialog(cui_ctx *ui, app_state *a, bool *open, int op) {
     const char *action = op == WS_OP_RENAME ? T(a, UI_WS_RENAME_ACTION) : T(a, UI_CREATE);
     char hint[FC_PATH_CAP + 32];
     if (op == WS_OP_RENAME)
-        snprintf(hint, sizeof hint, T(a, UI_WS_RENAME_HINT), base_name(a->ws_name_target));
+        fc_format(hint, sizeof hint, UI_WS_RENAME_HINT, base_name(a->ws_name_target));
     else
-        snprintf(hint, sizeof hint, T(a, UI_WS_CREATE_HINT), a->ws_name_parent);
+        fc_format(hint, sizeof hint, UI_WS_CREATE_HINT, a->ws_name_parent);
     fc_ws_name_status check = fc_ws_check_name(a->ws_name_input);
     ui_text_key err_key = UI_TEXT_COUNT;
     if (check != FC_WS_NAME_OK) {
@@ -1502,21 +1506,21 @@ static void ws_draw_delete_dialog(cui_ctx *ui, app_state *a) {
     const char *target = a->ws_delete_path;
     bool is_dir = target[0] && fc_ws_is_dir(target);
     char desc[FC_PATH_CAP + 160];
-    snprintf(desc, sizeof desc,
-             T(a, is_dir ? UI_WS_DELETE_DIR_DESC : UI_WS_DELETE_FILE_DESC),
-             base_name(target));
+    fc_format(desc, sizeof desc,
+              is_dir ? UI_WS_DELETE_DIR_DESC : UI_WS_DELETE_FILE_DESC,
+              base_name(target));
     cui_dialog(ui, T(a, UI_WS_DELETE_TITLE), &a->ws_delete_open,
                .description = desc, .width = 480) {
         int total = 0, dirty = 0;
         ws_tab_counts_under(a, target, &total, &dirty);
         if (total > 0) {
             char line[192];
-            snprintf(line, sizeof line, T(a, UI_WS_DELETE_TABS), total);
+            fc_format(line, sizeof line, UI_WS_DELETE_TABS, total);
             cui_text_ex(ui, line, &(cui_text_opts){ .size = 13.0f, .width = CUI_FILL });
         }
         if (dirty > 0) {
             char line[192];
-            snprintf(line, sizeof line, T(a, UI_WS_DELETE_TABS_DIRTY), dirty);
+            fc_format(line, sizeof line, UI_WS_DELETE_TABS_DIRTY, dirty);
             cui_text_ex(ui, line, &(cui_text_opts){
                 .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
         }
@@ -1653,7 +1657,7 @@ static void open_url(app_state *a, const char *url) {
     if (!url_openable(url)) {
         a->last_message_key = UI_TEXT_COUNT;
         a->has_result_message = false;
-        snprintf(a->message, sizeof a->message, "%s: %s", T(a, UI_MD_PREVIEW), url);
+        fc_format(a->message, sizeof a->message, UI_OPEN_URL_REJECT, url);
         return;
     }
     char out[512];
@@ -2312,13 +2316,13 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                     agent_block *b = &a->agent_blocks[a->agent_block_count++];
                     memset(b, 0, sizeof *b);
                     b->kind = 3;
-                    snprintf(b->text, sizeof b->text, T(a, UI_AGENT_TRIMMED), omitted);
+                    fc_format(b->text, sizeof b->text, UI_AGENT_TRIMMED, omitted);
                 } else if (a->agent_block_count < FC_AGENT_BLOCK_MAX &&
                            sscanf(evs[i].text, "imgskip:%d", &skipped) == 1 && skipped > 0) {
                     agent_block *b = &a->agent_blocks[a->agent_block_count++];
                     memset(b, 0, sizeof *b);
                     b->kind = 3;
-                    snprintf(b->text, sizeof b->text, T(a, UI_AGENT_IMG_SKIPPED), skipped);
+                    fc_format(b->text, sizeof b->text, UI_AGENT_IMG_SKIPPED, skipped);
                 }
                 break;
             }
@@ -2690,8 +2694,8 @@ static void welcome_start_clone(app_state *a) {
     }
     a->clone_job = fc_git_clone_start(git, a->clone_url, target);
     if (!a->clone_job) {
-        snprintf(a->clone_status, sizeof a->clone_status, "%s: %s", T(a, UI_CLONE_FAILED),
-                 "clone worker could not start");
+        fc_format(a->clone_status, sizeof a->clone_status, UI_CLONE_START_FAIL,
+                  "clone worker could not start");
         return;
     }
     snprintf(a->clone_target, sizeof a->clone_target, "%s", target);
@@ -3599,20 +3603,20 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 cui_status_bar_text(ui, base_name(state.workspace));
                 if (state.project_exec.configure_exit >= 0) {
                     char buf[64];
-                    snprintf(buf, sizeof buf, T(&state, UI_CONFIGURE_STATUS),
-                             state.project_exec.configure_exit);
+                    fc_format(buf, sizeof buf, UI_CONFIGURE_STATUS,
+                              state.project_exec.configure_exit);
                     cui_status_bar_text(ui, buf);
                 }
                 if (state.project_exec.build_exit >= 0) {
                     char buf[64];
-                    snprintf(buf, sizeof buf, T(&state, UI_BUILD_STATUS),
-                             state.project_exec.build_exit);
+                    fc_format(buf, sizeof buf, UI_BUILD_STATUS,
+                              state.project_exec.build_exit);
                     cui_status_bar_text(ui, buf);
                 }
                 if (state.project_exec.run_exit >= 0) {
                     char buf[64];
-                    snprintf(buf, sizeof buf, T(&state, UI_RUN_STATUS),
-                             state.project_exec.run_exit);
+                    fc_format(buf, sizeof buf, UI_RUN_STATUS,
+                              state.project_exec.run_exit);
                     cui_status_bar_text(ui, buf);
                 }
             } else if (tab) {
@@ -3623,23 +3627,23 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 cui_status_bar_text(ui, lang_label);
                 if (state.editor_line > 0) {
                     char buf[64];
-                    snprintf(buf, sizeof buf, T(&state, UI_CURSOR_POS),
-                             state.editor_line, state.editor_column);
+                    fc_format(buf, sizeof buf, UI_CURSOR_POS,
+                              state.editor_line, state.editor_column);
                     cui_status_bar_text(ui, buf);
                 }
                 cui_status_bar_text(ui, tab->doc.encoding == FC_ENC_GBK ? "GBK" : "UTF-8");
                 cui_status_bar_text(ui, tab->doc.eol == FC_EOL_CRLF ? "CRLF" : "LF");
                 {   /* indent widget (OpenIDEA): shows the mode, click for quick choices */
                     char ind[48];
-                    snprintf(ind, sizeof ind,
-                             state.preferences.use_tabs ? T(&state, UI_INDENT_TAB)
-                                                        : T(&state, UI_INDENT_SPACES),
-                             state.preferences.tab_size);
+                    fc_format(ind, sizeof ind,
+                              state.preferences.use_tabs ? UI_INDENT_TAB
+                                                         : UI_INDENT_SPACES,
+                              state.preferences.tab_size);
                     cui_menu(ui, ind, .variant = CUI_BUTTON_GHOST) {
                         const int presets[] = { 2, 4, 8 };
                         for (int i = 0; i < 3; i++) {
                             char b[48];
-                            snprintf(b, sizeof b, T(&state, UI_INDENT_SPACES), presets[i]);
+                            fc_format(b, sizeof b, UI_INDENT_SPACES, presets[i]);
                             if (cui_menu_item(ui, b, .checked = !state.preferences.use_tabs &&
                                                       state.preferences.tab_size == presets[i])) {
                                 state.preferences.use_tabs = 0;
@@ -3661,12 +3665,12 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
                 if (tab->execution.compile_exit >= 0) {
                     char buf[64];
-                    snprintf(buf, sizeof buf, T(&state, UI_COMPILE_STATUS), tab->execution.compile_exit);
+                    fc_format(buf, sizeof buf, UI_COMPILE_STATUS, tab->execution.compile_exit);
                     cui_status_bar_text(ui, buf);
                 }
                 if (tab->execution.run_exit >= 0) {
                     char buf[64];
-                    snprintf(buf, sizeof buf, T(&state, UI_RUN_STATUS), tab->execution.run_exit);
+                    fc_format(buf, sizeof buf, UI_RUN_STATUS, tab->execution.run_exit);
                     cui_status_bar_text(ui, buf);
                 }
             } else cui_status_bar_text(ui, T(&state, UI_NO_FILE));
@@ -4368,9 +4372,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                 .size = 12.0f, .width = CUI_FILL });
                                     } else if (state.dialog_model_err[0]) {
                                         char vbuf[320];
-                                        snprintf(vbuf, sizeof vbuf,
-                                                 T(&state, UI_MODEL_VALIDATE_FAIL),
-                                                 state.dialog_model_err);
+                                        fc_format(vbuf, sizeof vbuf,
+                                                  UI_MODEL_VALIDATE_FAIL,
+                                                  state.dialog_model_err);
                                         cui_text_ex(ui, vbuf,
                                             &(cui_text_opts){ .color = CUI_COLOR_DANGER,
                                                 .size = 12.0f, .width = CUI_FILL });

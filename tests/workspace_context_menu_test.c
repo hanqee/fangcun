@@ -629,15 +629,13 @@ int main(int argc, char **argv) {
         assert(state.ws_delete_open);
         assert(!strcmp(state.ws_delete_path, newdir));
         char expected_desc[FC_PATH_CAP + 160], expected_tabs[192], expected_dirty[192];
-        assert(snprintf(expected_desc, sizeof expected_desc,
-                        T(&state, UI_WS_DELETE_DIR_DESC), "新 建 目录")
-               < (int)sizeof expected_desc);
+        fc_format(expected_desc, sizeof expected_desc,
+                  UI_WS_DELETE_DIR_DESC, "新 建 目录");
+        assert(expected_desc[0]);
         assert(has_label(expected_desc));
-        assert(snprintf(expected_tabs, sizeof expected_tabs,
-                        T(&state, UI_WS_DELETE_TABS), 2) < (int)sizeof expected_tabs);
+        fc_format(expected_tabs, sizeof expected_tabs, UI_WS_DELETE_TABS, 2);
         assert(has_label(expected_tabs));
-        assert(snprintf(expected_dirty, sizeof expected_dirty,
-                        T(&state, UI_WS_DELETE_TABS_DIRTY), 1) < (int)sizeof expected_dirty);
+        fc_format(expected_dirty, sizeof expected_dirty, UI_WS_DELETE_TABS_DIRTY, 1);
         assert(has_label(expected_dirty));
         click_rect(menu_label_rect(T(&state, UI_CANCEL)));
         assert(!state.ws_delete_open);
@@ -679,9 +677,8 @@ int main(int argc, char **argv) {
         choose_menu(T(&state, UI_WS_CTX_DELETE));
         assert(state.ws_delete_open);
         char file_desc[FC_PATH_CAP + 160];
-        assert(snprintf(file_desc, sizeof file_desc,
-                        T(&state, UI_WS_DELETE_FILE_DESC), "taken.c")
-               < (int)sizeof file_desc);
+        fc_format(file_desc, sizeof file_desc, UI_WS_DELETE_FILE_DESC, "taken.c");
+        assert(file_desc[0]);
         assert(has_label(file_desc));
         assert(!has_label(expected_tabs));
         click_rect(menu_label_rect(T(&state, UI_CANCEL)));

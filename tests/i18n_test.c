@@ -11,6 +11,28 @@ static const char *const partial_ja[UI_TEXT_COUNT] = {
     [UI_SAVE] = "保存",
 };
 
+/* 提取模板占位符全序列（含重复），如 "{0:d} 空格" → "0:d;"、
+   "{0}{0}" → "0;0;"。zh 与 en 表同键序列必须一致。 */
+static void placeholder_sig(const char *t, char *out, size_t cap) {
+    size_t o = 0;
+    out[0] = 0;
+    for (const char *p = t; *p; p++) {
+        int n = 0;
+        char piece[8];
+        if (p[0] == '{' && p[1] >= '0' && p[1] <= '7') {
+            if (p[2] == '}') n = snprintf(piece, sizeof piece, "%c;", p[1]);
+            else if (p[2] == ':' && p[3] == 'd' && p[4] == '}')
+                n = snprintf(piece, sizeof piece, "%c:d;", p[1]);
+            if (n > 0 && o + (size_t)n < cap) {
+                memcpy(out + o, piece, (size_t)n);
+                o += (size_t)n;
+                out[o] = 0;
+                p += (piece[1] == ':') ? 4 : 2;
+            }
+        }
+    }
+}
+
 int main(void) {
     /* 1. 内置两语言全量：任何键不得为 NULL／空串 */
     for (int key = 0; key < UI_TEXT_COUNT; key++) {
@@ -60,6 +82,56 @@ int main(void) {
     assert(!strcmp(fc_brand_title(), "Fangcun C/C++"));
     fc_bundle_activate(fc_bundle_builtin(UI_ZH_CN));
 
-    printf("PASS: i18n core (%d keys, completeness + fallback + brand)\n", UI_TEXT_COUNT);
+    /* 7. 两表占位符序列一致，且表内不得残留 printf 转换符 */
+    for (int key = 0; key < UI_TEXT_COUNT; key++) {
+        const char *z = ui_text(UI_ZH_CN, (ui_text_key)key);
+        const char *e = ui_text(UI_EN, (ui_text_key)key);
+        char sz[64], se[64];
+        placeholder_sig(z, sz, sizeof sz);
+        placeholder_sig(e, se, sizeof se);
+        assert(!strcmp(sz, se));
+        assert(!strstr(z, "%d") && !strstr(z, "%s"));
+        assert(!strstr(e, "%d") && !strstr(e, "%s"));
+    }
+
+    /* 8. fc_format：整数、字符串、双参数、复用与非法占位符 */
+    char buf[64];
+    assert(fc_format(buf, sizeof buf, UI_TOO_MANY_TABS, 12) == buf);
+    assert(!strcmp(buf, "打开的标签页过多（最多 12 个）"));
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_CURSOR_POS, 3, 47), "行 3, 列 47"));
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_PROJECT_CREATED, "demo"),
+                   "已创建项目 demo"));
+    fc_bundle_activate(fc_bundle_builtin(UI_EN));
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_INDENT_SPACES, 4), "4 spaces"));
+    fc_bundle_activate(fc_bundle_builtin(UI_ZH_CN));
+
+    /* 动态包验证复用与非法序列（{1} 先于 {0} 乱序 → 原样输出） */
+    static const char *const fmt_ja[UI_TEXT_COUNT] = {
+        [UI_FILE] = "ファイル{0}と{0}",           /* 复用同一字符串参数 */
+        [UI_SAVE] = "順不同{1}",                 /* 乱序首现 → 原样 */
+        [UI_BUILD_RUN] = "型不一致{0}{0:d}",     /* 复用改型 → 原样 */
+        [UI_HELP] = "数字{0:d}と{1}",            /* int 后接 string */
+    };
+    const fc_bundle fmtja = { "ja", "日本語", fmt_ja, 1 };
+    fc_bundle_activate(&fmtja);
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_FILE, "X"), "ファイルXとX"));
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_SAVE, "X"), "順不同{1}"));
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_BUILD_RUN, "Y"), "型不一致Y{0:d}"));
+    assert(!strcmp(fc_format(buf, sizeof buf, UI_HELP, 5, "z"), "数字5とz"));
+
+    /* 9. 截断：停在 UTF-8 序列中间时整段丢弃；cap=0 不写不崩 */
+    char tiny[6];
+    fc_format(tiny, sizeof tiny, UI_FILE, "很长的名字.c");
+    assert(!strcmp(tiny, "フ"));       /* 第 2 假名只剩 2/3 字节 → 整段丢弃 */
+    fc_format(tiny, sizeof tiny, UI_FILE, (const char *)NULL);
+    assert(!strcmp(tiny, "フ"));
+    fc_bundle_activate(fc_bundle_builtin(UI_EN));   /* "Project {0} created" */
+    fc_format(tiny, sizeof tiny, UI_PROJECT_CREATED, "demo_long_name");
+    assert(!strcmp(tiny, "Proje"));    /* 纯 ASCII 截到 5 字节 */
+    assert(fc_format(tiny, 0, UI_FILE, "x") == tiny);
+    fc_bundle_activate(fc_bundle_builtin(UI_ZH_CN));
+
+    printf("PASS: i18n core (%d keys, completeness + fallback + brand + format)\n",
+           UI_TEXT_COUNT);
     return 0;
 }

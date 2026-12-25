@@ -1,5 +1,7 @@
 #include "i18n.h"
+#include <stdarg.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 extern const char *const fc_i18n_zh[UI_TEXT_COUNT];
@@ -45,6 +47,67 @@ static ui_text_key result_key(fc_result result) {
 }
 
 const char *fc_result_text(fc_result result) { return fc_text(result_key(result)); }
+
+#define FC_FORMAT_MAX_ARGS 8
+
+const char *fc_format(char *out, size_t cap, ui_text_key key, ...) {
+    if (!out || !cap) return out ? out : "";
+    out[0] = 0;
+    const char *tpl = fc_text(key);
+    struct { int is_int; const char *s; int i; } slot[FC_FORMAT_MAX_ARGS];
+    unsigned char seen[FC_FORMAT_MAX_ARGS] = { 0 };
+    int next_expected = 0;
+    size_t o = 0;
+    va_list ap;
+    va_start(ap, key);
+    for (const char *p = tpl; *p;) {
+        const char *end = NULL;
+        int idx = -1, want_int = 0;
+        if (*p == '{' && p[1] >= '0' && p[1] < '0' + FC_FORMAT_MAX_ARGS) {
+            idx = p[1] - '0';
+            if (p[2] == '}') end = p + 3;
+            else if (p[2] == ':' && p[3] == 'd' && p[4] == '}') {
+                want_int = 1; end = p + 5;
+            }
+        }
+        if (!end || (!seen[idx] && idx > next_expected) ||
+            (seen[idx] && slot[idx].is_int != want_int)) {
+            if (o + 1 < cap) out[o++] = *p;   /* 非法或类型冲突：原样输出 */
+            p++;
+            continue;
+        }
+        if (!seen[idx]) {
+            seen[idx] = 1;
+            next_expected++;
+            slot[idx].is_int = want_int;
+            if (want_int) slot[idx].i = va_arg(ap, int);
+            else slot[idx].s = va_arg(ap, const char *);
+        }
+        char num[16];
+        const char *ins;
+        if (slot[idx].is_int) {
+            snprintf(num, sizeof num, "%d", slot[idx].i);
+            ins = num;
+        } else {
+            ins = slot[idx].s ? slot[idx].s : "";
+        }
+        for (; *ins && o + 1 < cap; ins++) out[o++] = *ins;
+        p = end;
+    }
+    va_end(ap);
+    /* 截断可能停在 UTF-8 序列中间：回找序列首字节，整段丢弃残缺序列。 */
+    if (o > 0) {
+        size_t i = o;
+        while (i > 0 && ((unsigned char)out[i - 1] & 0xC0) == 0x80) i--;
+        if (i > 0 && (unsigned char)out[i - 1] >= 0xC0) {
+            unsigned char lead = (unsigned char)out[i - 1];
+            size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+            if (o - (i - 1) < want) o = i - 1;
+        }
+    }
+    out[o] = 0;
+    return out;
+}
 
 const char *fc_brand_title(void) {
     return strncmp(active_bundle->code, "zh", 2) == 0 ?

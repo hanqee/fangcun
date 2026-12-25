@@ -29,6 +29,13 @@ void fc_bundle_activate(const fc_bundle *bundle);   /* NULL 保持当前活动�
 const fc_bundle *fc_bundle_active(void);
 
 const char *fc_text(ui_text_key key);               /* 活动语言 → en → "" */
+/* 占位格式化：取 fc_text(key) 模板填充参数到 out，返回 out。
+   模板语法：{N} 取第 N 个参数（字符串），{N:d} 取整数（十进制）。
+   参数为变长列表，按模板中索引首次出现顺序、自 0 连续升序给出；
+   同一索引可重复使用。非法占位符（越界、乱序首现、缺右括号）按
+   原文输出，绝不解释为 printf 转换——语言包文本因此不可注入格式串。
+   模板作者（含未来语言包）不得改动某索引的参数类型。 */
+const char *fc_format(char *out, size_t cap, ui_text_key key, ...);
 const char *fc_result_text(fc_result result);
 const char *fc_brand_title(void);                   /* 品牌文字，不参与翻译 */
 
