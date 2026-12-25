@@ -1,0 +1,39 @@
+#ifndef FANGCUN_I18N_H
+#define FANGCUN_I18N_H
+
+#include "single_file.h"
+
+/* 内置语言。取值即 fc_bundle_builtin() 的下标，与 config 中
+   ui_lang_names 的 "zh-CN" / "en" 一一对应（P3 起放宽为任意 locale code）。 */
+typedef enum { UI_ZH_CN = 0, UI_EN = 1 } ui_language;
+
+/* 界面文案键。唯一来源是 i18n_keys.inl，只追加不插入。 */
+typedef enum {
+#define X(id, zh_text) id,
+#include "i18n_keys.inl"
+#undef X
+    UI_TEXT_COUNT
+} ui_text_key;
+
+/* 一种语言的文案表。table 长 UI_TEXT_COUNT，NULL 项表示未译，
+   fc_text 沿回退链落到 base（英语）表。dynamic 预留给语言包层。 */
+typedef struct {
+    const char *code;
+    const char *native_name;
+    const char *const *table;
+    int dynamic;
+} fc_bundle;
+
+const fc_bundle *fc_bundle_builtin(int index);      /* 越界返回 NULL */
+void fc_bundle_activate(const fc_bundle *bundle);   /* NULL 保持当前活动语言 */
+const fc_bundle *fc_bundle_active(void);
+
+const char *fc_text(ui_text_key key);               /* 活动语言 → en → "" */
+const char *fc_result_text(fc_result result);
+const char *fc_brand_title(void);                   /* 品牌文字，不参与翻译 */
+
+/* 兼容入口：按内置语言直接查表（既有测试与个别调用点使用）。 */
+const char *ui_text(ui_language language, ui_text_key key);
+const char *ui_result_text(ui_language language, fc_result result);
+
+#endif

@@ -79,7 +79,7 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/i18n.h src/i18n_keys.inl src/project.h src/font_support.h src/shortcuts.h src/toolchain.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
 $(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
@@ -94,8 +94,17 @@ $(BUILD)/process.o: src/process.c src/process.h src/single_file.h src/log.h | $(
 $(BUILD)/log.o: src/log.c src/log.h src/process.h src/toolchain.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/log.c -o $@
 
-$(BUILD)/ui_settings.o: src/log.h src/ui_settings.c src/ui_settings.h src/single_file.h src/toolchain.h third_party/cjson/cJSON.h | $(BUILD)
+$(BUILD)/ui_settings.o: src/log.h src/ui_settings.c src/ui_settings.h src/i18n.h src/i18n_keys.inl src/single_file.h src/toolchain.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/ui_settings.c -o $@
+
+$(BUILD)/i18n.o: src/i18n.c src/i18n.h src/i18n_keys.inl src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/i18n.c -o $@
+
+$(BUILD)/i18n_zh.o: src/i18n_zh.c src/i18n.h src/i18n_keys.inl src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/i18n_zh.c -o $@
+
+$(BUILD)/i18n_en.o: src/i18n_en.c src/i18n.h src/i18n_keys.inl src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/i18n_en.c -o $@
 
 $(BUILD)/font_support.o: src/log.h src/font_support.c src/font_support.h src/single_file.h src/toolchain.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/font_support.c -o $@
@@ -145,7 +154,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:

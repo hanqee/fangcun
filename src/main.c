@@ -170,7 +170,7 @@ typedef struct {
     int wrap_view;               /* View-menu soft wrap override: -1 follows settings */
 } app_state;
 
-#define T(a, key) ui_text((a)->preferences.language, (key))
+#define T(a, key) fc_text(key)
 
 static int wrap_active(const app_state *a) {
     return a->wrap_view >= 0 ? a->wrap_view : a->preferences.soft_wrap;
@@ -253,7 +253,7 @@ static void about_clicked(app_state *a) {
 
 static void about_dialog(cui_ctx *ui, app_state *a) {
     cui_dialog(ui, T(a, UI_ABOUT), &a->about_open, .width = 420) {
-        const char *brand = a->preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++";
+        const char *brand = fc_brand_title();
         if (cui_button(ui, brand, .variant = CUI_BUTTON_LINK, .size = CUI_SIZE_LG))
             about_clicked(a);
         cui_text(ui, T(a, UI_ABOUT_MESSAGE), .size = 13);
@@ -272,9 +272,10 @@ static void about_dialog(cui_ctx *ui, app_state *a) {
 
 static void change_language(app_state *a, ui_language language) {
     a->preferences.language = language;
-    cui_app_set_title(NULL, language == UI_EN ? "Fangcun C/C++" : "方寸C/C++");
+    fc_bundle_activate(fc_bundle_builtin(language));
+    cui_app_set_title(NULL, fc_brand_title());
     if (a->has_result_message)
-        snprintf(a->message, sizeof a->message, "%s", ui_result_text(language, a->last_result));
+        snprintf(a->message, sizeof a->message, "%s", fc_result_text(a->last_result));
     else if (a->message[0] && a->last_message_key != UI_TEXT_COUNT) {
         if (a->last_message_key == UI_TOO_MANY_TABS)
             snprintf(a->message, sizeof a->message, T(a, UI_TOO_MANY_TABS), MAX_TABS);
@@ -298,6 +299,7 @@ static const char *base_name(const char *path) {
 }
 
 static const char *tab_name(const app_state *a, const editor_tab *tab) {
+    (void)a;
     return tab->doc.has_path ? base_name(tab->doc.path) :
         T(a, tab->doc.language == FC_C ? UI_UNTITLED_C :
           tab->doc.language == FC_CPP ? UI_UNTITLED_CPP : UI_UNTITLED_MD);
@@ -327,7 +329,7 @@ static void status(app_state *a, fc_result result) {
     a->last_result = result;
     a->last_message_key = UI_TEXT_COUNT;
     a->has_result_message = true;
-    snprintf(a->message, sizeof a->message, "%s", ui_result_text(a->preferences.language, result));
+    snprintf(a->message, sizeof a->message, "%s", fc_result_text(result));
 }
 
 static void message_text(app_state *a, ui_text_key key) {
@@ -1613,6 +1615,7 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
 }
 
 static void draw_empty_editor(cui_ctx *ui, const app_state *a) {
+    (void)a;
     cui_column(ui, .id = "empty-editor", .width = CUI_FILL, .height = CUI_FILL,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         cui_secondary(ui, T(a, UI_EMPTY_EDITOR));
@@ -2707,7 +2710,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
                 cui_icon(ui, CUI_ICON_CODE, 26.0f, CUI_COLOR_ACCENT);
                 cui_column(ui, .gap = 0) {
-                    cui_heading(ui, a->preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++", 3);
+                    cui_heading(ui, fc_brand_title(), 3);
                     cui_muted(ui, T(a, UI_WELCOME_TAGLINE));
                 }
             }
@@ -3150,6 +3153,7 @@ static int fangcun_main(void) {
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
     if (state.preferences_ready)
         state.preferences_ready = ui_load_settings_migrating(state.preferences_path, &state.preferences);
+    fc_bundle_activate(fc_bundle_builtin(state.preferences.language));
     /* Diagnostic log: developer mode setting plus environment overrides. */
     log_apply(&state);
     FC_LOGI("app", "start");
@@ -3191,7 +3195,7 @@ static int fangcun_main(void) {
         cui_window_placement wpl;
         compute_window_geometry(&wpl, 960, 640, 640, 420);
         cui_app *wapp = cui_app_create(&(cui_app_desc){
-            .title = state.preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++",
+            .title = fc_brand_title(),
             .placement = &wpl,
             .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
             .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -3221,7 +3225,7 @@ static int fangcun_main(void) {
     compute_window_geometry(&placement, 1200, 780, 800, 500);
 
     app = cui_app_create(&(cui_app_desc){
-        .title = state.preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++",
+        .title = fc_brand_title(),
         .placement = &placement,
         .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
         .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -3247,7 +3251,7 @@ static int fangcun_main(void) {
             if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
 #endif
             cui_app *new_app = cui_app_create(&(cui_app_desc){
-                .title = state.preferences.language == UI_EN ? "Fangcun C/C++" : "方寸C/C++",
+                .title = fc_brand_title(),
                 .placement = &placement,
                 .follow_system_theme = state.preferences.theme == UI_THEME_SYSTEM,
                 .theme = state.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
