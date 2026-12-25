@@ -27,6 +27,13 @@ fc_result fc_ws_create_folder(const char *root, const char *parent, const char *
                               char *out_path, size_t out_cap);
 fc_result fc_ws_rename(const char *root, const char *path, const char *new_name,
                        char *out_path, size_t out_cap);
+/* 把 path 条目移动到目录 dest_dir 下（保持名称）。成功时 out_path 写回新完整
+   路径。语义：源父目录与 dest_dir 相同视为无操作成功；dest_dir 下已有同名条目
+   返回 FC_CONFLICT 且不移动；目录移入自身子目录返回 FC_INVALID；源或目标经符号
+   链接逃逸出工作区返回 FC_INVALID（不跟随链接）。POSIX 用 renameat 原子改名，
+   跨卷（EXDEV）返回 FC_IO 不做复制回退；Windows 用 MoveFileExW 允许跨卷复制。 */
+fc_result fc_ws_move(const char *root, const char *path, const char *dest_dir,
+                     char *out_path, size_t out_cap);
 fc_result fc_ws_delete(const char *root, const char *path);
 fc_result fc_ws_reveal(const char *path, bool open_directory);
 

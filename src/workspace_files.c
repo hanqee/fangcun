@@ -311,6 +311,59 @@ done_rename:
     return r;
 }
 
+static fc_result ws_move_win(const char *root, const char *path, const char *dest_dir,
+                             char *out_path, size_t out_cap) {
+    char parent[FC_PATH_CAP], base[FC_PATH_CAP], built[FC_PATH_CAP];
+    if (!ws_split_path(path, parent, sizeof parent, base, sizeof base)) return FC_INVALID;
+    if (!ws_join_child(dest_dir, base, built, sizeof built)) return FC_INVALID;
+    if (!out_path || out_cap == 0 || strlen(built) >= out_cap) return FC_INVALID;
+    wchar_t root_final[FC_PATH_CAP], parent_final[FC_PATH_CAP], dest_final[FC_PATH_CAP];
+    wchar_t *src_final = NULL, *base_w = NULL;
+    wchar_t old_w[FC_PATH_CAP], new_w[FC_PATH_CAP];
+    fc_result r = FC_INVALID;
+    if (!ws_parent_wide(root, parent, root_final, parent_final, FC_PATH_CAP)) goto done_move;
+    if (!ws_parent_wide(root, dest_dir, root_final, dest_final, FC_PATH_CAP)) goto done_move;
+    src_final = malloc(FC_PATH_CAP * sizeof(wchar_t));
+    if (!src_final) { r = FC_IO; goto done_move; }
+    if (!ws_final_wide(path, src_final, FC_PATH_CAP)) { r = FC_IO; goto done_move; }
+    if (!ws_wide_within(root_final, src_final) ||
+        _wcsicmp(root_final, src_final) == 0) {
+        r = FC_INVALID;
+        goto done_move;
+    }
+    base_w = fc_wide(base);
+    if (!base_w) goto done_move;
+    if (!ws_join_wide_child(parent_final, base_w, old_w, FC_PATH_CAP) ||
+        !ws_join_wide_child(dest_final, base_w, new_w, FC_PATH_CAP))
+        goto done_move;
+    DWORD src_attrs = 0;
+    if (!ws_attrs_w(old_w, &src_attrs)) { r = FC_IO; goto done_move; }
+    if (_wcsicmp(parent_final, dest_final) == 0) {
+        snprintf(out_path, out_cap, "%s", built);   /* 同目录移动视为无操作 */
+        r = FC_OK;
+        goto done_move;
+    }
+    if ((src_attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+        (_wcsicmp(src_final, dest_final) == 0 || ws_wide_within(src_final, dest_final))) {
+        r = FC_INVALID;                              /* 目录不能移入自身子目录 */
+        goto done_move;
+    }
+    DWORD dst_attrs = 0;
+    if (ws_attrs_w(new_w, &dst_attrs)) { r = FC_CONFLICT; goto done_move; }
+    /* MOVEFILE_COPY_ALLOWED：跨卷时系统复制后删除源，不同于改名的同卷限制。 */
+    if (!MoveFileExW(old_w, new_w, MOVEFILE_COPY_ALLOWED)) {
+        DWORD err = GetLastError();
+        r = (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) ? FC_CONFLICT : FC_IO;
+        goto done_move;
+    }
+    snprintf(out_path, out_cap, "%s", built);
+    r = FC_OK;
+done_move:
+    free(base_w);
+    free(src_final);
+    return r;
+}
+
 static fc_result ws_delete_win(const char *root, const char *path) {
     char parent[FC_PATH_CAP], base[FC_PATH_CAP];
     if (!ws_split_path(path, parent, sizeof parent, base, sizeof base)) return FC_INVALID;
@@ -428,6 +481,48 @@ static fc_result ws_rename_posix(const char *root, const char *path, const char 
     return r;
 }
 
+static fc_result ws_move_posix(const char *root, const char *path, const char *dest_dir,
+                               char *out_path, size_t out_cap) {
+    char parent[FC_PATH_CAP], base[FC_PATH_CAP], built[FC_PATH_CAP];
+    if (!ws_split_path(path, parent, sizeof parent, base, sizeof base)) return FC_INVALID;
+    if (!ws_join_child(dest_dir, base, built, sizeof built)) return FC_INVALID;
+    if (!out_path || out_cap == 0 || strlen(built) >= out_cap) return FC_INVALID;
+    char root_real[FC_PATH_CAP], parent_real[FC_PATH_CAP], src_real[FC_PATH_CAP];
+    if (!ws_resolve_parent(root, parent, root_real, parent_real, FC_PATH_CAP))
+        return FC_INVALID;
+    /* 拒绝指向工作区外的符号链接；链接项本身仍可移动。 */
+    if (!ws_canonical(path, src_real, sizeof src_real, false)) return FC_IO;
+    if (!ws_within_root(root_real, src_real) || !strcmp(root_real, src_real))
+        return FC_INVALID;
+    char dest_real[FC_PATH_CAP];
+    if (!ws_canonical(dest_dir, dest_real, sizeof dest_real, true)) return FC_INVALID;
+    if (!ws_within_root(root_real, dest_real) || !strcmp(dest_real, src_real))
+        return FC_INVALID;
+    int srcfd = open(parent, O_RDONLY | O_DIRECTORY);
+    if (srcfd < 0) return FC_IO;
+    int dstfd = open(dest_dir, O_RDONLY | O_DIRECTORY);
+    if (dstfd < 0) { close(srcfd); return FC_IO; }
+    struct stat src_st, dst_st;
+    fc_result r = FC_OK;
+    if (fstatat(srcfd, base, &src_st, AT_SYMLINK_NOFOLLOW) != 0) {
+        r = FC_IO;
+    } else if (!strcmp(parent_real, dest_real)) {
+        r = FC_OK;                                   /* 同目录移动视为无操作 */
+    } else if (S_ISDIR(src_st.st_mode) && ws_within_root(src_real, dest_real)) {
+        r = FC_INVALID;                              /* 目录不能移入自身子目录 */
+    } else if (fstatat(dstfd, base, &dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
+        r = FC_CONFLICT;                             /* 目标目录已有同名条目 */
+    } else if (renameat(srcfd, base, dstfd, base) != 0) {
+        int err = errno;
+        /* EXDEV（跨卷）按 FC_IO 报告，不做复制回退。 */
+        r = (err == EEXIST || err == ENOTEMPTY) ? FC_CONFLICT : FC_IO;
+    }
+    close(srcfd);
+    close(dstfd);
+    if (r == FC_OK) snprintf(out_path, out_cap, "%s", built);
+    return r;
+}
+
 static fc_result ws_remove_entry(int parent_fd, const char *name, int depth) {
     if (depth > 256) return FC_IO;
     struct stat st;
@@ -517,6 +612,17 @@ fc_result fc_ws_rename(const char *root, const char *path, const char *new_name,
     return ws_rename_win(root, path, new_name, out_path, out_cap);
 #else
     return ws_rename_posix(root, path, new_name, out_path, out_cap);
+#endif
+}
+
+fc_result fc_ws_move(const char *root, const char *path, const char *dest_dir,
+                     char *out_path, size_t out_cap) {
+    if (!root || !root[0] || !path || !path[0] || !dest_dir || !dest_dir[0])
+        return FC_INVALID;
+#ifdef _WIN32
+    return ws_move_win(root, path, dest_dir, out_path, out_cap);
+#else
+    return ws_move_posix(root, path, dest_dir, out_path, out_cap);
 #endif
 }
 
