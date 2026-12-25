@@ -1,6 +1,6 @@
 # 任务：修复选项页文件选择器叠层难关闭、工具链浏览改选目录、提交记录面板致状态栏错位
 
-状态：已实现并通过本机验证，待 Win11 实机复测（22:51 包）
+状态：已实现并通过本机验证，待 Win11 实机复测（12-25 11:04 包，含浏览按钮 ID 冲突修复）
 
 ## 目标、范围与验收条件
 
@@ -36,7 +36,7 @@
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
-| `src/main.c` | fc_file_dialog 重入保护；fc_browse_tool_dir 目录式浏览；11 处调用点收口；git_init 关框；git-log-panel 块内 return 修复与 CUI_PX 修正 | 已验证（macOS headless），待 Win11 复测 |
+| `src/main.c` | fc_file_dialog 重入保护；fc_browse_tool_dir 目录式浏览；11 处调用点收口；git_init 关框；git-log-panel 块内 return 修复与 CUI_PX 修正；工具链页 3 处浏览按钮 cui_push_id 作用域隔离 | 已验证（macOS headless），待 Win11 复测 |
 | `tests/statusbar_gitlog_test.c` | 提交记录面板下状态栏贴底回归测试（含反向对照） | 已通过 |
 | `dist/fangcun-win.zip` | 22:51 复测包 | 已产出 |
 | `tasks/0065-file-dialog-stacking-and-dir-browse.md` | 本记录 | 已更新 |
@@ -51,6 +51,15 @@
 - c6e47eb fix(ui): 修复文件选择器叠层、初始化仓库关框与提交记录面板状态栏错位（src/main.c 对话框/面板 hunk＋tests/statusbar_gitlog_test.c＋本记录）
 - 工具链页 UI 部分（fc_browse_tool_dir 调用点、目录式选项页）与并发会话的 3e8d12c（ui_settings/文案）合并收尾于 e5480f1 feat(toolchain)
 - 已随 8496b0d..e5480f1 推送 origin/gitee/gitcode 三远端（2026-12-24 23:33）
+
+## 追加修复：同名浏览按钮 ID 冲突致一次点击弹多层选择器（0065 复测回归）
+
+- 现象（Win11 复测 08:41 包）：工具链页每个"浏览"按钮一次点击弹 3 层原生选择器，确认/取消需各点 3 次。
+- 根因（headless 复现锁定，非帧循环重入、非 mpressed 残留）：CUI 按钮 id＝`cui_make_id(文案, 当前作用域)`，而 `cui_box_begin/cui_dialog_begin` 只为容器节点自身生成 id、不向 ID 栈压作用域（`cui__seed` 仅取最近的 `cui_push_id`）。工具链页三个"浏览"按钮（编译器目录/CMake/Git）文案同取 `T(&state, UI_BROWSE)` → 同帧渲染时共享同一 id；`cui__interact` 的 `hovered = ui->hot == id` 按 id 而非矩形比较，一次点击让三个按钮同时判为 hover/press，释放时各自触发选择器。0065 的 `fc_file_dialog` 重入守卫只拦嵌套调用，拦不住同帧多按钮顺序触发。
+- 复现证据：`/tmp/fc_browse_geom.c`（headless，`cui_app_file_dialog` 桩计数）打开选项页→工具链，模拟单击编译器目录"浏览"：修复前 `dialog_calls=2`（该场景 CMake＝自动、按钮未渲染，页面仅 2 个浏览按钮；与实机 CMake＝手动输入时 3 按钮＝3 层吻合）；两按钮矩形 (918,341) 与 (918,617) 不重叠，排除命中区重叠假说。
+- 修复：main.c 工具链页 3 处浏览按钮各包一对 `cui_push_id(ui, "browse-compiler-dir"/"browse-cmake"/"browse-git")` … `cui_pop_id(ui)`，按钮判定结果先存局部 bool 再走原分支。未改 third_party/cui。
+- 验证：`/tmp/fc_browse_geom` 复跑 `dialog_calls=1`；`make` 通过；10 个 headless 回归测试（statusbar_gitlog、main_layout、startup_last_project、workspace_state_flow、panel_close_id、dialog_layout、workspace_refresh、workspace_context_menu、workspace_tabs、md_preview）全部 PASS；`make package-win` 出 11:04 包。
+- 已知同类风险（本次未改）：close-all/close-folder 两个对话框各有同名"全部保存并关闭"按钮，仅在两对话框同开时才会互相误触，正常流程互斥。
 
 ## 外部参考（如适用）
 

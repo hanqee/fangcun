@@ -3970,7 +3970,13 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_input(ui, "dialog-compiler-root", state.dialog_compiler_root,
                                           sizeof state.dialog_compiler_root, .size = 13.0f,
                                           .width = CUI_FILL, .placeholder = "C:\\mingw64");
-                                if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM)) {
+                                /* CUI 按钮 id＝hash(文案,作用域)，容器与对话框不压作用域：
+                                   同页三个「浏览」同文案同 id，一次点击会全部触发（选择器
+                                   叠三层的根因）。每个按钮单独压一层作用域。 */
+                                cui_push_id(ui, "browse-compiler-dir");
+                                bool browse_compiler = cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM);
+                                cui_pop_id(ui);
+                                if (browse_compiler) {
                                     char picked[FC_PATH_CAP];
                                     if (fc_file_dialog(&(cui_file_dialog_opts){
                                             .kind = CUI_FILE_FOLDER,
@@ -4031,7 +4037,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_row(ui, .id = "manual-cmake", .gap = 6, .width = CUI_FILL) {
                                     cui_input(ui, "dialog-cmake", state.dialog_cmake, sizeof state.dialog_cmake,
                                               .size = 13.0f, .width = CUI_FILL, .placeholder = "cmake");
-                                    if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM))
+                                    cui_push_id(ui, "browse-cmake");
+                                    bool browse_cmake = cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM);
+                                    cui_pop_id(ui);
+                                    if (browse_cmake)
                                         fc_browse_tool_dir(T(&state, UI_PICK_CMAKE),
                                                            (const char *[]){ "cmake" }, 1,
                                                            state.dialog_cmake, sizeof state.dialog_cmake);
@@ -4059,7 +4068,10 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                 cui_input(ui, "dialog-git", state.dialog_git, sizeof state.dialog_git,
                                           .size = 13.0f, .width = CUI_FILL,
                                           .placeholder = T(&state, UI_GIT_AUTO_HINT));
-                                if (cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM))
+                                cui_push_id(ui, "browse-git");
+                                bool browse_git = cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM);
+                                cui_pop_id(ui);
+                                if (browse_git)
                                     fc_browse_tool_dir(T(&state, UI_GIT_PICK_GIT),
                                                        (const char *[]){ "git" }, 1,
                                                        state.dialog_git, sizeof state.dialog_git);
