@@ -85,17 +85,34 @@ static void click_rect(cui_rect r) {
 static void check(int visible, int output, int zoom, float w, float h) {
     cui_set_viewport(ui, w, h, 1);
     state.project_panel_visible = visible != 0;
-    state.output_visible = output != 0;
+    state.bottom_visible = output != 0;
     state.text_zoom_step = zoom;
     for (int i = 0; i < 4; i++) frame();
     assert(stripe_rect().w == 48);
     cui_rect tab = tab_rect(), marker;
     assert(tab.x > (visible ? 200 : 48));
     assert(tab.x + tab.w <= w + 1);
+    /* 0069：编辑区与标签条直角化——标签按钮与代码编辑器外框四角半径均为 0 */
+    {
+        char label[FC_PATH_CAP + 8];
+        snprintf(label, sizeof label, "%s *", tab_name(&state, state.tabs[0]));
+        cui_push_id_int(ui, (int)state.tabs[0]->id);   /* 与 draw_frame / draw_editor 的同款作用域 */
+        cui_id want_tab = cui_make_id(ui, label), want_ed = cui_make_id(ui, "source");
+        cui_pop_id(ui);
+        int seen_tab = 0, seen_ed = 0;
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            int *square = n->id == want_tab ? &seen_tab : n->id == want_ed ? &seen_ed : NULL;
+            if (!square) continue;
+            assert(!n->radius.tl && !n->radius.tr && !n->radius.br && !n->radius.bl);
+            *square = 1;
+        }
+        assert(seen_tab && seen_ed);
+    }
     assert(rect_for_text(T(&state, UI_NO_FOLDER), &marker) == (visible != 0));
     if (visible) assert(marker.x >= 48 && marker.x < tab.x);
     assert(state.count == 1 && state.active == 0 && state.tabs[0]->doc.dirty);
-    assert(state.output_visible == (output != 0));
+    assert(state.bottom_visible == (output != 0));
     if (output) {
         assert(rect_for_text(T(&state, UI_BUILD_TAB), &marker));
         assert(marker.y > tab.y && marker.y + marker.h < h);

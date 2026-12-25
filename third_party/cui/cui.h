@@ -840,6 +840,7 @@ typedef struct cui_button_opts {
     const char *shortcut;      /* shown as a hint in the tooltip, e.g. "Ctrl S" */
     cui_size width;
     cui_color color;           /* text and icon color, e.g. CUI_COLOR_ACCENT for a toggled icon */
+    bool square_corners;       /* Fangcun patch: pure right angles instead of the theme's control radius */
 } cui_button_opts;
 
 CUI_API bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *opts);
@@ -2046,6 +2047,7 @@ typedef struct cui_code_editor_opts {
     const char *placeholder;   /* shown while the text is empty */
     const cui_text_mark *marks;   /* ranges to highlight (search results, regex matches), sorted by start */
     int mark_count;            /* number of `marks` */
+    bool square_corners;       /* Fangcun patch: pure right angles instead of the theme's control radius */
 } cui_code_editor_opts;
 typedef struct cui_code_editor_result {
     bool changed;              /* the text changed this frame */

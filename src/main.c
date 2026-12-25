@@ -1626,7 +1626,8 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .use_tabs = a->preferences.use_tabs != 0,
         .wrap = wrap_active(a) != 0,
         .auto_close = a->preferences.auto_close_brackets != 0,
-        .no_line_numbers = !a->preferences.show_line_numbers);
+        .no_line_numbers = !a->preferences.show_line_numbers,
+        .square_corners = true);
     if (edit.changed) tab->doc.dirty = 1;
     if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
     a->editor_line = edit.line;
@@ -3505,6 +3506,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                  tab->doc.dirty ? " *" : "");
                         if (cui_button(ui, label, .size = CUI_SIZE_SM,
                                        .variant = CUI_BUTTON_GHOST, .selected = i == state.active,
+                                       .square_corners = true,
                                        .icon = CUI_ICON_FILE, .icon_right = CUI_ICON_X,
                                        .tooltip = tab->doc.has_path ? tab->doc.path : T(&state, UI_UNSAVED_FILE))) {
                             cui_rect r = cui_last_rect(ui);
@@ -3517,7 +3519,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     editor_tab *active_tab = current(&state);
                     if (active_tab && active_tab->doc.language == FC_MD) {
                         if (cui_button(ui, T(&state, UI_MD_PREVIEW), .size = CUI_SIZE_SM,
-                                       .variant = CUI_BUTTON_GHOST,
+                                       .variant = CUI_BUTTON_GHOST, .square_corners = true,
                                        .selected = active_tab->md_preview,
                                        .tooltip = T(&state, UI_MD_PREVIEW))) {
                             set_md_preview(&state, active_tab, !active_tab->md_preview);

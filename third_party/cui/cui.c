@@ -23596,7 +23596,7 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     on->w = o->width.kind ? o->width : CUI_FILL;
     on->h = o->height < 0 ? CUI_FILL : CUI_PX(f.height);
     on->min_h = 80;
-    on->radius = CUI_CORNERS(ui->theme.radius_control);
+    on->radius = CUI_CORNERS(o->square_corners ? 0.0f : ui->theme.radius_control);
     cui_color bg = dark ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
     on->bg = bg;   /* the code block's surface */
     on->border = 1;
@@ -74584,7 +74584,7 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     if (o->full_width) { n->w = CUI_FILL; n->self_align = CUI_ALIGN_STRETCH; }
     else if (o->width.kind != CUI_SIZE_FIT) n->w = o->width;
     else n->self_align = CUI__ALIGN_NOSTRETCH;
-    float rad = CUI_MIN(ui->theme.radius_control, h * 0.5f);
+    float rad = o->square_corners ? 0.0f : CUI_MIN(ui->theme.radius_control, h * 0.5f);
     n->radius = CUI_CORNERS(rad);
     cui_color bg = cui_mix(col.bg, col.bg_hover, st->hover);
     if (r.pressed) bg = col.bg_press;
