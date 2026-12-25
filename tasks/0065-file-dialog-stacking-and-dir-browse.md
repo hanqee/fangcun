@@ -60,6 +60,7 @@
 - 修复：main.c 工具链页 3 处浏览按钮各包一对 `cui_push_id(ui, "browse-compiler-dir"/"browse-cmake"/"browse-git")` … `cui_pop_id(ui)`，按钮判定结果先存局部 bool 再走原分支。未改 third_party/cui。
 - 验证：`/tmp/fc_browse_geom` 复跑 `dialog_calls=1`；`make` 通过；10 个 headless 回归测试（statusbar_gitlog、main_layout、startup_last_project、workspace_state_flow、panel_close_id、dialog_layout、workspace_refresh、workspace_context_menu、workspace_tabs、md_preview）全部 PASS；`make package-win` 出 11:04 包。
 - 已知同类风险（本次未改）：close-all/close-folder 两个对话框各有同名"全部保存并关闭"按钮，仅在两对话框同开时才会互相误触，正常流程互斥。
+- 追加修复已提交为 ac34633 fix(toolchain) 并推送 origin/gitee/gitcode（caf64d2..a2e3bd9），Win11 11:04 包复测结论待回填。
 
 ## 外部参考（如适用）
 

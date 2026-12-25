@@ -18,6 +18,7 @@
 - 2026-12-25：定位圆角来源。标签按钮圆角在 `cui__button_impl`（cui.c:74587，`MIN(radius_control, h*0.5)`）；代码编辑器外框在 `cui__code_editor_ex_body`（cui.c:23599，`radius_control`）。两者均无实例级 radius 参数，主题层调整会波及全局，故采用逐实例本地补丁（延续 third_party/cui 既有补丁做法，见其 README.md）。
 - 补丁采用 `bool square_corners` 开关而非 radius 数值：CUI 惯例中 opts 结构整体 memset 清零、0 表示“跟随默认”，数值字段无法区分“未设置”与“显式直角”，布尔开关语义唯一。
 - 编辑器内 Ctrl+F 查找条的输入框/按钮仍走主题圆角，属编辑区内部控件，本次不动，待观察整体效果后决定。
+- 2026-12-25：用户目视确认效果后提交。直角化按 hunk 拆分独立成组 fa3b244 feat(ui)，与同日 ac34633（0065 追加）、b0c00f9（0068）、a2e3bd9（0067）一并推送 origin/gitee/gitcode 三远端（caf64d2..a2e3bd9），三处均成功。
 
 ## 产物清单
 
