@@ -24,8 +24,9 @@ typedef struct {
 } fc_ws_folder;
 
 typedef struct {
-    float sidebar_ratio, editor_ratio, bottom_ratio, agent_ratio, md_ratio;
-    bool output_visible, project_panel_visible, agent_panel_visible;
+    float sidebar_ratio, bottom_ratio, agent_ratio, md_ratio;
+    bool bottom_visible, project_panel_visible, agent_panel_visible;
+    int bottom_tab; /* 底部工具窗口标签：0=构建输出, 1=运行输出, 2=提交记录 */
     bool ignore_asked; /* 用户已就 .fangcun/ 与 .gitignore 做过选择 */
     fc_ws_tab tabs[FC_WS_TAB_MAX];
     int tab_count, active;

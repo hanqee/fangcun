@@ -56,7 +56,7 @@ int main(void) {
     /* 默认值与缺文件回退 */
     fc_ws_state s;
     fc_ws_default(&s);
-    assert(s.sidebar_ratio == 0.22f && s.editor_ratio == 0.72f);
+    assert(s.sidebar_ratio == 0.22f);
     assert(s.bottom_ratio == 0.68f && s.agent_ratio == 0.70f && s.md_ratio == 0.5f);
     assert(s.active == -1 && !s.tab_count && !s.folder_count);
     fc_ws_state l;
@@ -67,7 +67,8 @@ int main(void) {
     fc_ws_default(&s);
     s.sidebar_ratio = 0.31f;
     s.md_ratio = 0.44f;
-    s.output_visible = true;
+    s.bottom_visible = true;
+    s.bottom_tab = 2;
     s.agent_panel_visible = true;
     s.ignore_asked = true;
     snprintf(s.tabs[0].path, FC_PATH_CAP, "src/main.c");
@@ -85,8 +86,9 @@ int main(void) {
     assert(!strcmp(l.tabs[1].path, "/outside/notes.md") && l.tabs[1].md_preview);
     assert(l.active == 1);
     assert(l.sidebar_ratio == 0.31f && l.md_ratio == 0.44f);
-    assert(l.editor_ratio == 0.72f); /* 未改字段保持原值 */
-    assert(l.output_visible && l.agent_panel_visible && !l.project_panel_visible);
+    assert(l.agent_ratio == 0.70f); /* 未改字段保持原值 */
+    assert(l.bottom_visible && l.bottom_tab == 2);
+    assert(l.agent_panel_visible && !l.project_panel_visible);
     assert(l.ignore_asked);
     assert(l.folder_count == 1 && l.folders[0].open);
 
@@ -96,11 +98,11 @@ int main(void) {
     assert(l.sidebar_ratio == 0.22f && l.tab_count == 0);
 
     /* ratio 越界整项回默认，合法项保留 */
-    seed_json("{\"version\":1,\"layout\":{\"sidebar\":1.5,\"editor\":0.4,"
+    seed_json("{\"version\":1,\"layout\":{\"sidebar\":1.5,"
               "\"bottom\":\"x\",\"agent\":0.01,\"md\":0.5},\"tabs\":[],\"active\":-1}");
     assert(fc_ws_load(tmp, &l));
     assert(l.sidebar_ratio == 0.22f);
-    assert(l.editor_ratio == 0.4f);
+    assert(l.md_ratio == 0.5f);
     assert(l.bottom_ratio == 0.68f); /* 非数字回默认 */
     assert(l.agent_ratio == 0.70f);  /* 低于下限回默认 */
 

@@ -1,5 +1,5 @@
-/* 复现：打开底部 Git 提交记录面板后，状态栏内容漂离视口底部。
-   与 main_layout_test 同一套路：headless CUI + 真实 draw_frame。 */
+/* 复现：打开底部面板（现为构建输出／运行输出／提交记录统一的工具窗口）后，
+   状态栏内容漂离视口底部。与 main_layout_test 同一套路：headless CUI ＋ 真实 draw_frame。 */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
 cui_app *cui_app_create(const cui_app_desc *d) { (void)d; return NULL; }
@@ -48,6 +48,13 @@ static void check_statusbar_pinned(const char *tag) {
     assert(r.y + r.h >= vh - 2 && "status bar drifted up");
 }
 
+/* 底部工具窗口的标签栏里是否出现了某个标签文案。 */
+static bool has_bottom_tab(const char *text) {
+    for (int i = 0; i < ui->node_count; i++)
+        if (ui->nodes[i].text && !strcmp(ui->nodes[i].text, text)) return true;
+    return false;
+}
+
 int main(void) {
     cui_ctx_desc d = {0};
     ui = cui_create(&d);
@@ -57,30 +64,38 @@ int main(void) {
     state.preferences = ui_default_settings();
     state.last_message_key = UI_TEXT_COUNT;
     state.sidebar_ratio = 0.22f;
-    state.editor_ratio = 0.72f;
     state.agent_ratio = 0.70f;
     state.bottom_ratio = 0.68f;
     new_file(&state, FC_CPP);
     snprintf(state.workspace, sizeof state.workspace, "%s", "/tmp/fc_statusbar_ws");
     state.git_state.is_repo = true;
-    state.git_log_visible = true;
-    state.output_visible = true;
+    state.bottom_visible = true;
+    state.bottom_tab = 2;
     state.project_panel_visible = false;
     state.agent_panel_visible = true;
     cui_set_viewport(ui, vw, vh, 1);
-    check_statusbar_pinned("git log open, panel closed");
+    check_statusbar_pinned("bottom panel on commit log");
+    /* 统一后：同一个底部窗口内并列三个标签，切换标签不改变窗口占位。 */
+    assert(has_bottom_tab(T(&state, UI_BUILD_TAB)));
+    assert(has_bottom_tab(T(&state, UI_RUN_TAB)));
+    assert(has_bottom_tab(T(&state, UI_GIT_LOG_PANEL)));
 
-    /* 对照：关闭提交记录面板应始终正常 */
-    state.git_log_visible = false;
-    check_statusbar_pinned("git log closed");
+    /* 切到构建输出标签：状态栏仍贴底。 */
+    state.bottom_tab = 0;
+    check_statusbar_pinned("bottom panel on build output");
+
+    /* 对照：关闭底部窗口应始终正常 */
+    state.bottom_visible = false;
+    check_statusbar_pinned("bottom panel closed");
 
     /* 小视口同样检查 */
-    state.git_log_visible = true;
+    state.bottom_visible = true;
+    state.bottom_tab = 2;
     vw = 1200; vh = 780;
     cui_set_viewport(ui, vw, vh, 1);
     check_statusbar_pinned("small viewport");
 
     cui_destroy(ui);
-    puts("PASS: status bar stays pinned with bottom git log panel");
+    puts("PASS: status bar stays pinned with the unified bottom panel");
     return 0;
 }

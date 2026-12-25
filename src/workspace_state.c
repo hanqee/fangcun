@@ -78,7 +78,6 @@ void fc_ws_default(fc_ws_state *s) {
     if (!s) return;
     memset(s, 0, sizeof *s);
     s->sidebar_ratio = 0.22f;
-    s->editor_ratio = 0.72f;
     s->bottom_ratio = 0.68f;
     s->agent_ratio = 0.70f;
     s->md_ratio = 0.5f;
@@ -112,12 +111,12 @@ bool fc_ws_save(const char *root, const fc_ws_state *s) {
     cJSON_AddNumberToObject(json, "version", FC_WS_VERSION);
     cJSON *layout = cJSON_AddObjectToObject(json, "layout");
     cJSON_AddNumberToObject(layout, "sidebar", s->sidebar_ratio);
-    cJSON_AddNumberToObject(layout, "editor", s->editor_ratio);
     cJSON_AddNumberToObject(layout, "bottom", s->bottom_ratio);
     cJSON_AddNumberToObject(layout, "agent", s->agent_ratio);
     cJSON_AddNumberToObject(layout, "md", s->md_ratio);
     cJSON *panels = cJSON_AddObjectToObject(json, "panels");
-    cJSON_AddBoolToObject(panels, "outputVisible", s->output_visible);
+    cJSON_AddBoolToObject(panels, "bottomVisible", s->bottom_visible);
+    cJSON_AddNumberToObject(panels, "bottomTab", s->bottom_tab);
     cJSON_AddBoolToObject(panels, "projectPanel", s->project_panel_visible);
     cJSON_AddBoolToObject(panels, "agentPanel", s->agent_panel_visible);
     cJSON_AddBoolToObject(json, "ignoreAsked", s->ignore_asked);
@@ -226,10 +225,10 @@ bool fc_ws_load(const char *root, fc_ws_state *out) {
     bool ok = false;
     cJSON *layout = cJSON_GetObjectItemCaseSensitive(json, "layout");
     if (cJSON_IsObject(layout)) {
-        static const char *keys[5] = { "sidebar", "editor", "bottom", "agent", "md" };
-        float *targets[5] = { &out->sidebar_ratio, &out->editor_ratio, &out->bottom_ratio,
+        static const char *keys[4] = { "sidebar", "bottom", "agent", "md" };
+        float *targets[4] = { &out->sidebar_ratio, &out->bottom_ratio,
                               &out->agent_ratio, &out->md_ratio };
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 4; i++) {
             const cJSON *v = cJSON_GetObjectItemCaseSensitive(layout, keys[i]);
             if (cJSON_IsNumber(v) && ws_ratio_ok(v->valuedouble))
                 *targets[i] = (float)v->valuedouble;
@@ -240,8 +239,11 @@ bool fc_ws_load(const char *root, fc_ws_state *out) {
     if (cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(json, "tabs"))) ok = true;
     cJSON *panels = cJSON_GetObjectItemCaseSensitive(json, "panels");
     if (cJSON_IsObject(panels)) {
-        out->output_visible =
-            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(panels, "outputVisible"));
+        out->bottom_visible =
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(panels, "bottomVisible"));
+        const cJSON *tab = cJSON_GetObjectItemCaseSensitive(panels, "bottomTab");
+        if (cJSON_IsNumber(tab) && tab->valueint >= 0 && tab->valueint <= 2)
+            out->bottom_tab = tab->valueint;
         out->project_panel_visible =
             cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(panels, "projectPanel"));
         out->agent_panel_visible =

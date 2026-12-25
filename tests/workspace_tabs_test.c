@@ -44,9 +44,9 @@ int main(int argc, char **argv) {
     a->confirm_close = false;
     a->pending_close = -1;
     perform_action(a, NULL, FC_ACTION_TOGGLE_OUTPUT);
-    assert(a->output_visible);
+    assert(a->bottom_visible);
     perform_action(a, NULL, FC_ACTION_TOGGLE_OUTPUT);
-    assert(!a->output_visible);
+    assert(!a->bottom_visible);
     perform_action(a, NULL, FC_ACTION_ZOOM_IN);
     assert(a->text_zoom_step == 1);
     perform_action(a, NULL, FC_ACTION_ZOOM_RESET);
@@ -74,9 +74,9 @@ int main(int argc, char **argv) {
     assert(f && fputs("int main(void) { return 0; }\n", f) >= 0 && !fclose(f));
     open_path(a, path);
     assert(a->count == 3 && a->active == 2 && a->tabs[2]->doc.language == FC_C);
-    assert(!a->output_visible);
+    assert(!a->bottom_visible);
     run_file(a);
-    assert(a->output_visible && a->output_tab == 1);
+    assert(a->bottom_visible && a->bottom_tab == 1);
     assert(a->tabs[2]->execution.compile_exit == 0 && a->tabs[2]->execution.run_exit == 0);
     strcpy(a->tabs[2]->doc.text, "int main(void) { return 3; }\n");
     a->tabs[2]->doc.dirty = 1;
@@ -163,20 +163,20 @@ int main(int argc, char **argv) {
     }
     build_run_action(p); /* project workspace: app flow = configure+build+run */
     if (cmake_available) {
-        assert(p->output_visible && p->output_tab == 1);
+        assert(p->bottom_visible && p->bottom_tab == 1);
         assert(p->project_exec.configure_exit == 0 && p->project_exec.build_exit == 0);
         assert(p->project_exec.run_exit == 0);
         assert(strstr(p->project_exec.run_output, "Hello, Fangcun!"));
     }
     /* A non-project workspace keeps the single-file F5 semantics. */
     p->project_mode = false;
-    p->output_visible = false;
+    p->bottom_visible = false;
     build_run_action(p);
-    assert(p->output_visible && p->tabs[p->active]->execution.compile_exit == 0);
+    assert(p->bottom_visible && p->tabs[p->active]->execution.compile_exit == 0);
     /* F9 compiles without running: a fresh compile, no run stage. */
-    p->output_visible = false;
+    p->bottom_visible = false;
     perform_action(p, NULL, FC_ACTION_COMPILE);
-    assert(p->output_visible && p->output_tab == 0);
+    assert(p->bottom_visible && p->bottom_tab == 0);
     assert(p->tabs[p->active]->execution.compile_exit == 0);
     assert(p->tabs[p->active]->execution.run_exit == -1);
     remove_tab(p, p->active);
@@ -199,11 +199,11 @@ int main(int argc, char **argv) {
     }
     /* F9 in project mode is configure+build with no run stage. */
     p->project_exec.build_exit = -1;
-    p->output_tab = 1;
+    p->bottom_tab = 1;
     perform_action(p, NULL, FC_ACTION_COMPILE);
     if (cmake_available) {
         assert(p->project_exec.build_exit == 0 && p->project_exec.run_exit == -1);
-        assert(p->output_tab == 0 && p->output_visible);
+        assert(p->bottom_tab == 0 && p->bottom_visible);
     }
     while (p->count) remove_tab(p, p->count - 1);
     free(p);

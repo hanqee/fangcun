@@ -40,11 +40,11 @@ int main(void) {
     state.preferences = ui_default_settings();
     state.last_message_key = UI_TEXT_COUNT;
     state.sidebar_ratio = 0.22f;
-    state.editor_ratio = 0.72f;
     state.bottom_ratio = 0.32f;
     state.project_panel_visible = false; /* the Git commit panel holds the left slot */
     state.git_panel_visible = true;
-    state.git_log_visible = true;
+    state.bottom_visible = true;
+    state.bottom_tab = 2;
     state.git_state.is_repo = true;
     state.git_state.git_available = true;
     snprintf(state.git_state.branch, sizeof state.git_state.branch, "main");
@@ -70,7 +70,7 @@ int main(void) {
         assert(n_ids < (int)(sizeof ids / sizeof ids[0]));
         ids[n_ids++] = ui->nodes[p].id;
     }
-    assert(n_ids >= 2); /* commit panel X and log panel X both present */
+    assert(n_ids >= 2); /* 左侧提交面板的 X 与底部工具窗口的 X 同时存在 */
     for (int a = 0; a < n_ids; a++)
         for (int b = a + 1; b < n_ids; b++)
             assert(ids[a] != ids[b]);
@@ -133,7 +133,8 @@ int main(void) {
     state.welcome_page = false;
     state.project_panel_visible = true;
     state.git_panel_visible = false;
-    state.git_log_visible = true;
+    state.bottom_visible = true;
+    state.bottom_tab = 2;
     state.git_state.is_repo = true;
     state.git_state.git_available = true;
     state.git_state.file_count = 0;

@@ -234,12 +234,11 @@ int main(int argc, char **argv) {
     state.preferences = ui_default_settings();
     state.last_message_key = UI_TEXT_COUNT;
     state.sidebar_ratio = 0.22f;
-    state.editor_ratio = 0.72f;
     state.bottom_ratio = 0.32f;
     state.project_panel_visible = true;
     state.agent_panel_visible = false;
     state.git_panel_visible = false;
-    state.git_log_visible = false;
+    state.bottom_visible = false;
     snprintf(state.workspace, sizeof state.workspace, "%s", ws);
     bool *open_src = folder_open(&state, src);
     bool *open_a = folder_open(&state, a);

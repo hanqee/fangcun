@@ -180,7 +180,6 @@ int main(void) {
     state.preferences = ui_default_settings();
     state.last_message_key = UI_TEXT_COUNT;
     state.sidebar_ratio = 0.22f;
-    state.editor_ratio = 0.72f;
     state.agent_ratio = 0.70f;
     new_file(&state, FC_C);
     check(1, 0, 0, 1200, 780);

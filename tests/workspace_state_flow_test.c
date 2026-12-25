@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
     /* 首次打开 A：无状态文件 → 默认布局 */
     apply_workspace(a, dir_a);
     assert(!strcmp(a->workspace, dir_a));
-    assert(a->sidebar_ratio == 0.22f && !a->output_visible);
+    assert(a->sidebar_ratio == 0.22f && !a->bottom_visible);
     assert(a->count == 0 && a->active == -1);
 
     /* 布置 A 的使用状态：两个文件 tab（其一开 MD 预览）、一个脏未命名 tab、目录展开 */
@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
     assert(a->count == 3 && a->tabs[2]->doc.dirty);
     a->sidebar_ratio = 0.35f;
     a->agent_ratio = 0.8f;
-    a->output_visible = true;
+    a->bottom_visible = true;
     a->project_panel_visible = true;
     snprintf(ws, sizeof ws, "%s/src", dir_a);
     bool *expanded = folder_open(a, ws);
@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
            < (int)sizeof json_path);
     assert(file_exists(json_path));
     assert(a->count == 1 && a->tabs[0]->doc.dirty); /* 仅剩脏标签 */
-    assert(a->sidebar_ratio == 0.22f && !a->output_visible && !a->agent_panel_visible);
+    assert(a->sidebar_ratio == 0.22f && !a->bottom_visible && !a->agent_panel_visible);
     assert(a->folder_count == 0);
 
     /* 回到 A：布局、面板、目录树与标签页全部恢复，脏标签仍在（脏 1 + 恢复 2） */
@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
     }
     assert(saw_main && saw_md);
     assert(a->sidebar_ratio == 0.35f && a->agent_ratio == 0.8f);
-    assert(a->output_visible && a->project_panel_visible);
+    assert(a->bottom_visible && a->project_panel_visible);
     expanded = folder_open(a, ws);
     assert(expanded && *expanded);
 

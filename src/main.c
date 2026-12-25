@@ -62,13 +62,13 @@ typedef struct {
     editor_tab *tabs[MAX_TABS];
     int count, active, pending_close;
     unsigned next_id;
-    bool confirm_close, confirm_exit, exit_approved, output_visible;
+    bool confirm_close, confirm_exit, exit_approved;
     bool project_panel_visible; /* session-only tool window state */
     char workspace[FC_PATH_CAP];
     folder_state folders[MAX_FOLDERS];
     int folder_count;
     char message[256];
-    float sidebar_ratio, editor_ratio, bottom_ratio;
+    float sidebar_ratio, bottom_ratio;
     char welcome_query[FC_PATH_CAP]; /* welcome page search filter */
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
@@ -83,7 +83,10 @@ typedef struct {
     char clone_target[FC_PATH_CAP];
     bool clone_cancelling;           /* 已请求取消，等待 worker 杀进程并清理目录 */
     int text_zoom_step; /* -3..5; one step = 10% */
-    int output_tab; /* Build / Run */
+    /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
+       提交记录标签仅在工作区是 Git 仓库时可选。 */
+    bool bottom_visible;
+    int bottom_tab;      /* 0=构建输出, 1=运行输出, 2=提交记录 */
     ui_settings preferences;
     char preferences_path[FC_PATH_CAP];
     bool preferences_ready;
@@ -118,8 +121,6 @@ typedef struct {
     fc_agent_check *model_check;  /* 保存模型时的后台可用性校验，NULL 为无 */
     fc_git_state git_state;
     bool git_panel_visible;        /* changes panel in sidebar */
-    bool git_log_visible;          /* log panel at bottom */
-    int git_panel_tab;             /* 0=changes, 1=log (for sidebar tab switch) */
     bool agent_panel_visible;      /* right-docked Agent chat panel */
     float agent_ratio;             /* editor:agent split, session-only like sidebar_ratio */
     float md_ratio;                /* editor:preview split for Markdown tabs, session-only */
@@ -341,6 +342,12 @@ static void clear_message(app_state *a) {
     a->last_message_key = UI_TEXT_COUNT;
 }
 
+/* 打开底部工具窗口并切到指定标签；构建/运行/Git 操作都靠它把结果送到用户眼前。 */
+static void show_bottom(app_state *a, int tab) {
+    a->bottom_tab = tab;
+    a->bottom_visible = true;
+}
+
 static void reset_execution(editor_tab *tab) {
     memset(&tab->execution, 0, sizeof tab->execution);
     tab->execution.compile_exit = tab->execution.run_exit = -1;
@@ -349,11 +356,11 @@ static void reset_execution(editor_tab *tab) {
 /* 把当前窗口状态抄进待落盘的工作区结构；无路径的标签不进 JSON。 */
 static void ws_capture(const app_state *a, fc_ws_state *s) {
     s->sidebar_ratio = a->sidebar_ratio;
-    s->editor_ratio = a->editor_ratio;
     s->bottom_ratio = a->bottom_ratio;
     s->agent_ratio = a->agent_ratio;
     s->md_ratio = a->md_ratio;
-    s->output_visible = a->output_visible;
+    s->bottom_visible = a->bottom_visible;
+    s->bottom_tab = a->bottom_tab;
     s->project_panel_visible = a->project_panel_visible;
     s->agent_panel_visible = a->agent_panel_visible;
     s->ignore_asked = a->ws_ignore_asked;
@@ -558,11 +565,11 @@ static void apply_workspace(app_state *a, const char *path) {
     static fc_ws_state s; /* 约 550KB，不能放 Windows 默认 1MB 栈上 */
     fc_ws_load(path, &s);
     a->sidebar_ratio = s.sidebar_ratio;
-    a->editor_ratio = s.editor_ratio;
     a->bottom_ratio = s.bottom_ratio;
     a->agent_ratio = s.agent_ratio;
     a->md_ratio = s.md_ratio;
-    a->output_visible = s.output_visible;
+    a->bottom_visible = s.bottom_visible;
+    a->bottom_tab = s.bottom_tab;
     a->project_panel_visible = s.project_panel_visible;
     a->agent_panel_visible = s.agent_panel_visible;
     a->ws_ignore_asked = s.ignore_asked;
@@ -652,8 +659,7 @@ static void run_file(app_state *a) {
     fc_result result = fc_build_run(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
                                     &cfg, &tab->execution);
     status(a, result);
-    a->output_visible = true;
-    a->output_tab = tab->execution.compile_exit == 0 ? 1 : 0;
+    show_bottom(a, tab->execution.compile_exit == 0 ? 1 : 0);
 }
 
 /* F9 in single-file mode: compile and link, but never execute. */
@@ -674,8 +680,7 @@ static void compile_file(app_state *a) {
     fc_result result = fc_compile(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
                                  &cfg, &tab->execution);
     status(a, result);
-    a->output_visible = true;
-    a->output_tab = 0;
+    show_bottom(a, 0);
 }
 
 static void remove_tab(app_state *a, int index) {
@@ -728,7 +733,7 @@ static void close_folder(app_state *a) {
     reset_project_exec(a);
     a->git_state.is_repo = false;
     a->git_panel_visible = false;
-    a->git_log_visible = false;
+    if (a->bottom_tab == 2) a->bottom_tab = 0;
     a->git_commit_msg[0] = 0;
     a->git_diff_path[0] = 0;
     a->git_diff_loaded = false;
@@ -806,8 +811,7 @@ static fc_result build_project(app_state *a) {
                                         compiler_cc(a), compiler_cxx(a),
                                         a->toolchains.count ? a->toolchains.suites[0].make : NULL,
                                         &cfg, &a->project_exec, 60000);
-    a->output_visible = true;
-    a->output_tab = 0;
+    show_bottom(a, 0);
     status(a, result);
     return result;
 }
@@ -836,7 +840,7 @@ static void run_project(app_state *a) {
     };
     result = fc_project_run(a->workspace, name, &cfg, &a->project_exec, 10000);
     status(a, result);
-    a->output_tab = 1;
+    show_bottom(a, 1);
 }
 
 static void refresh_git(app_state *a) {
@@ -1598,7 +1602,7 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_CLOSE_TAB: request_close(a, a->active); break;
     case FC_ACTION_COMPILE: compile_action(a); break;
     case FC_ACTION_BUILD_RUN: build_run_action(a); break;
-    case FC_ACTION_TOGGLE_OUTPUT: a->output_visible = !a->output_visible; break;
+    case FC_ACTION_TOGGLE_OUTPUT: a->bottom_visible = !a->bottom_visible; break;
     case FC_ACTION_ZOOM_IN: set_text_zoom(a, ui, a->text_zoom_step + 1); break;
     case FC_ACTION_ZOOM_OUT: set_text_zoom(a, ui, a->text_zoom_step - 1); break;
     case FC_ACTION_ZOOM_RESET: set_text_zoom(a, ui, 0); break;
@@ -1707,8 +1711,8 @@ static void set_md_preview(app_state *a, editor_tab *tab, bool on) {
 }
 
 /* IDEA-style left tool window slot: the Git commit panel replaces the project
-   panel while open, and restores it when closed. The log is a separate bottom
-   window. */
+   panel while open, and restores it when closed. The commit log lives in the
+   shared bottom tool window instead. */
 static void toggle_git_panel(app_state *a) {
     if (!a->git_state.is_repo) return;
     if (a->git_panel_visible) {
@@ -1720,9 +1724,11 @@ static void toggle_git_panel(app_state *a) {
     }
 }
 
+/* 底部工具窗口的提交记录标签开关：已在该标签时收起整个窗口。 */
 static void toggle_git_log(app_state *a) {
     if (!a->git_state.is_repo) return;
-    a->git_log_visible = !a->git_log_visible;
+    if (a->bottom_visible && a->bottom_tab == 2) a->bottom_visible = false;
+    else show_bottom(a, 2);
 }
 
 /* The narrow tool stripe: folder + branch icons at top, history icon pinned to bottom. */
@@ -1746,7 +1752,7 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
         if (a->git_state.is_repo) {
             if (cui_icon_button(ui, CUI_ICON_HISTORY,
                                 .tooltip = T(a, UI_GIT_LOG_PANEL),
-                                .selected = a->git_log_visible))
+                                .selected = a->bottom_visible && a->bottom_tab == 2))
                 toggle_git_log(a);
         }
         if (cui_icon_button(ui, CUI_ICON_SPARKLES,
@@ -2972,53 +2978,77 @@ static void draw_git_changes_panel(cui_ctx *ui, app_state *a) {
     }
 }
 
-/* Draw the Git log panel: full-width bottom panel, one commit per row. */
-static void draw_git_log_panel(cui_ctx *ui, app_state *a) {
-    cui_column(ui, .id = "git-log-panel", .pad = 8, .gap = 4,
-               .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
-        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-            cui_icon(ui, CUI_ICON_HISTORY, 14.0f, CUI_COLOR_ACCENT);
-            cui_spacer(ui);
-            cui_label(ui, T(a, UI_GIT_LOG_PANEL));
-            cui_spacer(ui);
-            if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_LOG)))
-                refresh_git(a);
-            cui_spacer(ui);
-            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_HIDE_LOG_PANEL)))
-                a->git_log_visible = false;
-        }
-        cui_separator(ui);
-        /* 注意：块宏靠作用域末尾收尾，块内绝不能 return，否则容器栈错位
-           （曾导致状态栏被嵌进主区域行、整体向右上方漂移）。 */
-        if (a->git_state.commit_count == 0) {
-            cui_muted(ui, T(a, UI_GIT_NO_CHANGES));
-        } else {
-            cui_scroll(ui, .id = "git-log-list", .width = CUI_FILL, .height = CUI_FILL) {
-                for (int i = 0; i < a->git_state.commit_count; i++) {
-                    const fc_git_commit_info *c = &a->git_state.commits[i];
-                    cui_row(ui, .id = "git-log-row", .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .pad_y = 3) {
-                        cui_badge(ui, c->hash, .tone = CUI_TONE_ACCENT, .size = CUI_SIZE_SM);
-                        cui_spacer(ui);
-                        cui_text_ex(ui, c->subject, &(cui_text_opts){
-                            .size = 13.0f, .width = CUI_PX(400),
-                            .color = CUI_COLOR_TEXT_SECONDARY
-                        });
-                        cui_spacer(ui);
-                        cui_text_ex(ui, c->author, &(cui_text_opts){
-                            .size = 12.0f, .width = CUI_PX(200),
-                            .color = CUI_COLOR_TEXT_MUTED, .align = CUI_TEXT_RIGHT
-                        });
-                    }
+/* 提交记录标签的内容：一条提交一行。外层底部窗口负责标题与按钮。 */
+static void draw_git_log_body(cui_ctx *ui, app_state *a) {
+    /* 注意：块宏靠作用域末尾收尾，块内绝不能 return，否则容器栈错位
+       （曾导致状态栏被嵌进主区域行、整体向右上方漂移）。 */
+    if (a->git_state.commit_count == 0) {
+        cui_muted(ui, T(a, UI_GIT_NO_CHANGES));
+    } else {
+        cui_scroll(ui, .id = "git-log-list", .width = CUI_FILL, .height = CUI_FILL) {
+            for (int i = 0; i < a->git_state.commit_count; i++) {
+                const fc_git_commit_info *c = &a->git_state.commits[i];
+                cui_row(ui, .id = "git-log-row", .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .pad_y = 3) {
+                    cui_badge(ui, c->hash, .tone = CUI_TONE_ACCENT, .size = CUI_SIZE_SM);
+                    cui_spacer(ui);
+                    cui_text_ex(ui, c->subject, &(cui_text_opts){
+                        .size = 13.0f, .width = CUI_PX(400),
+                        .color = CUI_COLOR_TEXT_SECONDARY
+                    });
+                    cui_spacer(ui);
+                    cui_text_ex(ui, c->author, &(cui_text_opts){
+                        .size = 12.0f, .width = CUI_PX(200),
+                        .color = CUI_COLOR_TEXT_MUTED, .align = CUI_TEXT_RIGHT
+                    });
                 }
             }
         }
     }
 }
 
-/* Draw the full-width bottom Git log panel. */
-static void draw_bottom_git_log(cui_ctx *ui, app_state *a) {
-    if (!a->git_log_visible || !a->git_state.is_repo) return;
-    draw_git_log_panel(ui, a);
+/* 底部工具窗口：构建输出／运行输出／提交记录三个标签共用同一块通栏空间，
+   避免输出面板与提交记录面板各自占用底部、宽度语义还不一致。
+   非 Git 仓库时提交记录标签不可选。 */
+static void draw_bottom_panel(cui_ctx *ui, app_state *a, editor_tab *tab) {
+    bool has_log = a->git_state.is_repo;
+    if (!has_log && a->bottom_tab == 2) a->bottom_tab = 0;
+    const char *items[3] = { T(a, UI_BUILD_TAB), T(a, UI_RUN_TAB), T(a, UI_GIT_LOG_PANEL) };
+    cui_column(ui, .id = "bottom-panel", .pad = 8, .gap = 4,
+               .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
+        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+            cui_tabs(ui, "bottom-tabs", items, has_log ? 3 : 2, &a->bottom_tab,
+                     .variant = CUI_TABS_UNDERLINE);
+            cui_spacer(ui);
+            if (a->bottom_tab == 2 &&
+                cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_LOG)))
+                refresh_git(a);
+            if (cui_icon_button(ui, CUI_ICON_X,
+                                .tooltip = T(a, a->bottom_tab == 2 ? UI_HIDE_LOG_PANEL
+                                                                   : UI_HIDE_OUTPUT)))
+                a->bottom_visible = false;
+        }
+        cui_separator(ui);
+        if (a->bottom_tab == 2) {
+            draw_git_log_body(ui, a);
+        } else {
+            /* 项目输出归属工作区，单文件输出归属当前标签（决策 0002）。 */
+            const char *build_text = NULL, *run_text = NULL;
+            if (a->project_mode) {
+                build_text = a->project_exec.output;
+                run_text = a->project_exec.run_output;
+            } else if (tab) {
+                build_text = tab->execution.build_output;
+                run_text = tab->execution.run_output;
+            }
+            if (a->bottom_tab == 0 && build_text)
+                cui_textarea(ui, "build-output", (char *)build_text, FC_OUTPUT_CAP,
+                             .read_only = true, .height = -1);
+            else if (a->bottom_tab == 1 && run_text)
+                cui_textarea(ui, "run-output", (char *)run_text, FC_OUTPUT_CAP,
+                             .read_only = true, .height = -1);
+            else cui_muted(ui, T(a, UI_NO_ACTIVE_FILE));
+        }
+    }
 }
 
 static void draw_project_panel(cui_ctx *ui, app_state *a) {
@@ -3108,14 +3138,13 @@ static int fangcun_main(void) {
     state.active = -1;
     state.pending_close = -1;
     state.sidebar_ratio = 0.22f;
-    state.editor_ratio = 0.72f;
     state.bottom_ratio = 0.68f; /* content-v split: fraction of the top pane */
     state.agent_ratio = 0.70f; /* editor:agent split; ratio is the editor pane's share */
     state.agent_panel_visible = true;
     state.project_panel_visible = true;
     state.git_panel_visible = false;
-    state.git_log_visible = false;
-    state.git_panel_tab = 0;
+    state.bottom_visible = false;
+    state.bottom_tab = 0;
     state.last_message_key = UI_TEXT_COUNT;
     state.preferences = ui_default_settings();
     state.preferences_ready = ui_settings_path(state.preferences_path, sizeof state.preferences_path);
@@ -3152,7 +3181,7 @@ static int fangcun_main(void) {
         open_workspace(&state, getenv("FC_SMOKE_WORKSPACE"));
         if (state.git_state.is_repo) {
             state.git_panel_visible = true;
-            state.git_log_visible = true;
+            show_bottom(&state, 2);
         }
         if (getenv("FC_SMOKE_CLOSE_FOLDER")) close_folder(&state);
     } else if (startup_open_last_project(&state)) {
@@ -3338,8 +3367,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (cui_menu_item(ui, T(&state, state.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
                                   .shortcut = "F5")) build_run_action(&state);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) state.output_visible = true;
-                if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) state.output_visible = false;
+                if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) state.bottom_visible = true;
+                if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) state.bottom_visible = false;
             }
             cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
                 if (cui_menu_item(ui, T(&state, UI_WELCOME_PAGE)))
@@ -3378,7 +3407,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_PANEL), .disabled = !state.git_state.is_repo))
                     toggle_git_panel(&state);
-                if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git_state.is_repo))
+                if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git_state.is_repo,
+                                  .checked = state.bottom_visible && state.bottom_tab == 2))
                     toggle_git_log(&state);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_INIT_REPO), .disabled = state.git_state.is_repo))
@@ -3437,7 +3467,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                        .disabled = !state.project_mode && !current(&state)))
                     build_run_action(&state);
                 cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = hint_output,
-                                   .toggle = &state.output_visible);
+                                   .toggle = &state.bottom_visible);
             }
             cui_toolbar_group(ui) {
                 if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = T(&state, UI_ZOOM_OUT), .shortcut = hint_zoom_out,
@@ -3462,7 +3492,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                        .width = CUI_FILL, .height = CUI_FILL) {
                 /* Snapshot before building the layout stack: a rail button click may
                    change panel state while its split is still open. */
-                bool show_bottom_panel = state.git_log_visible && state.git_state.is_repo;
+                bool show_bottom_panel = state.bottom_visible;
                 bool git_in_left_slot = state.git_panel_visible && state.git_state.is_repo;
                 bool show_left_panel = git_in_left_slot || state.project_panel_visible;
                 bool show_agent = state.agent_panel_visible;
@@ -3527,55 +3557,19 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     }
                 }
                 cui_separator(ui);
-                if (state.output_visible) {
-                    cui_split(ui, "editor-output", &state.editor_ratio,
-                              .vertical = true, .min_first = 200, .min_second = 100,
+                editor_tab *pane_tab = current(&state);
+                if (pane_tab && pane_tab->doc.language == FC_MD && pane_tab->md_preview) {
+                    /* Markdown tabs pair the live editor with a re-rendered
+                       preview pane; the split ratio is session-only. */
+                    cui_split(ui, "md-split", &state.md_ratio,
+                              .min_first = 260, .min_second = 260,
                               .width = CUI_FILL, .height = CUI_FILL) {
-                        editor_tab *tab = current(&state);
-                        if (tab) draw_editor(ui, &state, tab);
-                        else draw_empty_editor(ui, &state);
+                        draw_editor(ui, &state, pane_tab);
                         cui_split_next(ui);
-                        cui_column(ui, .pad = 8, .gap = 4, .width = CUI_FILL, .height = CUI_FILL) {
-                            cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                const char *output_items[] = { T(&state, UI_BUILD_TAB), T(&state, UI_RUN_TAB) };
-                                cui_tabs(ui, "output-tabs", output_items, 2, &state.output_tab,
-                                         .variant = CUI_TABS_UNDERLINE);
-                                cui_spacer(ui);
-                                if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(&state, UI_HIDE_OUTPUT)))
-                                    state.output_visible = false;
-                            }
-                            /* Project output belongs to the workspace; single-file
-                               output belongs to the active tab (decision 0002). */
-                            const char *build_text = NULL, *run_text = NULL;
-                            if (state.project_mode) {
-                                build_text = state.project_exec.output;
-                                run_text = state.project_exec.run_output;
-                            } else if (tab) {
-                                build_text = tab->execution.build_output;
-                                run_text = tab->execution.run_output;
-                            }
-                            if (build_text)
-                                cui_textarea(ui, state.output_tab == 0 ? "build-output" : "run-output",
-                                    (char *)(state.output_tab == 0 ? build_text : run_text),
-                                    FC_OUTPUT_CAP, .read_only = true, .height = -1);
-                            else cui_muted(ui, T(&state, UI_NO_ACTIVE_FILE));
-                        }
+                        draw_md_preview(ui, &state, pane_tab);
                     }
-                } else {
-                    editor_tab *tab = current(&state);
-                    if (tab && tab->doc.language == FC_MD && tab->md_preview) {
-                        /* Markdown tabs pair the live editor with a re-rendered
-                           preview pane; the split ratio is session-only. */
-                        cui_split(ui, "md-split", &state.md_ratio,
-                                  .min_first = 260, .min_second = 260,
-                                  .width = CUI_FILL, .height = CUI_FILL) {
-                            draw_editor(ui, &state, tab);
-                            cui_split_next(ui);
-                            draw_md_preview(ui, &state, tab);
-                        }
-                    } else if (tab) draw_editor(ui, &state, tab);
-                    else draw_empty_editor(ui, &state);
-                }
+                } else if (pane_tab) draw_editor(ui, &state, pane_tab);
+                else draw_empty_editor(ui, &state);
             }
                     if (show_agent) {
                         cui_split_next(ui);
@@ -3584,11 +3578,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     }
                     if (show_left_panel) cui_split_end(ui);
                 }
-                /* Bottom Git log panel: second pane of the content vertical split, so the
-                   narrow project stripe on the left keeps running down to the status bar. */
+                /* 底部工具窗口：content-v 分割的第二格，横跨内容宽度，
+                   左侧窄条仍一路延伸到状态栏。 */
                 if (show_bottom_panel) {
                     cui_split_next(ui);
-                    draw_bottom_git_log(ui, &state);
+                    draw_bottom_panel(ui, &state, current(&state));
                     cui_split_end(ui);
                 }
             }
