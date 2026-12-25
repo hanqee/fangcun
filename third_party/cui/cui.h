@@ -1669,6 +1669,7 @@ typedef struct cui_grid_opts {
     int *cursor;               /* the keyboard row, optional; setting it scrolls that row into view */
     bool hide_checkboxes;      /* with selected: rows still select (click, Shift, Ctrl) but no checkbox column */
     int *anchor;               /* the row Shift ranges start from, optional (in and out like cursor) */
+    bool bare;                 /* embedded panel style: no sticky header, no frame border/background, no "No rows" placeholder */
 } cui_grid_opts;
 /* Returns a visible range for the current row count, even after the grid shrinks. */
 CUI_API bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id, const cui_grid_column *columns, int column_count, int row_count,
@@ -1768,6 +1769,7 @@ typedef struct cui_tree_table_opts {
     void *user;                /* passed to `label` and `can_drop` as their first argument */
     bool draggable;            /* rows drag to move nodes; the drop arrives in cui_tree_table_events */
     bool (*can_drop)(void *user, int target, int where);   /* optional: false refuses a drop of the dragged (selected) nodes there */
+    bool bare;               /* the underlying grid renders bare (see cui_grid_opts.bare): for trees embedded in panels */
 } cui_tree_table_opts;
 typedef struct cui_tree_table_events {
     int activated;             /* node chosen with Enter or a double click, else -1 */

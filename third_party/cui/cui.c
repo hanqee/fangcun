@@ -35383,6 +35383,7 @@ typedef struct {
     int edit_row, edit_col;  /* cell being edited, -1 none */
     char backup[256];
     float hover_row_t;
+    float head_h;            /* header height this frame: 0 when the grid is bare */
 } cui__grid_state;
 
 struct cui_grid_build {
@@ -35460,6 +35461,8 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     b->row = -1;
     cui__grid_state *st = cui_state(ui, b->id, sizeof *st);
     b->st = st;
+    st->head_h = o->bare ? 0.0f : CUI__GRID_HEAD;   /* Fangcun patch: bare grids have no header row */
+    float head = st->head_h;
     if (!st->init) {
         for (int k = 0; k < ncols; k++) st->widths[k] = cols[k].width > 0 ? cols[k].width : 150;
         st->resizing = -1; st->edit_row = st->edit_col = -1; st->cursor = -1; st->anchor = -1;
@@ -35490,13 +35493,13 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     b->total_w = total;
     float view_h = ss->view_h > 0 ? ss->view_h : 400;
     /* Keep the scroll position in the new row range before choosing which rows to build. */
-    ss->content_h = CUI__GRID_HEAD + nrows * b->row_h;
+    ss->content_h = head + nrows * b->row_h;
     float max_y = CUI_MAX(0, ss->content_h - ss->view_h);
     ss->y = CUI_MIN(ss->y, max_y);
     ss->ty = CUI_MIN(ss->ty, max_y);
     if (cursor_set) {
-        float top = CUI__GRID_HEAD + st->cursor * b->row_h, bottom = top + b->row_h;
-        if (top - CUI__GRID_HEAD < ss->ty) ss->ty = top - CUI__GRID_HEAD;
+        float top = head + st->cursor * b->row_h, bottom = top + b->row_h;
+        if (top - head < ss->ty) ss->ty = top - head;
         if (bottom > ss->ty + view_h) ss->ty = bottom - view_h;
         ui->animating = true;
     }
@@ -35522,8 +35525,8 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
             } else st->anchor = c;
             st->cursor = c;
             /* keep the cursor row in view (below the sticky header) */
-            float top = CUI__GRID_HEAD + c * b->row_h, bottom = top + b->row_h;
-            if (top - CUI__GRID_HEAD < ss->ty) ss->ty = top - CUI__GRID_HEAD;
+            float top = head + c * b->row_h, bottom = top + b->row_h;
+            if (top - head < ss->ty) ss->ty = top - head;
             if (bottom > ss->ty + view_h) ss->ty = bottom - view_h;
             ui->animating = true;
         }
@@ -35538,10 +35541,17 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     cui_node *on = &ui->nodes[outer];
     on->w = o->width.kind ? o->width : CUI_FILL;
     on->h = o->height.kind ? o->height : CUI_FILL;
-    on->min_h = 120;
-    on->radius = CUI_CORNERS(ui->theme.radius_control);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (o->bare) {                              /* Fangcun patch: bare grids blend into a host panel */
+        on->min_h = 40;
+        on->radius = CUI_CORNERS(0);
+        on->border = 0;
+        on->bg = cui__rgba(0, 0, 0, 0);
+    } else {
+        on->min_h = 120;
+        on->radius = CUI_CORNERS(ui->theme.radius_control);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__mark_interactive(ui, outer, CUI_IF_FOCUSABLE);
     (void)gr;
@@ -35551,7 +35561,7 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     sb.width = CUI_FILL; sb.height = CUI_FILL;
     cui__scroll_begin_ex(ui, b->sid, &sb, true);
     /* Input and reduced motion can change the paint offset in this frame. */
-    int f = (int)floorf((ss->y - CUI__GRID_HEAD) / b->row_h) - 2;
+    int f = (int)floorf((ss->y - head) / b->row_h) - 2;
     if (f < 0) f = 0;
     int l = f + (int)ceilf(view_h / b->row_h) + 5;
     if (l > nrows) l = nrows;
@@ -35564,7 +35574,9 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     cui__open(ui, content);
     /* sticky header: laid out at the top of the content, pushed down by the scroll offset. The
      * offset sits on a holder of no height: a node is culled by its rect before its own offset
-     * applies, and one of no height never is, so the header stays drawn and clickable */
+     * applies, and one of no height never is, so the header stays drawn and clickable.
+     * Fangcun patch: a bare grid skips the header entirely. */
+    if (!o->bare) {
     int hold = cui__node_new(ui, 0);
     ui->nodes[hold].w = CUI_PX(total); ui->nodes[hold].h = CUI_PX(0);
     ui->nodes[hold].ty = ss->y;
@@ -35656,6 +35668,7 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     cui__close(ui);   /* header */
     cui__close(ui);   /* holder */
     cui__leaf(ui, 0, CUI_PX(total), CUI_PX(CUI__GRID_HEAD));   /* the header's place */
+    }   /* !o->bare */
     if (f > 0) cui__leaf(ui, 0, CUI_PX(total), CUI_PX(f * b->row_h));
     if (b->focused) cui__focus_ring(ui, outer, ui->focus_visible ? 1.0f : 0.0f);
     ui->building.grid = b;
@@ -35848,7 +35861,7 @@ void cui_data_grid_end(cui_ctx *ui) {
     if (!b) return;
     cui__grid_close_row(ui, b);
     if (b->last < b->nrows) cui__leaf(ui, 0, CUI_PX(b->total_w), CUI_PX((b->nrows - b->last) * b->row_h));
-    if (b->nrows == 0) {
+    if (b->nrows == 0 && !b->o.bare) {   /* Fangcun patch: bare grids stay silent when empty */
         int e = cui__node_new(ui, 0);
         ui->nodes[e].w = CUI_FILL; ui->nodes[e].pad[0] = ui->nodes[e].pad[2] = 36;
         ui->nodes[e].align = CUI_ALIGN_CENTER;
@@ -35867,8 +35880,11 @@ bool cui__grid_rows_at(cui_ctx *ui, cui_id id, cui_rect *view, float *row0_top) 
     if (!cui__has_prev_rect(ui, id)) return false;
     cui_rect r = cui__prev_rect(ui, id);
     cui_scroll_state *ss = cui_state(ui, id ^ CUI__GRID_SCROLL, sizeof *ss);
-    *view = (cui_rect){ r.x, r.y + CUI__GRID_HEAD, r.w, CUI_MAX(0.0f, r.h - CUI__GRID_HEAD) };
-    *row0_top = r.y + CUI__GRID_HEAD - ss->y;
+    /* Fangcun patch: use this frame's head height so bare grids (head 0) report rows at the top. */
+    cui__grid_state *gs = cui_state(ui, id, sizeof *gs);
+    float head = gs->init ? gs->head_h : CUI__GRID_HEAD;
+    *view = (cui_rect){ r.x, r.y + head, r.w, CUI_MAX(0.0f, r.h - head) };
+    *row0_top = r.y + head - ss->y;
     return true;
 }
 
@@ -70828,6 +70844,7 @@ void cui_tree_table_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_col
     g.sort = o->sort;
     g.cursor = &b->vcursor;
     g.anchor = &b->vanchor;
+    g.bare = o->bare;   /* Fangcun patch: pass the embedded-panel flag to the grid */
     int before = b->vcursor;
     bool nav = ui->focus == b->id && (cui_key_pressed(ui, CUI_KEY_UP) || cui_key_pressed(ui, CUI_KEY_DOWN) || cui_key_pressed(ui, CUI_KEY_HOME) ||
                                       cui_key_pressed(ui, CUI_KEY_END) || cui_key_pressed(ui, CUI_KEY_PAGE_UP) || cui_key_pressed(ui, CUI_KEY_PAGE_DOWN));
