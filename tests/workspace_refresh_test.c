@@ -6,10 +6,13 @@
      -c tests/workspace_refresh_test.c -o build/workspace_refresh_test.o
    clang build/workspace_refresh_test.o build/single_file.o build/process.o \
      build/log.o build/project.o build/ui_settings.o build/font_support.o \
-     build/shortcuts.o build/toolchain.o build/git.o build/agent.o \
-     build/workspace_state.o build/workspace_files.o build/cJSON.o \
+     build/shortcuts.o build/toolchain.o build/git.o build/agent_adam.o \
+     build/adam/*.o build/workspace_state.o build/workspace_files.o \
+     build/cJSON.o build/i18n.o build/i18n_zh.o build/i18n_en.o \
      -o build/workspace_refresh_test -framework Cocoa -framework QuartzCore \
-     -framework CoreGraphics -framework OpenGL -liconv -pthread
+     -framework CoreGraphics -framework OpenGL -framework Foundation \
+     -framework AVFoundation -framework CoreAudio -framework AudioToolbox \
+     -framework Security -framework SystemConfiguration -liconv -lz -pthread
    Run: build/workspace_refresh_test <临时目录> */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
@@ -176,11 +179,15 @@ int main(int argc, char **argv) {
     assert(btn.x > label.x);
     assert(fabsf((btn.y + btn.h * 0.5f) - (label.y + label.h * 0.5f)) < 20.0f); /* same header row */
 
-    /* Scroll the tree down, then click the refresh button. */
-    cui_scroll_to(ui, "workspace-tree", 300);
+    /* Scroll the tree down (the tree table's grid owns its scroll area), then
+       click the refresh button; the alternating table id starts a fresh grid
+       state, which is the new scroll reset. */
+    cui_scroll_state *gss = cui_state(ui, cui_make_id(ui, ws_tree_id(&state)) ^ CUI__GRID_SCROLL,
+                                       sizeof *gss);
+    assert(gss);
+    gss->ty = 300.0f;
     frame();
-    cui_scroll_state *ss = cui_state(ui, cui_make_id(ui, "workspace-tree"), sizeof *ss);
-    assert(ss && ss->ty == 300.0f);
+    assert(gss->ty == 300.0f);
 
     write_file(fresh, "int main(void) { return 0; }\n");
     btn = refresh_glyph_rect();
@@ -192,8 +199,9 @@ int main(int argc, char **argv) {
     frame();
     frame();
 
-    ss = cui_state(ui, cui_make_id(ui, "workspace-tree"), sizeof *ss);
-    assert(ss && ss->ty == 0.0f); /* scroll target reset to the top */
+    cui_scroll_state *rs = cui_state(ui, cui_make_id(ui, ws_tree_id(&state)) ^ CUI__GRID_SCROLL,
+                                      sizeof *rs);
+    assert(rs && rs->ty == 0.0f); /* the refreshed id has its own scroll: at the top */
     bool saw_many = false;
     for (int i = 0; i < state.folder_count; i++) {
         const char *p = state.folders[i].path;
@@ -203,9 +211,9 @@ int main(int argc, char **argv) {
     }
     assert(saw_many); /* expanded folder kept its state */
     int saw_fresh = 0;
-    for (int i = 0; i < ui->node_count; i++)
-        if (ui->nodes[i].text && !strcmp(ui->nodes[i].text, "fresh.c")) saw_fresh++;
-    assert(saw_fresh == 1); /* tree shows a file created on disk after opening */
+    for (int i = 0; i < state.ws_node_count; i++)
+        if (!strcmp(state.ws_meta[i].name, "fresh.c")) saw_fresh++;
+    assert(saw_fresh == 1); /* 树模型收录磁盘新建的文件（行虚拟化下不保证绘制） */
 
     cui_destroy(ui);
     puts("PASS: workspace refresh prunes stale folders, reclaims slots, resets scroll on click and keeps expanded state");

@@ -106,6 +106,21 @@ static void right_click_rect(cui_rect r) {
     for (int i = 0; i < 16; i++) frame();
 }
 
+/* 树表语义的双击：两次 press/release 间隔两帧（远小于双击时限）。 */
+static void double_click_rect(cui_rect r) {
+    cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    frame();
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    frame();
+    for (int i = 0; i < 16; i++) frame();
+}
+
 static bool has_label(const char *text) {
     for (int i = 0; i < ui->node_count; i++)
         if (ui->nodes[i].text && !strcmp(ui->nodes[i].text, text) &&
@@ -299,6 +314,16 @@ int main(int argc, char **argv) {
     assert(state.count == 1 && state.active == 0);
     assert(state.tabs[0]->doc.has_path && !strcmp(state.tabs[0]->doc.path, alpha));
 
+    /* 树表交互：单击文件行只选中不打开；双击打开成标签（随后关掉以复原计数）。 */
+    click_rect(tree_rect("beta.c"));
+    assert(state.count == 1);
+    double_click_rect(tree_rect("beta.c"));
+    assert(state.count == 2 && state.active == 1);
+    assert(state.tabs[1]->doc.has_path && !strcmp(state.tabs[1]->doc.path, beta));
+    remove_tab(&state, 1);
+    assert(state.count == 1 && state.active == 0);
+    frame();
+
     /* === Directory node: right click keeps the expanded state. === */
     bool *stale_open = folder_open(&state, stale);
     if (stale_open) *stale_open = true;
@@ -451,11 +476,13 @@ int main(int argc, char **argv) {
         assert(has_label("新 建 目录"));
         assert(file_exists(ws_json));
 
-        /* Expand the new folder, add an existing file on disk, then conflict. */
-        click_rect(tree_rect("新 建 目录"));
+        /* Expand the new folder (double click toggles), add an existing file on
+           disk, then conflict. Disk-side changes need an explicit refresh now. */
+        double_click_rect(tree_rect("新 建 目录"));
         bool *newdir_state = folder_open(&state, newdir);
         assert(newdir_state && *newdir_state);
         write_file(existing, "int existing(void) { return 1; }\n");
+        refresh_workspace(&state);
         frame();
         frame();
         assert(has_label("existing.c"));
@@ -487,7 +514,7 @@ int main(int argc, char **argv) {
         assert(saved_newdir_open);
 
         /* Creating inside a collapsed directory expands it and opens the file. */
-        click_rect(tree_rect("b"));
+        double_click_rect(tree_rect("b"));
         bool *b_state = folder_open(&state, b);
         assert(b_state && !*b_state);
         right_click_rect(tree_rect("b"));
@@ -511,6 +538,7 @@ int main(int argc, char **argv) {
 
         /* === Rename file: prefill, invalid/conflict reject, tab/dirty/git sync. === */
         write_file(taken, "taken\n");
+        refresh_workspace(&state);
         frame();
         frame();
         assert(has_label("taken.c"));

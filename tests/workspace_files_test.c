@@ -284,7 +284,73 @@ int main(int argc, char **argv) {
     assert(fc_ws_delete(ws, rd_new) == FC_OK);
     assert(!fc_ws_exists(rd_new));
 
+    /* === 移动：跨目录、同目录无操作、冲突、移入自身、越界拒绝、目录随内容 === */
+    char mv_dir[FC_PATH_CAP], mv_target[FC_PATH_CAP], mv_file[FC_PATH_CAP], mv_out[FC_PATH_CAP];
+    char mv_taken[FC_PATH_CAP], mv_self[FC_PATH_CAP], mv_self_inner[FC_PATH_CAP];
+    assert(snprintf(mv_dir, sizeof mv_dir, "%s/mv 目录", ws) < (int)sizeof mv_dir);
+    assert(snprintf(mv_target, sizeof mv_target, "%s/目标 dir", ws) < (int)sizeof mv_target);
+    assert(snprintf(mv_file, sizeof mv_file, "%s/mv file.c", mv_dir) < (int)sizeof mv_file);
+    assert(snprintf(mv_taken, sizeof mv_taken, "%s/taken.c", mv_target) < (int)sizeof mv_taken);
+    assert(snprintf(mv_self, sizeof mv_self, "%s/mvdir", ws) < (int)sizeof mv_self);
+    assert(snprintf(mv_self_inner, sizeof mv_self_inner, "%s/into", mv_self)
+           < (int)sizeof mv_self_inner);
+    assert(fc_ws_create_folder(ws, ws, "mv 目录", mv_dir, sizeof mv_dir) == FC_OK);
+    assert(fc_ws_create_folder(ws, ws, "目标 dir", mv_target, sizeof mv_target) == FC_OK);
+    assert(fc_ws_create_folder(ws, ws, "mvdir", mv_self, sizeof mv_self) == FC_OK);
+    assert(fc_ws_create_folder(ws, mv_self, "into", mv_self_inner, sizeof mv_self_inner) == FC_OK);
+    write_file(mv_file, "int mv = 1;\n");
+    write_file(mv_taken, "taken\n");
+    char mv_loser[FC_PATH_CAP];
+    assert(snprintf(mv_loser, sizeof mv_loser, "%s/taken.c", mv_dir) < (int)sizeof mv_loser);
+    write_file(mv_loser, "loser\n");
+
+    assert(fc_ws_move(ws, mv_file, mv_target, mv_out, sizeof mv_out) == FC_OK);
+    assert(snprintf(expected2, sizeof expected2, "%s/mv file.c", mv_target)
+           < (int)sizeof expected2);
+    assert(!strcmp(mv_out, expected2) && !fc_ws_exists(mv_file) && fc_ws_exists(mv_out));
+    read_all(mv_out, text, sizeof text);
+    assert(!strcmp(text, "int mv = 1;\n"));
+
+    /* 同目录移动是无操作成功。 */
+    assert(fc_ws_move(ws, mv_out, mv_target, mv_file, sizeof mv_file) == FC_OK);
+    assert(!strcmp(mv_file, mv_out) && fc_ws_exists(mv_out));
+
+    /* 目标已有同名条目：冲突且不移动。 */
+    assert(fc_ws_move(ws, mv_loser, mv_target, mv_out, sizeof mv_out) == FC_CONFLICT);
+    assert(fc_ws_exists(mv_loser));
+    read_all(mv_taken, text, sizeof text);
+    assert(!strcmp(text, "taken\n"));
+
+    /* 目录连同内容移动。 */
+    char mv_deep[FC_PATH_CAP], mv_deep_after[FC_PATH_CAP];
+    assert(snprintf(mv_deep, sizeof mv_deep, "%s/deep inner.txt", mv_self) < (int)sizeof mv_deep);
+    write_file(mv_deep, "deep\n");
+    assert(fc_ws_move(ws, mv_self, mv_target, mv_out, sizeof mv_out) == FC_OK);
+    assert(snprintf(expected2, sizeof expected2, "%s/mvdir", mv_target) < (int)sizeof expected2);
+    assert(!strcmp(mv_out, expected2) && !fc_ws_exists(mv_self));
+    assert(snprintf(mv_deep_after, sizeof mv_deep_after, "%s/deep inner.txt", mv_out)
+           < (int)sizeof mv_deep_after);
+    assert(fc_ws_exists(mv_deep_after));
+
+    /* 目录不能移入自身或其子目录。 */
+    assert(fc_ws_move(ws, mv_out, mv_out, mv_file, sizeof mv_file) == FC_INVALID);
+    char mv_into[FC_PATH_CAP];
+    assert(snprintf(mv_into, sizeof mv_into, "%s/into", mv_out) < (int)sizeof mv_into);
+    assert(fc_ws_move(ws, mv_out, mv_into, mv_file, sizeof mv_file) == FC_INVALID);
+    assert(fc_ws_exists(mv_out) && fc_ws_exists(mv_into));
+
+    /* 越界拒绝：源是逃逸符号链接、目标目录在工作区外、移动根自身。 */
+    assert(fc_ws_move(ws, linkout, mv_target, mv_out, sizeof mv_out) == FC_INVALID);
+    assert(fc_ws_exists(linkout));
+    assert(fc_ws_move(ws, mv_taken, outside, mv_out, sizeof mv_out) == FC_INVALID);
+    assert(fc_ws_exists(mv_taken));
+    assert(fc_ws_move(ws, ws, mv_target, mv_out, sizeof mv_out) == FC_INVALID);
+    assert(fc_ws_exists(ws));
+    char mv_nope[FC_PATH_CAP];
+    assert(snprintf(mv_nope, sizeof mv_nope, "%s/mv-nope.txt", ws) < (int)sizeof mv_nope);
+    assert(fc_ws_move(ws, mv_nope, mv_target, mv_out, sizeof mv_out) == FC_IO);
+
     assert(!setenv("PATH", old_path, 1));
-    puts("PASS: workspace files validate names, create/rename/delete inside the root, refuse conflicts and escapes, and delete without following symlinks");
+    puts("PASS: workspace files validate names, create/rename/move/delete inside the root, refuse conflicts and escapes, move without following symlinks, and delete without following symlinks");
     return 0;
 }
