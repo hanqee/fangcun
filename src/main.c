@@ -34,6 +34,8 @@
 #define MAX_FOLDERS 128
 #define MAX_DEPTH 8
 #define MAX_ENTRIES 256
+#define MAX_TREE_NODES 4096
+#define WS_TREE_NAME_CAP 256
 #define FC_AGENT_BLOCK_MAX 96
 
 /* One rendered line of the Agent conversation. Streaming TEXT events append
@@ -59,6 +61,12 @@ typedef struct {
     char path[FC_PATH_CAP];
     bool open;
 } folder_state;
+
+/* 树表节点的应用侧元数据：路径按父链即时拼接，不单独存储。 */
+typedef struct {
+    char name[WS_TREE_NAME_CAP];
+    bool is_dir;
+} ws_tree_meta;
 
 typedef struct {
     editor_tab *tabs[MAX_TABS];
@@ -139,6 +147,16 @@ typedef struct {
     bool ws_delete_open;
     char ws_delete_path[FC_PATH_CAP];
     ui_text_key ws_delete_error;
+    /* 工作区树表（cui_tree_table，支持行拖拽）：节点数组由应用持有，
+       内容变更时失效重建；展开状态与持久化仍以 a->folders[] 为准。 */
+    cui_tree_node ws_nodes[MAX_TREE_NODES];
+    ws_tree_meta ws_meta[MAX_TREE_NODES];
+    int ws_node_count, ws_tree_root, ws_cursor;
+    bool ws_tree_ready, ws_tree_stale, ws_tree_full_reset;
+    int ws_tree_gen;                /* 刷新/换工作区时交替表 id，重置网格滚动与光标 */
+    ui_text_key ws_tree_note;       /* 越限提示：不可读/条目/深度上限，UI_TEXT_COUNT 为无 */
+    char ws_tree_ws[FC_PATH_CAP];   /* 节点数组对应的根路径快照 */
+    char ws_tree_tab_path[FC_PATH_CAP]; /* 上次跟随活动标签的树选中路径 */
     char agent_input[256];         /* draft line of the chat input */
     fc_agent_session *agent;       /* BYOK session; created on first send */
     int agent_model_sel;           /* preferences.models index of the active model */
@@ -744,6 +762,10 @@ static void close_folder(app_state *a) {
     a->workspace[0] = 0;
     a->folder_count = 0;
     a->ws_root_collapsed = false;
+    a->ws_tree_ready = false;
+    a->ws_node_count = 0;
+    a->ws_tree_ws[0] = 0;
+    a->ws_tree_tab_path[0] = 0;
     ws_reset_dialogs(a);
     a->project_mode = false;
     reset_project_exec(a);
@@ -1057,8 +1079,9 @@ static bool *folder_open(app_state *a, const char *path) {
 }
 
 static bool folder_state_valid(const app_state *a, const char *path);
-static void refresh_workspace(cui_ctx *ui, app_state *a);
-static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, bool is_dir);
+static void refresh_workspace(app_state *a);
+static void ws_menu_items(cui_ctx *ui, app_state *a, const char *path, bool is_dir);
+static void ws_tree_handle_drop(app_state *a, const cui_tree_table_events *ev);
 static void workspace_root_menu(cui_ctx *ui, app_state *a);
 
 /* Enumerate only expanded directories. Limit depth and rows so a large folder
@@ -1112,56 +1135,284 @@ static const char *ws_file_icon(const char *name) {
     return CUI_ICON_FILE;
 }
 
-static void draw_folder(cui_ctx *ui, app_state *a, const char *path, int depth) {
-    if (depth >= MAX_DEPTH) { cui_muted(ui, T(a, UI_DEPTH_LIMIT)); return; }
+/* ---- 工作区树表（cui_tree_table + 拖拽移动）----
+   轻量树无拖拽能力，迁移到树表：节点数组由应用持有，目录内容惰性加载；
+   展开状态以 a->folders[] 为唯一来源，内容变化时失效重建（保留光标与选中），
+   刷新或换工作区通过交替表 id 重置网格内部滚动，代替旧的 cui_scroll_to。 */
+static const char *ws_tree_id(app_state *a) {
+    return a->ws_tree_gen ? "workspace-tree-b" : "workspace-tree";
+}
+
+static bool folder_is_open(app_state *a, const char *path) {
+    for (int i = 0; i < a->folder_count; i++)
+        if (!strcmp(a->folders[i].path, path)) return a->folders[i].open;
+    return false;
+}
+
+/* 按父链把节点拼成工作区内的完整路径（'/' 分隔，与标签页路径同源）。 */
+static bool ws_node_path(app_state *a, int node, char *out, size_t cap) {
+    if (node < 0 || node >= a->ws_node_count) return false;
+    const char *seg[MAX_DEPTH + 2];
+    int depth = 0;
+    for (int n = node; n >= 0; n = a->ws_nodes[n].parent) {
+        if (depth >= (int)(sizeof seg / sizeof seg[0])) return false;
+        seg[depth++] = a->ws_meta[n].name;
+    }
+    size_t used = strlen(a->ws_tree_ws);
+    if (used >= cap) return false;
+    memcpy(out, a->ws_tree_ws, used + 1);
+    for (int i = depth - 1; i >= 0; i--) {
+        int n = snprintf(out + used, cap - used, "/%s", seg[i]);
+        if (n < 0 || (size_t)n >= cap - used) return false;
+        used += (size_t)n;
+    }
+    return true;
+}
+
+static int ws_node_depth(app_state *a, int node) {
+    int depth = 0;
+    for (int n = a->ws_nodes[node].parent; n >= 0; n = a->ws_nodes[n].parent) depth++;
+    return depth;   /* 顶层为 0 */
+}
+
+/* 与旧 draw_folder 相同的符号链接逃逸拦截：子项 realpath 必须仍在工作区内。 */
+static bool ws_child_contained(app_state *a, const char *child) {
+#ifdef _WIN32
+    (void)a; (void)child;
+    return true;
+#else
+    char root[FC_PATH_CAP], physical[FC_PATH_CAP];
+    if (!realpath(a->ws_tree_ws, root) || !realpath(child, physical)) return false;
+    size_t root_len = strlen(root);
+    return !strncmp(physical, root, root_len) &&
+           (!physical[root_len] || physical[root_len] == '/');
+#endif
+}
+
+/* 枚举 parent 目录的一层子项追加进节点数组。返回 false 表示提前中止
+   （深度上限或目录不可读），调用方据此保留箭头并登记越限提示。 */
+static bool ws_tree_load(app_state *a, int parent, int depth) {
+    char dir[FC_PATH_CAP];
+    if (parent < 0) snprintf(dir, sizeof dir, "%s", a->ws_tree_ws);
+    else if (!ws_node_path(a, parent, dir, sizeof dir)) return false;
+    if (depth >= MAX_DEPTH) {
+        if (a->ws_tree_note == UI_TEXT_COUNT) a->ws_tree_note = UI_DEPTH_LIMIT;
+        return false;
+    }
     cui_file_entry entries[MAX_ENTRIES];
     char names[32768];
-    int count = cui_fs_list(NULL, path, entries, MAX_ENTRIES, names, sizeof names, true);
-    if (count < 0) { cui_muted(ui, T(a, UI_CANNOT_READ_FOLDER)); return; }
+    int count = cui_fs_list(NULL, dir, entries, MAX_ENTRIES, names, sizeof names, true);
+    if (count < 0) {
+        if (a->ws_tree_note == UI_TEXT_COUNT) a->ws_tree_note = UI_CANNOT_READ_FOLDER;
+        return false;
+    }
     qsort(entries, (size_t)count, sizeof entries[0], ws_tree_cmp);
-#ifndef _WIN32
-    char root[FC_PATH_CAP];
-    if (!realpath(a->workspace, root)) { cui_muted(ui, T(a, UI_CANNOT_READ_WORKSPACE)); return; }
-    size_t root_len = strlen(root);
-#endif
+    int prev = -1;   /* 本批已链接的最后一个兄弟 */
     for (int i = 0; i < count; i++) {
         const char *name = entries[i].name;
         if (!name || !strcmp(name, ".") || !strcmp(name, "..")) continue;
         if (ws_is_noise(name, entries[i].dir)) continue;
-        /* Prevent a symlinked directory from escaping the selected workspace. */
-#ifndef _WIN32
-        char physical[FC_PATH_CAP];
-#endif
         char child[FC_PATH_CAP];
-        int n = snprintf(child, sizeof child, "%s%s%s", path,
-                         path[strlen(path) - 1] == '/' || path[strlen(path) - 1] == '\\' ? "" : "/", name);
+        int n = snprintf(child, sizeof child, "%s%s%s", dir,
+                         dir[strlen(dir) - 1] == '/' || dir[strlen(dir) - 1] == '\\' ? "" : "/", name);
         if (n < 0 || n >= (int)sizeof child) continue;
-#ifndef _WIN32
-        if (!realpath(child, physical) || strncmp(physical, root, root_len) ||
-            (physical[root_len] && physical[root_len] != '/')) continue;
-#endif
-        if (entries[i].dir) {
-            bool *expanded = folder_open(a, child);
-            if (!expanded) { cui_muted(ui, T(a, UI_FOLDER_LIMIT)); break; }
-            bool open_now = cui_tree_begin(ui, name, expanded, &(cui_tree_opts){0});
-            /* 右键菜单必须紧跟产生 last_id 的树节点构建；菜单里的删除/刷新
-               可能改动目录状态，之后重新校验再决定是否递归子目录。 */
-            workspace_tree_menu(ui, a, child, true);
-            if (open_now) {
-                if (folder_state_valid(a, child)) draw_folder(ui, a, child, depth + 1);
-                cui_tree_end(ui);
-            }
+        if (!ws_child_contained(a, child)) continue;
+        if (a->ws_node_count >= MAX_TREE_NODES) {
+            if (a->ws_tree_note == UI_TEXT_COUNT) a->ws_tree_note = UI_ENTRY_LIMIT;
+            return true;
+        }
+        int idx = a->ws_node_count++;
+        cui_tree_node *nd = &a->ws_nodes[idx];
+        nd->parent = parent;
+        nd->first_child = -1;
+        nd->next_sibling = -1;
+        nd->flags = entries[i].dir ? (uint32_t)CUI_TREE_HAS_CHILDREN : 0;
+        snprintf(a->ws_meta[idx].name, sizeof a->ws_meta[idx].name, "%s", name);
+        a->ws_meta[idx].is_dir = entries[i].dir;
+        if (parent >= 0) {
+            if (a->ws_nodes[parent].first_child < 0) a->ws_nodes[parent].first_child = idx;
+            if (prev >= 0) a->ws_nodes[prev].next_sibling = idx;
         } else {
-            bool ignored = false;
-            cui_tree_begin(ui, name, &ignored, &(cui_tree_opts){ .leaf = true,
-                .icon = ws_file_icon(name),
-                .selected = current(a) && current(a)->doc.has_path &&
-                    !strcmp(current(a)->doc.path, child) });
-            workspace_tree_menu(ui, a, child, false);
-            if (cui_tree_clicked(ui)) open_path(a, child);
+            if (a->ws_tree_root < 0) a->ws_tree_root = idx;
+            if (prev >= 0) a->ws_nodes[prev].next_sibling = idx;
+        }
+        prev = idx;
+        if (entries[i].dir && folder_is_open(a, child)) {
+            nd->flags |= CUI_TREE_OPEN;
+            if (!ws_tree_load(a, idx, depth + 1)) break;   /* 触底/不可读：整批停止 */
+            /* 空目录（或子项全被过滤）展开后不再显示箭头 */
+            if (nd->first_child < 0) nd->flags &= ~(uint32_t)CUI_TREE_HAS_CHILDREN;
         }
     }
-    if (count == MAX_ENTRIES) cui_muted(ui, T(a, UI_ENTRY_LIMIT));
+    if (count == MAX_ENTRIES && a->ws_tree_note == UI_TEXT_COUNT)
+        a->ws_tree_note = UI_ENTRY_LIMIT;
+    return true;
+}
+
+/* 全量重建节点数组。keep_view 时按旧光标与选中路径在新数组中还原位置。 */
+static void ws_tree_rebuild(app_state *a, bool keep_view) {
+    char cursor_path[FC_PATH_CAP] = "", sel_path[FC_PATH_CAP] = "";
+    if (keep_view) {
+        if (a->ws_cursor >= 0 && a->ws_cursor < a->ws_node_count)
+            ws_node_path(a, a->ws_cursor, cursor_path, sizeof cursor_path);
+        for (int i = 0; i < a->ws_node_count; i++) {
+            if (!(a->ws_nodes[i].flags & CUI_TREE_SELECTED)) continue;
+            if (ws_node_path(a, i, sel_path, sizeof sel_path)) break;
+            sel_path[0] = 0;
+        }
+    }
+    a->ws_node_count = 0;
+    a->ws_tree_root = -1;
+    a->ws_tree_note = UI_TEXT_COUNT;
+    snprintf(a->ws_tree_ws, sizeof a->ws_tree_ws, "%s", a->workspace);
+    ws_tree_load(a, -1, 0);
+    a->ws_cursor = -1;
+    bool want_cursor = cursor_path[0] != 0;
+    bool want_sel = sel_path[0] != 0;
+    for (int i = 0; i < a->ws_node_count && (want_cursor || want_sel); i++) {
+        char p[FC_PATH_CAP];
+        if (!ws_node_path(a, i, p, sizeof p)) continue;
+        if (want_cursor && !strcmp(p, cursor_path)) { a->ws_cursor = i; want_cursor = false; }
+        if (want_sel && !strcmp(p, sel_path)) {
+            a->ws_nodes[i].flags |= CUI_TREE_SELECTED;
+            want_sel = false;
+        }
+    }
+    a->ws_tree_ready = true;
+    a->ws_tree_stale = false;
+    a->ws_tree_full_reset = false;
+}
+
+static void ws_tree_invalidate(app_state *a) { a->ws_tree_stale = true; }
+
+static void ws_tree_reload(app_state *a) {
+    a->ws_tree_stale = true;
+    a->ws_tree_full_reset = true;
+}
+
+static const char *ws_tree_label(void *user, int node) {
+    const app_state *a = user;
+    return node >= 0 && node < a->ws_node_count ? a->ws_meta[node].name : "";
+}
+
+/* 磁盘语义只支持“移入目录”：文件落点与条目前后缘一律拒绝。 */
+static bool ws_tree_can_drop(void *user, int target, int where) {
+    const app_state *a = user;
+    return where == CUI_TREE_DROP_INSIDE && target >= 0 && target < a->ws_node_count &&
+           a->ws_meta[target].is_dir;
+}
+
+static void draw_workspace_tree(cui_ctx *ui, app_state *a) {
+    if (!a->workspace[0]) return;
+    bool same_ws = a->ws_tree_ready && !strcmp(a->ws_tree_ws, a->workspace);
+    if (!same_ws || a->ws_tree_stale) {
+        bool keep = same_ws && !a->ws_tree_full_reset;
+        if (!keep) {
+            a->ws_tree_gen ^= 1;
+            a->ws_tree_tab_path[0] = 0;
+        }
+        ws_tree_rebuild(a, keep);
+    } else {
+        a->ws_tree_full_reset = false;
+    }
+
+    /* 活动标签变化时树选中跟随（仅路径变化时跳转一次）。 */
+    editor_tab *tab = current(a);
+    const char *doc_path = tab && tab->doc.has_path ? tab->doc.path : NULL;
+    if (doc_path && strcmp(doc_path, a->ws_tree_tab_path) != 0) {
+        snprintf(a->ws_tree_tab_path, sizeof a->ws_tree_tab_path, "%s", doc_path);
+        for (int i = 0; i < a->ws_node_count; i++) {
+            char p[FC_PATH_CAP];
+            if (!ws_node_path(a, i, p, sizeof p) || strcmp(p, doc_path)) continue;
+            for (int k = 0; k < a->ws_node_count; k++)
+                a->ws_nodes[k].flags &= ~(uint32_t)CUI_TREE_SELECTED;
+            a->ws_nodes[i].flags |= CUI_TREE_SELECTED;
+            a->ws_cursor = i;
+            break;
+        }
+    }
+
+    cui_grid_column cols[] = { { .title = "", .fixed = true } };
+    cui_tree_table_begin_ex(ui, ws_tree_id(a), cols, 1, a->ws_nodes, a->ws_node_count,
+        &(cui_tree_table_opts){
+            .cursor = &a->ws_cursor,
+            .label = ws_tree_label,
+            .user = a,
+            .draggable = true,
+            .can_drop = ws_tree_can_drop,
+            .row_height = 26,
+            .bare = true,
+        });
+    int n;
+    while ((n = cui_tree_table_row(ui)) >= 0) {
+        bool dir = a->ws_meta[n].is_dir;
+        cui_tree_table_name(ui, a->ws_meta[n].name,
+            dir ? ((a->ws_nodes[n].flags & CUI_TREE_OPEN) ? CUI_ICON_FOLDER_OPEN : CUI_ICON_FOLDER)
+                : ws_file_icon(a->ws_meta[n].name));
+    }
+    cui_tree_table_events ev = cui_tree_table_end(ui);
+
+    if (ev.expanded >= 0 && ev.expanded < a->ws_node_count) {
+        char p[FC_PATH_CAP];
+        if (ws_node_path(a, ev.expanded, p, sizeof p)) {
+            bool *o = folder_open(a, p);
+            if (o) *o = true;
+            ws_persist(a);
+        }
+    }
+    if (ev.collapsed >= 0 && ev.collapsed < a->ws_node_count) {
+        char p[FC_PATH_CAP];
+        if (ws_node_path(a, ev.collapsed, p, sizeof p)) {
+            bool *o = folder_open(a, p);
+            if (o) *o = false;
+            ws_persist(a);
+        }
+    }
+    for (int k = 0; k < ev.load_count; k++) {
+        int node = ev.load[k];
+        if (node < 0 || node >= a->ws_node_count) continue;
+        bool listed = ws_tree_load(a, node, ws_node_depth(a, node) + 1);
+        a->ws_nodes[node].flags &= ~(uint32_t)CUI_TREE_LOADING;
+        if (listed && a->ws_nodes[node].first_child < 0)
+            a->ws_nodes[node].flags &= ~(uint32_t)CUI_TREE_HAS_CHILDREN;
+    }
+    if (ev.activated >= 0 && ev.activated < a->ws_node_count) {
+        int node = ev.activated;
+        char p[FC_PATH_CAP];
+        if (ws_node_path(a, node, p, sizeof p)) {
+            if (a->ws_meta[node].is_dir) {
+                /* 双击目录切换展开/折叠（箭头与键盘路径由树表自理并发事件）。 */
+                cui_tree_node *nd = &a->ws_nodes[node];
+                if (nd->flags & CUI_TREE_OPEN) {
+                    nd->flags &= ~(uint32_t)CUI_TREE_OPEN;
+                } else {
+                    nd->flags |= CUI_TREE_OPEN;
+                    bool listed = ws_tree_load(a, node, ws_node_depth(a, node) + 1);
+                    if (listed && nd->first_child < 0) nd->flags &= ~(uint32_t)CUI_TREE_HAS_CHILDREN;
+                }
+                bool *o = folder_open(a, p);
+                if (o) *o = (nd->flags & CUI_TREE_OPEN) != 0;
+                ws_persist(a);
+            } else {
+                open_path(a, p);
+            }
+        }
+    }
+    if (ev.drop_count > 0) ws_tree_handle_drop(a, &ev);
+
+    /* 树表右键菜单：end 之后每帧构建；右键本身不打开标签、不改展开状态。 */
+    int menu_node = -1;
+    if (cui_tree_table_menu_begin(ui, ws_tree_id(a), &menu_node)) {
+        char path[FC_PATH_CAP] = "";
+        bool dir = false;
+        if (menu_node >= 0 && menu_node < a->ws_node_count) {
+            dir = a->ws_meta[menu_node].is_dir;
+            if (!ws_node_path(a, menu_node, path, sizeof path)) path[0] = 0;
+        }
+        if (path[0]) ws_menu_items(ui, a, path, dir);
+        cui_tree_table_menu_end(ui);
+    }
+    if (a->ws_tree_note != UI_TEXT_COUNT) cui_muted(ui, T(a, a->ws_tree_note));
 }
 
 /* 刷新时的目录状态校验：路径必须仍是工作区内的可读目录。
@@ -1310,6 +1561,53 @@ static bool ws_sync_rename_state(app_state *a, const char *old_path, const char 
     return true;
 }
 
+/* 拖拽落点处理：把被拖节点逐个 fc_ws_move 进目标目录，成功后同步标签页路径、
+   展开状态、Git 差异选择与 workspace.json。目录移入自身子目录给出专用提示；
+   移动中途失败即停止，未移动任何一项时报告失败原因。 */
+static void ws_tree_handle_drop(app_state *a, const cui_tree_table_events *ev) {
+    if (ev->drop_target < 0 || ev->drop_target >= a->ws_node_count || ev->drop_count <= 0)
+        return;
+    char dest[FC_PATH_CAP];
+    if (!ws_node_path(a, ev->drop_target, dest, sizeof dest)) return;
+    for (int k = 0; k < ev->drop_count; k++) {
+        int node = ev->dropped[k];
+        if (node < 0 || node >= a->ws_node_count || !a->ws_meta[node].is_dir) continue;
+        char src[FC_PATH_CAP];
+        if (ws_node_path(a, node, src, sizeof src) && ws_path_prefix_match(dest, src)) {
+            message_text(a, UI_WS_ERR_INTO_SELF);
+            return;
+        }
+    }
+    int moved = 0;
+    bool diff_changed = false;
+    fc_result fail = FC_OK;
+    for (int k = 0; k < ev->drop_count; k++) {
+        int node = ev->dropped[k];
+        char src[FC_PATH_CAP], out[FC_PATH_CAP];
+        if (node < 0 || node >= a->ws_node_count ||
+            !ws_node_path(a, node, src, sizeof src)) continue;
+        fc_result r = fc_ws_move(a->workspace, src, dest, out, sizeof out);
+        if (r != FC_OK) { fail = r; break; }
+        if (strcmp(src, out) != 0) {
+            diff_changed = ws_sync_rename_state(a, src, out) || diff_changed;
+            moved++;
+        }
+    }
+    if (!moved) {
+        if (fail != FC_OK) message_text(a, ws_error_key(fail));
+        return;
+    }
+    ws_expand_dir(a, dest);
+    ws_tree_invalidate(a);
+    prune_workspace_folders(a);
+    refresh_git(a);
+    if (diff_changed) git_load_diff(a);
+    ws_persist(a);
+    a->has_result_message = false;
+    a->last_message_key = UI_WS_MOVE_DONE;
+    fc_format(a->message, sizeof a->message, UI_WS_MOVE_DONE, moved);
+}
+
 static void ws_begin_create(app_state *a, const char *parent, bool folder) {
     snprintf(a->ws_name_parent, sizeof a->ws_name_parent, "%s", parent);
     a->ws_name_input[0] = 0;
@@ -1346,6 +1644,7 @@ static void ws_do_create(app_state *a, bool folder) {
     a->ws_name_error = UI_TEXT_COUNT;
     prune_workspace_folders(a);
     ws_expand_dir(a, a->ws_name_parent);
+    ws_tree_invalidate(a);
     ws_persist(a);
     clear_message(a);
     if (!folder) open_path(a, created);
@@ -1362,6 +1661,7 @@ static void ws_do_rename(app_state *a) {
     if (strcmp(old_path, new_path) != 0) {
         bool diff_changed = ws_sync_rename_state(a, old_path, new_path);
         prune_workspace_folders(a);
+        ws_tree_invalidate(a);
         refresh_git(a);
         if (diff_changed) git_load_diff(a);
         ws_persist(a);
@@ -1379,17 +1679,18 @@ static void ws_do_delete(app_state *a) {
     ws_close_tabs_under(a, target);
     ws_clear_git_selection_under(a, target);
     prune_workspace_folders(a);
+    ws_tree_invalidate(a);
     refresh_git(a);
     ws_persist(a);
     clear_message(a);
 }
 
-/* 工作区面板的刷新按钮：清理失效目录状态并把目录树滚回顶部；
-   目录内容由下一帧 draw_folder 从磁盘重新枚举（立即模式）。 */
-static void refresh_workspace(cui_ctx *ui, app_state *a) {
+/* 工作区面板的刷新按钮：清理失效目录状态并整树重载；树表 id 交替使内部滚动
+   与光标复位（等价旧版的 cui_scroll_to 回顶），磁盘内容由下一帧重新枚举。 */
+static void refresh_workspace(app_state *a) {
     if (!a->workspace[0]) return;
     prune_workspace_folders(a);
-    cui_scroll_to(ui, "workspace-tree", 0);
+    ws_tree_reload(a);
 }
 
 /* 以 root（当前项目主目录）为根计算 full 的相对路径；full 不在 root
@@ -1410,12 +1711,9 @@ static const char *ws_relative_path(const char *root, const char *full,
     return out;
 }
 
-/* 目录树节点的右键菜单。id 按完整路径区分，保证不同层级同名节点的菜单互不串扰；
-   必须在对应 cui_tree_begin 之后立即调用，右键本身不会触发打开或展开。 */
-static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, bool is_dir) {
-    char menu_id[FC_PATH_CAP + 24];
-    int n = snprintf(menu_id, sizeof menu_id, "ws-ctx:%s", path);
-    if (n <= 0 || (size_t)n >= sizeof menu_id || !cui_context_menu_begin(ui, menu_id)) return;
+/* 树表节点的右键菜单条目，在 cui_tree_table_menu_begin 作用域内调用；
+   条目按完整路径动作，右键本身不会触发打开或展开。 */
+static void ws_menu_items(cui_ctx *ui, app_state *a, const char *path, bool is_dir) {
     if (!is_dir) {
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_OPEN),
                              &(cui_menu_item_opts){ .icon = CUI_ICON_FILE }))
@@ -1480,9 +1778,8 @@ static void workspace_tree_menu(cui_ctx *ui, app_state *a, const char *path, boo
         cui_menu_separator(ui);
         if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REFRESH),
                              &(cui_menu_item_opts){ .icon = CUI_ICON_REFRESH_CW }))
-            refresh_workspace(ui, a);
+            refresh_workspace(a);
     }
-    cui_context_menu_end(ui);
 }
 
 /* 工作区根行右键菜单；根路径先快照，菜单项“关闭文件夹”可能清空 workspace。 */
@@ -1499,7 +1796,7 @@ static void workspace_root_menu(cui_ctx *ui, app_state *a) {
     cui_menu_separator(ui);
     if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REFRESH),
                          &(cui_menu_item_opts){ .icon = CUI_ICON_REFRESH_CW }))
-        refresh_workspace(ui, a);
+        refresh_workspace(a);
     if (cui_menu_item_ex(ui, T(a, UI_WS_CTX_REVEAL_OPEN),
                          &(cui_menu_item_opts){ .icon = CUI_ICON_EXTERNAL_LINK })) {
         if (fc_ws_reveal(root, true) != FC_OK) message_text(a, UI_WS_ERR_REVEAL);
@@ -3130,7 +3427,7 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
             cui_spacer(ui);
             if (a->workspace[0] &&
                 cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_WORKSPACE)))
-                refresh_workspace(ui, a);
+                refresh_workspace(a);
             if (cui_icon_button(ui, CUI_ICON_X, .tooltip = T(a, UI_HIDE_PROJECT_PANEL)))
                 a->project_panel_visible = false;
         }
@@ -3141,11 +3438,8 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
                 a->ws_root_collapsed = !a->ws_root_collapsed;
             workspace_root_menu(ui, a);
             /* 菜单里的“关闭文件夹”可能已清空工作区并关闭全部标签。 */
-            if (a->workspace[0] && !a->ws_root_collapsed) {
-                cui_scroll(ui, .id = "workspace-tree", .width = CUI_FILL, .height = CUI_FILL) {
-                    draw_folder(ui, a, a->workspace, 0);
-                }
-            }
+            if (a->workspace[0] && !a->ws_root_collapsed)
+                draw_workspace_tree(ui, a);
         } else {
             cui_muted(ui, T(a, UI_NO_FOLDER));
             if (cui_button(ui, T(a, UI_OPEN_FOLDER_ACTION), .size = CUI_SIZE_SM)) open_folder(a);

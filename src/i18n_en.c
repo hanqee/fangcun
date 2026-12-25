@@ -351,4 +351,6 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_PICK_COMPILER_DIR] = "Choose the compiler folder",
     [UI_DETECTED] = "Detected Tools",
     [UI_GIT_AUTO_HINT] = "Empty = auto (PATH → common install folders)",
+    [UI_WS_MOVE_DONE] = "Moved {0:d} item(s)",
+    [UI_WS_ERR_INTO_SELF] = "Cannot move a folder into itself",
 };
