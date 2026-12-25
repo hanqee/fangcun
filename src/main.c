@@ -1843,15 +1843,25 @@ static void agent_execute_tool(app_state *a, const char *name,
                     if (!hit) snprintf(out, cap, "error: old text not found in %s", full);
                     else {
                         size_t oldlen = strlen(jold->valuestring), newlen = strlen(jnew->valuestring);
+                        size_t head = (size_t)(hit - buf);
                         size_t tail = (size_t)(buf + size - (hit + oldlen));
-                        if (size - oldlen + newlen >= cap) snprintf(out, cap, "error: result too large");
+                        /* 补丁后总长可以超过原文件：先按需扩容再搬移。旧写法拿
+                           结果缓冲的 cap 当文件缓冲上限，newlen>oldlen 且总长
+                           <cap 时 memmove 直接写越出 buf 堆块（Win 堆破坏静默杀进程）。 */
+                        size_t need = head + newlen + tail + 1;
+                        char *grown = need > (size_t)size + 1 ? realloc(buf, need) : buf;
+                        if (!grown) snprintf(out, cap, "error: out of memory");
                         else {
+                            buf = grown;
+                            hit = buf + head;
                             memmove(hit + newlen, hit + oldlen, tail + 1);
                             memcpy(hit, jnew->valuestring, newlen);
                             FILE *w = fopen(full, "wb");
                             if (!w) snprintf(out, cap, "error: cannot write %s", full);
                             else {
-                                fwrite(hit, 1, newlen + tail, w);
+                                /* wb 已截断，必须整文件回写：旧写法从 hit 起写，
+                                   命中位置之前的内容被静默丢弃。 */
+                                fwrite(buf, 1, need - 1, w);
                                 fclose(w);
                                 snprintf(out, cap, "patched %s", full);
                             }
