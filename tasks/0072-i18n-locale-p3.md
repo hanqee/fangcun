@@ -54,7 +54,7 @@
 
 ## 遗留问题与下一步
 
-- 本任务提交记录见文末补记；未推送远端。
+- 本任务提交：`6fb5700 feat(i18n): 语言偏好改存 locale code 并接入系统语言侦测`（未推送远端）。
 - Windows 下 `GetUserDefaultUILanguage` 分支与 macOS 首启跟随行为未在实机验证，标为“未测试”。
 - `UI_ZH_LABEL`／`UI_EN_LABEL` 已无引用，P5 清退；段控件 8 语言上限在 P4 视需要扩容。
 - P4：JSON 语言包（`<安装目录>/locales/*.json`、`pack:1`、key_index 校验、≤256KB）加载后注入注册表，即可复用本次的列表与查找链。
