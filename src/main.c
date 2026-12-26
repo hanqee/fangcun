@@ -1987,6 +1987,60 @@ static void draw_empty_editor(cui_ctx *ui, const app_state *a) {
     }
 }
 
+/* 0077：编辑区右键菜单。CUI 补丁在右键命中正文时把 last_id 锚到行节点并
+   已把光标挪到点击处；cui_context_menu_begin 只在锚点吻合的那一帧开弹窗，
+   之后每帧都要照常调用维持绘制。弹窗会再压一层自身 id 作用域，编辑器状态
+   却在当前作用域，故 can_undo/can_redo 先读、命令延到菜单关闭后回投，
+   下一帧走与键盘快捷键完全相同的路径。须与 cui_code_editor 同处一个作用域。 */
+static void editor_context_menu(cui_ctx *ui, app_state *a,
+                                const cui_code_editor_result *edit) {
+    bool can_undo = cui_code_editor_can_undo(ui, "source");
+    bool can_redo = cui_code_editor_can_redo(ui, "source");
+    cui_editor_cmd cmd = 0;
+    bool find_req = false, wrap_toggle = false;
+    const char *prim = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
+    char hint[16];
+    if (cui_context_menu_begin(ui, "editor-ctx")) {
+        snprintf(hint, sizeof hint, "%s Z", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_UNDO), &(cui_menu_item_opts){
+                .icon = CUI_ICON_UNDO_2, .shortcut = hint, .disabled = !can_undo }))
+            cmd = CUI_EDITOR_UNDO;
+        snprintf(hint, sizeof hint, "%s ⇧Z", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_REDO), &(cui_menu_item_opts){
+                .icon = CUI_ICON_REDO_2, .shortcut = hint, .disabled = !can_redo }))
+            cmd = CUI_EDITOR_REDO;
+        cui_menu_separator(ui);
+        snprintf(hint, sizeof hint, "%s X", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_CUT), &(cui_menu_item_opts){
+                .icon = CUI_ICON_SCISSORS, .shortcut = hint }))
+            cmd = CUI_EDITOR_CUT;
+        snprintf(hint, sizeof hint, "%s C", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_COPY), &(cui_menu_item_opts){
+                .icon = CUI_ICON_COPY, .shortcut = hint }))
+            cmd = CUI_EDITOR_COPY;
+        snprintf(hint, sizeof hint, "%s V", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_PASTE), &(cui_menu_item_opts){
+                .icon = CUI_ICON_CLIPBOARD, .shortcut = hint }))
+            cmd = CUI_EDITOR_PASTE;
+        snprintf(hint, sizeof hint, "%s A", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_SELECT_ALL), &(cui_menu_item_opts){
+                .icon = CUI_ICON_CHECK, .shortcut = hint, .disabled = edit->length == 0 }))
+            cmd = CUI_EDITOR_SELECT_ALL;
+        cui_menu_separator(ui);
+        snprintf(hint, sizeof hint, "%s F", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_FIND), &(cui_menu_item_opts){
+                .icon = CUI_ICON_SEARCH, .shortcut = hint }))
+            find_req = true;
+        if (cui_menu_item_ex(ui, T(a, UI_SOFT_WRAP_LABEL),
+                             &(cui_menu_item_opts){ .checked = wrap_active(a) != 0 }))
+            wrap_toggle = true;
+        cui_context_menu_end(ui);
+    }
+    if (cmd) cui_code_editor_exec(ui, "source", cmd);
+    if (find_req) cui_code_editor_find(ui, "source", "");
+    if (wrap_toggle) a->wrap_view = wrap_active(a) ? 0 : 1;
+}
+
 /* The editor pane shared by the plain editor and the Markdown split. */
 static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
     cui_push_id_int(ui, (int)tab->id);
@@ -1999,6 +2053,7 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .wrap = wrap_active(a) != 0,
         .auto_close = a->preferences.auto_close_brackets != 0,
         .square_corners = true, .join_tabs = true);
+    editor_context_menu(ui, a, &edit);
     if (edit.changed) tab->doc.dirty = 1;
     if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
     a->editor_line = edit.line;
