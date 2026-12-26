@@ -59,4 +59,9 @@
 
 - `91b2492` feat(cui)：编辑器右键菜单补丁与命令回投通道（cui.c／cui.h／README）。
 - `d122a07` feat(ui)：代码编辑区新增右键上下文菜单（main.c／i18n 两文件／新测试）。
-- 本记录随后以 docs(tasks) 提交；推送结果见下一次补记。
+- `353ae08` docs(tasks)：本记录。
+- 推送 `4fae834..353ae08`（main，快进）：
+  - origin（GitHub hanqee/fangcun）：成功，tip `353ae08`；
+  - gitee（Gitee azureroots/fangcun）：首次推送因网络缓慢 10 分钟被中断，重试返回 Everything up-to-date，tip `353ae08`；
+  - gitcode（GitCode azureroots/fangcun）：成功，Git Hooks `[PASSED]`，tip `353ae08`。
+- 三远端 `git ls-remote refs/heads/main` 核对一致（`353ae08`）。
