@@ -19,6 +19,7 @@
 - 2026-12-26：定位原因。行号绘制链路（`cui__paint_editor` gutter 分支）无 bug，消失系 `.no_line_numbers = !a->preferences.show_line_numbers` 跟随了被关闭的设置；仓库内 `build/config/ui-settings.json` 即为 `false` 的实例。
 - 按"必须显示"的产品要求直接从编辑器解除依赖（CUI 默认渲染 gutter），而不是修默认值，避免用户配置再次隐藏行号。
 - 字段保留在 `ui_settings` 结构并继续往返读写，`tests/ui_settings_test.c` 的 v8 断言不动；文案键删除前经 grep 确认无测试引用。
+- 2026-12-26：经用户准许提交并推送。代码分组 `51dfb30 feat(editor): 编辑区行号常显，移除设置中的显示行号开关`，本记录 `530c514 docs(tasks)`；连同此前未推送的 0070～0074 共 17 个提交，`git push <remote> main` 分别推送 origin（GitHub）、gitee、gitcode，三处均快进成功 `15670c6..530c514`，无部分失败。
 - 历史脚本 `build/run_tests.sh`、`.temp/run_tests2.sh` 的对象清单未包含 0070 引入的 `i18n.o/i18n_zh.o/i18n_en.o`，属既有陈旧问题，与本次改动无关；本次用修正后的临时脚本 `.temp/run_tests2.sh` 验证。
 
 ## 产物清单
