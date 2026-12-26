@@ -7786,7 +7786,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     rn->dir = CUI_ROW; rn->align = CUI_ALIGN_END; rn->gap = CUI__DTAB_GAP;
     rn->pad[0] = 4; rn->pad[1] = rn->pad[3] = 6;
     cui__open(ui, row);
-    float rad = CUI__R_ITEM(ui);
+    float rad = o->square_corners ? 0.0f : CUI__R_ITEM(ui);
     float fs = cui__fs(ui, ui->theme.text_body);
     for (int k = 0; k < count; k++) cui__dtf_build_tab(&f, k, vis_sel, rad, fs);
     cui__close(ui);
@@ -23597,9 +23597,10 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     on->h = o->height < 0 ? CUI_FILL : CUI_PX(f.height);
     on->min_h = 80;
     on->radius = CUI_CORNERS(o->square_corners ? 0.0f : ui->theme.radius_control);
-    cui_color bg = dark ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
+    cui_color bg = o->join_tabs ? CUI_C(ui, SURFACE)
+                   : dark ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
     on->bg = bg;   /* the code block's surface */
-    on->border = 1;
+    on->border = o->join_tabs ? 0 : 1;   /* Fangcun patch: join_tabs fuses the editor into the doc tab strip above */
     cui__tween(ui, &st->focus_t, (ui->focus == f.lid || ui->focus == f.fid || ui->focus == f.gid) ? 1.0f : 0.0f, CUI__T_FOCUS);
     on->border_color = cui_mix(CUI_C(ui, BORDER), cui__edge_on(ui), st->focus_t * 0.7f);
     on->flags |= CUI_NF_CLIP;

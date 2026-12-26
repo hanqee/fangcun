@@ -2050,6 +2050,7 @@ typedef struct cui_code_editor_opts {
     const cui_text_mark *marks;   /* ranges to highlight (search results, regex matches), sorted by start */
     int mark_count;            /* number of `marks` */
     bool square_corners;       /* Fangcun patch: pure right angles instead of the theme's control radius */
+    bool join_tabs;            /* Fangcun patch: surface background without the outer border, fusing into a doc tab strip above */
 } cui_code_editor_opts;
 typedef struct cui_code_editor_result {
     bool changed;              /* the text changed this frame */
@@ -3576,6 +3577,7 @@ typedef struct cui_doc_tabs_opts {
     bool shortcuts;            /* Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp/Down and Ctrl+W (Cmd+W on macOS) work from anywhere in the window */
     bool no_close;             /* tabs have no x and cannot be closed (middle click, Delete and Ctrl+W do nothing) */
     bool no_reorder;           /* tabs cannot be dragged or moved with Shift+Left/Right */
+    bool square_corners;       /* Fangcun patch: pure right angles instead of the panel item radius */
 } cui_doc_tabs_opts;
 typedef struct cui_doc_tabs_result {
     bool changed;              /* *selected changed (click, keys or a move) */
