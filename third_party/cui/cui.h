@@ -2061,6 +2061,9 @@ typedef struct cui_code_editor_result {
     int line_count, length;    /* lines, and bytes of text */
     int bracket, bracket_match;   /* the bracket beside the caret and its partner, byte offsets, or -1 */
     int find_matches, find_index; /* with the find bar open: matches, and which one is selected (1 based, 0 none) */
+    bool context_menu;       /* Fangcun patch: a right-click hit the text (not the gutter or
+                                scrollbars); ui->last_id is anchored on the lines so
+                                cui_context_menu_begin opens at the pointer */
 } cui_code_editor_result;
 CUI_API cui_code_editor_result cui_code_editor_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_code_editor_opts *opts);
 /* On the editor's next frame: put the caret at a line and column (1 based),
@@ -2070,6 +2073,20 @@ CUI_API void cui_code_editor_goto(cui_ctx *ui, const char *id, int line, int col
 CUI_API void cui_code_editor_select(cui_ctx *ui, const char *id, int anchor, int cursor);
 /* Opens the find bar with query and selects the next match (NULL closes). */
 CUI_API void cui_code_editor_find(cui_ctx *ui, const char *id, const char *query);
+/* Fangcun patch: post one editing command to the editor, applied at the start of
+   its next frame (same pending pattern as cui_code_editor_select). The commands
+   run the editor's own keyboard paths, so a context menu and Ctrl+X stay equivalent.
+   Call from the same id scope. */
+typedef enum {
+    CUI_EDITOR_UNDO = 1, CUI_EDITOR_REDO,
+    CUI_EDITOR_CUT, CUI_EDITOR_COPY, CUI_EDITOR_PASTE,
+    CUI_EDITOR_SELECT_ALL
+} cui_editor_cmd;
+CUI_API void cui_code_editor_exec(cui_ctx *ui, const char *id, cui_editor_cmd cmd);
+/* Fangcun patch: whether the history has a step to undo / redo, for greying out
+   menu items. Reads the state of the editor with this id. */
+CUI_API bool cui_code_editor_can_undo(cui_ctx *ui, const char *id);
+CUI_API bool cui_code_editor_can_redo(cui_ctx *ui, const char *id);
 #ifndef __cplusplus
 #define cui_code_editor(ui, id, buf, cap, ...) cui_code_editor_ex((ui), (id), (buf), (cap), CUI__OPTS(cui_code_editor_opts, __VA_ARGS__))
 #endif

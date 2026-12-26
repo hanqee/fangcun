@@ -22016,6 +22016,7 @@ typedef struct {
     bool bar_focus;             /* give the bar's field focus this frame */
     bool pend_sel, pend_goto, pend_find, init;
     int pend_a, pend_c, pend_line, pend_col;
+    int pend_cmd;               /* Fangcun patch: cui_editor_cmd posted via cui_code_editor_exec */
     float focus_t;
     /* soft-wrap cache, owned pointers freed by the state destructor:
        one frame per edit, keyed by the buffer contents */
@@ -22828,6 +22829,23 @@ void cui_code_editor_find(cui_ctx *ui, const char *id, const char *query) {
     ui->animating = true;
 }
 
+/* Fangcun patch: the context menu drives the same actions as the keys. */
+void cui_code_editor_exec(cui_ctx *ui, const char *id, cui_editor_cmd cmd) {
+    cui__ed_state *s = cui__ed_get(ui, id);
+    s->pend_cmd = (int)cmd;
+    ui->animating = true;
+}
+
+bool cui_code_editor_can_undo(cui_ctx *ui, const char *id) {
+    cui__ed_state *s = cui__ed_get(ui, id);
+    return s->ed.undo_count > 0;
+}
+
+bool cui_code_editor_can_redo(cui_ctx *ui, const char *id) {
+    cui__ed_state *s = cui__ed_get(ui, id);
+    return s->ed.undo_pos + 1 < s->ed.undo_count;
+}
+
 /* how Enter indents: 1 braces (C, C++, JavaScript, TypeScript, Rust, Go,
  * JSON), 2 colons (Python), 0 neither */
 static int cui__ed_lang_kind(const char *lang) {
@@ -22891,6 +22909,46 @@ static void cui__edf_requests(cui__edf *f) {
         st->pref_col = -1;
     }
     if (st->pend_find) cui__ed_find_go(E, CUI_MIN(e->cursor, e->anchor), 1);
+    if (st->pend_cmd) {   /* Fangcun patch: menu actions run the keyboard paths' logic */
+        int cmd = st->pend_cmd;
+        st->pend_cmd = 0;
+        int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
+        switch (cmd) {
+        case CUI_EDITOR_SELECT_ALL:
+            e->anchor = 0; e->cursor = E->len;
+            break;
+        case CUI_EDITOR_COPY:
+        case CUI_EDITOR_CUT: {
+            int a = s0, b = s1;
+            if (a == b) cui__ed_line_at(E, a, &a, &b);   /* no selection: the whole line, as with Ctrl+C */
+            if (b > a && ui->platform.set_clipboard)
+                ui->platform.set_clipboard(ui->platform.user, cui__frame_strdup(ui, E->buf + a, b - a));
+            if (cmd == CUI_EDITOR_CUT && b > a && !E->ro) cui__ed_replace(E, a, b, "", 0, 3);
+            break;
+        }
+        case CUI_EDITOR_PASTE:
+            if (!E->ro && ui->platform.get_clipboard) {
+                const char *clip = ui->platform.get_clipboard(ui->platform.user);
+                if (clip && *clip) {
+                    cui__ed_replace(E, s0, s1, clip, (int)strlen(clip), 3);
+                    e->last_edit = 0;
+                }
+            }
+            break;
+        case CUI_EDITOR_UNDO:
+        case CUI_EDITOR_REDO:
+            if (!E->ro && cui__edit_undo_step(ui, e, E->buf, E->cap, cmd == CUI_EDITOR_REDO)) {
+                E->len = (int)strlen(E->buf);
+                cui__ed_index(E);
+                E->changed = true;
+                st->pref_col = -1;
+            }
+            break;
+        }
+        ui->focus = f->lid;
+        E->reveal = true;
+        st->last_activity = ui->time;
+    }
     st->pend_sel = st->pend_goto = st->pend_find = false;
 }
 
@@ -23058,6 +23116,19 @@ static void cui__edf_pointer(cui__edf *f) {
         int line = (int)floor(((double)ui->my - y0) / f->lh);
         float col = (ui->mx - x0) / f->cw;
         if (f->lr.hovered && ui->mpressed[0]) cui__edf_press(f, line, col);
+        /* Fangcun patch: a right-click inside the text places the caret where the
+           menu's actions will apply (VSCode semantics: inside a selection it stays). */
+        if (f->lr.hovered && ui->mpressed[CUI_MOUSE_RIGHT] && !f->over_vbar && !f->over_hbar &&
+            ui->mx >= f->gx) {
+            int pos = cui__edf_hit_pos(f, line, col);
+            cui_edit_state *re = &st->ed;
+            int s0 = CUI_MIN(re->cursor, re->anchor), s1 = CUI_MAX(re->cursor, re->anchor);
+            if (pos < s0 || pos > s1) { re->cursor = pos; re->anchor = pos; }
+            ui->focus = f->lid;
+            E->reveal = true;
+            st->pref_col = -1;
+            ui->caret_time = ui->time;
+        }
         if (st->bar_drag && f->lr.active && ui->mdown[0]) cui__edf_bar_drag(f);
         if (st->drag && f->lr.active && ui->mdown[0] && !ui->mpressed[0]) cui__edf_drag_select(f);
     }
@@ -23615,7 +23686,13 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     }
     if (f.focused) cui__focus_ring(ui, outer, ui->focus_visible ? 1.0f : 0.0f);
     cui__close(ui);   /* outer */
-    ui->last_id = f.id;
+    /* Fangcun patch: a right-click inside the text (not the gutter or the
+       scrollbar zones) asks for a context menu; anchor ui->last_id on the
+       lines node — the one that holds ui->hot — so cui_context_menu_begin
+       opens at the pointer right after this call. */
+    res.context_menu = ui->mpressed[CUI_MOUSE_RIGHT] && f.lr.hovered &&
+                       !f.over_vbar && !f.over_hbar && ui->mx >= f.gx;
+    ui->last_id = res.context_menu ? f.lid : f.id;
 
     res.changed = E.changed;
     res.refused = E.refused;
@@ -52347,7 +52424,9 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
     n->gap = gap;
     n->flags |= CUI_NF_HIT_OPAQUE;
     if (width > 0) n->w = CUI_PX(width);
-    else if (anchor && cui__has_prev_rect(ui, anchor)) n->min_w = cui__prev_rect(ui, anchor).w;
+    /* Fangcun patch: a mouse-point context menu (e.g. over a wide code editor)
+       must not stretch to the anchor's width — only anchored popups inherit it. */
+    else if (anchor && !p->at_mouse && cui__has_prev_rect(ui, anchor)) n->min_w = cui__prev_rect(ui, anchor).w;
     n->min_w = CUI_MAX(n->min_w, menu ? 180.0f : 0.0f);
     n->max_h = 420;
     n->opacity = t;
