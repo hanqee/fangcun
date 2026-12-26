@@ -40,7 +40,7 @@ typedef struct {
     int open_last_project;    /* reopen the most recent folder at startup when it still exists */
     int default_encoding;     /* fc_encoding: 0 UTF-8, 1 GBK */
     int default_eol;          /* fc_eol: 0 LF, 1 CRLF */
-    int show_line_numbers;    /* 1: editor gutter (default) */
+    int show_line_numbers;    /* deprecated: 编辑区行号常显，仅为旧配置往返保留 */
     /* v9: editor font and typing */
     char font_family[64];     /* empty: bundled Sarasa Fixed SC */
     int font_size;            /* 6..72, default 13 */

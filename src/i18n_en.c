@@ -208,7 +208,6 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_DEFAULT_EOL] = "Default Line Ending",
     [UI_LF_LABEL] = "LF (Unix)",
     [UI_CRLF_LABEL] = "CRLF (Windows)",
-    [UI_SHOW_LINE_NUMBERS] = "Show Line Numbers",
     [UI_CURSOR_POS] = "Ln {0:d}, Col {1:d}",
     [UI_CLOSE_FOLDER] = "Close Folder",
     [UI_CLOSE_FOLDER_TITLE] = "Close the current folder?",

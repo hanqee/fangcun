@@ -1998,7 +1998,6 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .use_tabs = a->preferences.use_tabs != 0,
         .wrap = wrap_active(a) != 0,
         .auto_close = a->preferences.auto_close_brackets != 0,
-        .no_line_numbers = !a->preferences.show_line_numbers,
         .square_corners = true);
     if (edit.changed) tab->doc.dirty = 1;
     if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
@@ -4543,11 +4542,6 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                     state.wrap_view = -1;   /* settings win again */
                                     persist_preferences(&state);
                                 }
-                            }
-                            bool v = state.preferences.show_line_numbers != 0;
-                            if (cui_switch(ui, T(&state, UI_SHOW_LINE_NUMBERS), &v)) {
-                                state.preferences.show_line_numbers = v;
-                                persist_preferences(&state);
                             }
                             cui_row(ui, .id = "opt-encoding", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_DEFAULT_ENCODING));
