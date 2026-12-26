@@ -1998,7 +1998,7 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .use_tabs = a->preferences.use_tabs != 0,
         .wrap = wrap_active(a) != 0,
         .auto_close = a->preferences.auto_close_brackets != 0,
-        .square_corners = true);
+        .square_corners = true, .join_tabs = true);
     if (edit.changed) tab->doc.dirty = 1;
     if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
     a->editor_line = edit.line;
@@ -3896,40 +3896,45 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     }
             cui_column(ui, .id = "editor-workspace", .gap = 0,
                        .width = CUI_FILL, .height = CUI_FILL) {
-                cui_row(ui, .id = "editor-tabs", .pad_x = 8, .pad_y = 5,
-                        .gap = 3, .width = CUI_FILL, .scroll_x = true, .align = CUI_ALIGN_CENTER) {
+                cui_row(ui, .id = "editor-tabs", .width = CUI_FILL, .gap = 4,
+                        .align = CUI_ALIGN_CENTER) {
+                    /* 文档标签条：选中标签与下方编辑器无缝融合（0076）。
+                       标题带 "##<id>" 后缀保证同名文件与未保存标签的身份稳定。 */
+                    static cui_doc_tab dt[MAX_TABS];
+                    static char dt_title[MAX_TABS][FC_PATH_CAP + 16];
                     for (int i = 0; i < state.count; i++) {
                         editor_tab *tab = state.tabs[i];
-                        cui_push_id_int(ui, (int)tab->id);
-                        /* Dirty star and close button belong to the button itself, so the
-                           selected background covers them; a click on the trailing icon
-                           area closes the tab instead of activating it. */
-                        char label[FC_PATH_CAP + 8];
-                        snprintf(label, sizeof label, "%s%s", tab_name(&state, tab),
-                                 tab->doc.dirty ? " *" : "");
-                        if (cui_button(ui, label, .size = CUI_SIZE_SM,
-                                       .variant = CUI_BUTTON_GHOST, .selected = i == state.active,
-                                       .square_corners = true,
-                                       .icon = CUI_ICON_FILE, .icon_right = CUI_ICON_X,
-                                       .tooltip = tab->doc.has_path ? tab->doc.path : T(&state, UI_UNSAVED_FILE))) {
-                            cui_rect r = cui_last_rect(ui);
-                            cui_vec2 m = cui_mouse_pos(ui);
-                            if (m.x >= r.x + r.w - 30.0f) request_close(&state, i);
-                            else state.active = i;
-                        }
-                        cui_pop_id(ui);
+                        snprintf(dt_title[i], sizeof dt_title[i], "%s##%u",
+                                 tab_name(&state, tab), tab->id);
+                        dt[i].title = dt_title[i];
+                        dt[i].icon = tab->doc.has_path ? ws_file_icon(base_name(tab->doc.path)) : CUI_ICON_FILE;
+                        dt[i].tooltip = tab->doc.has_path ? tab->doc.path : T(&state, UI_UNSAVED_FILE);
+                        dt[i].dirty = tab->doc.dirty != 0;
                     }
+                    cui_doc_tabs_result tr = cui_doc_tabs(ui, "doc-tabs", dt, state.count,
+                                                          &state.active,
+                                                          .square_corners = true);
+                    if (tr.move_from >= 0 && tr.move_to >= 0) {
+                        int from = tr.move_from, to = tr.move_to;
+                        editor_tab *m = state.tabs[from];
+                        if (from < to)
+                            memmove(&state.tabs[from], &state.tabs[from + 1],
+                                    (size_t)(to - from) * sizeof *state.tabs);
+                        else
+                            memmove(&state.tabs[to + 1], &state.tabs[to],
+                                    (size_t)(from - to) * sizeof *state.tabs);
+                        state.tabs[to] = m;
+                        ws_persist(&state);
+                    }
+                    if (tr.close >= 0) request_close(&state, tr.close);
                     editor_tab *active_tab = current(&state);
                     if (active_tab && active_tab->doc.language == FC_MD) {
-                        if (cui_button(ui, T(&state, UI_MD_PREVIEW), .size = CUI_SIZE_SM,
-                                       .variant = CUI_BUTTON_GHOST, .square_corners = true,
-                                       .selected = active_tab->md_preview,
-                                       .tooltip = T(&state, UI_MD_PREVIEW))) {
+                        if (cui_icon_button(ui, CUI_ICON_EYE,
+                                            .selected = active_tab->md_preview,
+                                            .tooltip = T(&state, UI_MD_PREVIEW)))
                             set_md_preview(&state, active_tab, !active_tab->md_preview);
-                        }
                     }
                 }
-                cui_separator(ui);
                 editor_tab *pane_tab = current(&state);
                 if (pane_tab && pane_tab->doc.language == FC_MD && pane_tab->md_preview) {
                     /* Markdown tabs pair the live editor with a re-rendered

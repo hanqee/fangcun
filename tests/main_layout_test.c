@@ -47,10 +47,9 @@ static bool rect_for_text_in(const char *s, cui_rect *r, cui_rect in) {
 }
 
 static cui_rect tab_rect(void) {
+    /* 0076：doc tab 文本节点只存 "##" 前的显示名；脏标记是圆点，不再拼 " *" */
     cui_rect r = {0};
-    char label[FC_PATH_CAP + 8];
-    snprintf(label, sizeof label, "%s *", tab_name(&state, state.tabs[0]));
-    assert(rect_for_text(label, &r));
+    assert(rect_for_text(tab_name(&state, state.tabs[0]), &r));
     return r;
 }
 
@@ -92,20 +91,30 @@ static void check(int visible, int output, int zoom, float w, float h) {
     cui_rect tab = tab_rect(), marker;
     assert(tab.x > (visible ? 200 : 48));
     assert(tab.x + tab.w <= w + 1);
-    /* 0069：编辑区与标签条直角化——标签按钮与代码编辑器外框四角半径均为 0 */
+    /* 0076：文档标签页——doc tab 与代码编辑器外框均为直角，
+       编辑器 join_tabs 后无外框且底色为 SURFACE，与标签条无缝融合 */
     {
-        char label[FC_PATH_CAP + 8];
-        snprintf(label, sizeof label, "%s *", tab_name(&state, state.tabs[0]));
-        cui_push_id_int(ui, (int)state.tabs[0]->id);   /* 与 draw_frame / draw_editor 的同款作用域 */
-        cui_id want_tab = cui_make_id(ui, label), want_ed = cui_make_id(ui, "source");
+        char title[FC_PATH_CAP + 16];
+        snprintf(title, sizeof title, "%s##%u",
+                 tab_name(&state, state.tabs[0]), state.tabs[0]->id);
+        cui_push_id(ui, "doc-tabs");                    /* 与 draw_frame 同款作用域 */
+        cui_id want_tab = cui_make_id(ui, title);
+        cui_pop_id(ui);
+        cui_push_id_int(ui, (int)state.tabs[0]->id);    /* 与 draw_editor 同款作用域 */
+        cui_id want_ed = cui_make_id(ui, "source");
         cui_pop_id(ui);
         int seen_tab = 0, seen_ed = 0;
         for (int i = 0; i < ui->node_count; i++) {
             cui_node *n = &ui->nodes[i];
-            int *square = n->id == want_tab ? &seen_tab : n->id == want_ed ? &seen_ed : NULL;
-            if (!square) continue;
-            assert(!n->radius.tl && !n->radius.tr && !n->radius.br && !n->radius.bl);
-            *square = 1;
+            if (n->id == want_tab) {
+                assert(!n->radius.tl && !n->radius.tr);
+                seen_tab = 1;
+            } else if (n->id == want_ed) {
+                assert(!n->radius.tl && !n->radius.tr && !n->radius.br && !n->radius.bl);
+                assert(!n->border);
+                assert(!memcmp(&n->bg, &ui->theme.colors[CUI_TOKEN_SURFACE], sizeof n->bg));
+                seen_ed = 1;
+            }
         }
         assert(seen_tab && seen_ed);
     }

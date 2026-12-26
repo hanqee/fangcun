@@ -79,14 +79,16 @@ int main(void) {
     for (int i = 0; i < 4; i++) frame();
     cui_rect tab;
     assert(rect_for_text(T(&state, UI_UNTITLED_MD), &tab));
-    assert(count_text(T(&state, UI_MD_PREVIEW)) == 1); /* toggle button only */
+    assert(count_text(T(&state, UI_MD_PREVIEW)) == 0); /* 0076: 切换按钮改为眼睛图标，无文案 */
+    cui_rect eye;
+    assert(rect_for_text(CUI_ICON_EYE, &eye));         /* 标签条右侧的预览切换图标在位 */
 
     /* Preview on: the editor stays and the preview pane docks right of it. */
     set_md_preview(&state, state.tabs[0], true);
     for (int i = 0; i < 4; i++) frame();
     cui_rect preview;
     assert(rect_for_text_last(T(&state, UI_MD_PREVIEW), &preview));
-    assert(count_text(T(&state, UI_MD_PREVIEW)) == 2); /* toggle button + header */
+    assert(count_text(T(&state, UI_MD_PREVIEW)) == 1); /* 仅预览面板标题 */
     assert(rect_for_text(T(&state, UI_UNTITLED_MD), &tab));
     assert(editor_pane_left_of(preview));
     assert(preview.x > 48 && preview.x + preview.w <= 1201);
@@ -103,8 +105,7 @@ int main(void) {
     /* Toggle off restores the plain editor. */
     state.tabs[1]->md_preview = false;
     for (int i = 0; i < 4; i++) frame();
-    assert(count_text(T(&state, UI_MD_PREVIEW)) == 1);
-
+    assert(count_text(T(&state, UI_MD_PREVIEW)) == 0);
     remove_tab(&state, 1);
     remove_tab(&state, 0);
     cui_destroy(ui);
