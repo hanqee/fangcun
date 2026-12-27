@@ -3595,6 +3595,7 @@ typedef struct cui_doc_tabs_opts {
     bool no_close;             /* tabs have no x and cannot be closed (middle click, Delete and Ctrl+W do nothing) */
     bool no_reorder;           /* tabs cannot be dragged or moved with Shift+Left/Right */
     bool square_corners;       /* Fangcun patch: pure right angles instead of the panel item radius */
+    bool flush_top;            /* Fangcun patch: drop the 4pt top padding so tabs sit directly under the toolbar */
 } cui_doc_tabs_opts;
 typedef struct cui_doc_tabs_result {
     bool changed;              /* *selected changed (click, keys or a move) */

@@ -7784,7 +7784,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     int row = cui__node_new(ui, f.id ^ 0x5707u);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW; rn->align = CUI_ALIGN_END; rn->gap = CUI__DTAB_GAP;
-    rn->pad[0] = 4; rn->pad[1] = rn->pad[3] = 6;
+    rn->pad[0] = o->flush_top ? 0 : 4; rn->pad[1] = rn->pad[3] = 6;   /* Fangcun patch: flush_top */
     cui__open(ui, row);
     float rad = o->square_corners ? 0.0f : CUI__R_ITEM(ui);
     float fs = cui__fs(ui, ui->theme.text_body);
