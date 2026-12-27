@@ -1,6 +1,6 @@
 # 任务：文档标签条顶到工具条下方
 
-状态：已实现（macOS headless 验证通过），待用户目视确认与提交
+状态：已实现并提交（macOS headless 验证通过），推送结果待补记，观感待用户目视确认
 
 ## 目标、范围与验收条件
 
@@ -47,4 +47,11 @@
 ## 遗留问题与下一步
 
 - 待用户目视确认标签条与工具条贴合后的观感（含 Markdown 预览眼睛按钮所在行）。
-- 尚未提交；待确认后按 `feat(cui)`／`feat(ui)`＋测试／`docs(tasks)` 分组提交。
+- Windows 7/10/11 兼容性未验证。
+
+## 交付与提交
+
+- `51cfb62` feat(cui)：文档标签条新增 flush_top 顶距选项（cui.c／cui.h／README）。
+- `c98ceb7` feat(ui)：标签条顶到工具条下方且无标签时不建标签行（main.c／main_layout_test）。
+- `0469d8a` docs(tasks)：本记录。
+- 推送 `8051928..0469d8a`（main，快进）：origin（GitHub）、gitee（Gitee）、gitcode（GitCode）三处均成功，`git ls-remote refs/heads/main` 核对 tip 一致（`0469d8a`）。
