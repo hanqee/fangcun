@@ -1,6 +1,6 @@
 # 任务：R2 spike——完整版载荷裸 Win7 实机验证
 
-状态：待开工（前置：干净 Win7 SP1 x86/x64 虚拟机与 Win10/11 对照环境）
+状态：待开工（路线图 M0 验证线，与 0080 并行；前置：干净 Win7 SP1 x86/x64 虚拟机，由用户准备）
 
 依据：docs/decisions/0005-toolchain-bundles-and-editions.md 第七、十五节（门禁①）
 

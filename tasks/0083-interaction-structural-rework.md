@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：阻塞（依赖决策 0004 P1/P2 先行落地）
+状态：阻塞（路线图 M3；依赖决策 0004 P1/P2 即 M2 主线落地；0005 R1 kit 选项页并入本批施工）
 
 依据：docs/interaction-review-2026-12.md 第一、二、三、七章结构类条目；docs/decisions/0004-main-c-refactor-plan.md
 

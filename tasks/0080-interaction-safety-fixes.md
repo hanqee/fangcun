@@ -1,6 +1,6 @@
 # 任务：交互整改第一批——数据安全点修
 
-状态：待开工
+状态：待开工（路线图 M0 代码线，见 docs/decisions/0006-implementation-roadmap.md）
 
 依据：docs/interaction-review-2026-12.md（第一、六、八章相关条目）
 
