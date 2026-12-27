@@ -228,9 +228,7 @@ fc_result fc_git_unstage_all(const char *git, const char *dir, char *output, siz
 
 fc_result fc_git_commit(const char *git, const char *dir, const char *msg,
                         char *output, size_t cap) {
-    char msg_buf[FC_GIT_MSG_MAX];
-    snprintf(msg_buf, sizeof msg_buf, "-m%s%s", *msg ? " " : "", msg);
-    char *argv[] = { (char *)git, (char *)"commit", msg_buf, NULL };
+    char *argv[] = { (char *)git, (char *)"commit", (char *)"-m", (char *)msg, NULL };
     return run_git(git, argv, dir, output, cap, 10000);
 }
 
