@@ -66,6 +66,9 @@ void fc_new(fc_document *doc, fc_language language);
 fc_result fc_open(fc_document *doc, const char *path, fc_encoding default_encoding);
 /* Save with the document's on-disk encoding and newline style. */
 fc_result fc_save(fc_document *doc, const char *path);
+/* Same as fc_save but overwrites even when the disk copy changed since load
+   (user picked "keep my version" on a conflict). */
+fc_result fc_save_over(fc_document *doc, const char *path);
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx,
                       const fc_build_config *cfg, fc_execution *out);
 fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx,

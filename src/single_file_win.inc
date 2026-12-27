@@ -57,7 +57,7 @@ static int fc_transcode(const char *in, size_t in_n, char *out, size_t out_cap,
 }
 
 static fc_result win_save_source(const fc_document *doc, const char *path,
-                                 const char *bytes, size_t n) {
+                                 const char *bytes, size_t n, int ignore_conflict) {
     wchar_t *w = fc_wide(path);
     if (!w) return FC_INVALID;
     /* For an existing file, deny other writers/deleters until the check and write finish.
@@ -73,7 +73,7 @@ static fc_result win_save_source(const fc_document *doc, const char *path,
     }
     fc_result result = FC_OK;
     if (!fc_regular(h)) result = FC_CONFLICT;
-    if (result == FC_OK && doc->has_path) {
+    if (result == FC_OK && doc->has_path && !ignore_conflict) {
         LARGE_INTEGER size;
         if (!GetFileSizeEx(h, &size) || size.QuadPart < 0 || size.QuadPart >= FC_TEXT_CAP) result = FC_CONFLICT;
         else {
@@ -87,10 +87,10 @@ static fc_result win_save_source(const fc_document *doc, const char *path,
                 free(disk);
             }
         }
-        if (result == FC_OK) {
-            LARGE_INTEGER zero; zero.QuadPart = 0;
-            if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) result = FC_IO;
-        }
+    }
+    if (result == FC_OK && doc->has_path) {
+        LARGE_INTEGER zero; zero.QuadPart = 0;
+        if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) result = FC_IO;
     }
     if (result == FC_OK) {
         DWORD wrote = 0;

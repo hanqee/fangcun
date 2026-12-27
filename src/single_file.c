@@ -87,7 +87,7 @@ static fc_result read_source(const char *path, char *text, size_t cap, uint64_t 
 #else
 static fc_result win_read_source(const char *path, char *text, size_t cap, uint64_t *hash);
 static fc_result win_save_source(const fc_document *doc, const char *path,
-                                 const char *bytes, size_t n);
+                                 const char *bytes, size_t n, int ignore_conflict);
 static fc_result win_build_run(const fc_document *doc, const char *compiler,
                                const fc_build_config *cfg, fc_execution *out, int do_run);
 static int fc_transcode(const char *in, size_t in_n, char *out, size_t out_cap,
@@ -187,7 +187,7 @@ fc_result fc_open(fc_document *doc, const char *path, fc_encoding default_encodi
     return FC_OK;
 }
 
-fc_result fc_save(fc_document *doc, const char *path) {
+static fc_result fc_save_impl(fc_document *doc, const char *path, int ignore_conflict) {
     if (!path || !*path || strlen(path) >= FC_PATH_CAP) return FC_INVALID;
     fc_language lang = fc_lang_of(path);
     if (lang != doc->language) return FC_INVALID;
@@ -219,12 +219,14 @@ fc_result fc_save(fc_document *doc, const char *path) {
     struct stat st;
     if (lstat(path, &st) == 0) {
         if (!doc->has_path || !S_ISREG(st.st_mode)) { free(buf); return FC_CONFLICT; }
-        char *disk = malloc(FC_TEXT_CAP);
-        if (!disk) { free(buf); return FC_IO; }
-        uint64_t current = 0;
-        fc_result r = read_source(path, disk, FC_TEXT_CAP, &current);
-        free(disk);
-        if (r != FC_OK || current != doc->disk_hash) { free(buf); return FC_CONFLICT; }
+        if (!ignore_conflict) {
+            char *disk = malloc(FC_TEXT_CAP);
+            if (!disk) { free(buf); return FC_IO; }
+            uint64_t current = 0;
+            fc_result r = read_source(path, disk, FC_TEXT_CAP, &current);
+            free(disk);
+            if (r != FC_OK || current != doc->disk_hash) { free(buf); return FC_CONFLICT; }
+        }
     } else if (errno != ENOENT || doc->has_path) { free(buf); return FC_CONFLICT; }
     /* New files are created exclusively. Existing files are rechecked immediately
        before overwrite; a fully race-free replacement is left for a later revision. */
@@ -236,12 +238,15 @@ fc_result fc_save(fc_document *doc, const char *path) {
         close(fd);
         fd = open(path, O_RDWR | O_NOFOLLOW);
         if (fd < 0) { free(buf); return FC_IO; }
-        char *disk = malloc(FC_TEXT_CAP);
-        if (!disk) { close(fd); free(buf); return FC_IO; }
-        ssize_t got = read(fd, disk, FC_TEXT_CAP);
-        int matches = got >= 0 && got < FC_TEXT_CAP && hash_bytes(disk, (size_t)got) == doc->disk_hash;
-        free(disk);
-        if (!matches || ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) < 0) { close(fd); free(buf); return FC_CONFLICT; }
+        if (!ignore_conflict) {
+            char *disk = malloc(FC_TEXT_CAP);
+            if (!disk) { close(fd); free(buf); return FC_IO; }
+            ssize_t got = read(fd, disk, FC_TEXT_CAP);
+            int matches = got >= 0 && got < FC_TEXT_CAP && hash_bytes(disk, (size_t)got) == doc->disk_hash;
+            free(disk);
+            if (!matches) { close(fd); free(buf); return FC_CONFLICT; }
+        }
+        if (ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) < 0) { close(fd); free(buf); return FC_IO; }
     }
     size_t done = 0;
     while (done < len) {
@@ -251,16 +256,25 @@ fc_result fc_save(fc_document *doc, const char *path) {
     }
     if (close(fd)) { free(buf); return FC_IO; }
 #else
-    fc_result win_result = win_save_source(doc, path, buf, len);
+    fc_result win_result = win_save_source(doc, path, buf, len, ignore_conflict);
     if (win_result != FC_OK) { free(buf); return win_result; }
 #endif
-    strcpy(doc->path, path);
+    /* path 可能就是 doc->path 本身（冲突裁决后强制回存），memmove 容忍重叠。 */
+    memmove(doc->path, path, strlen(path) + 1);
     doc->has_path = 1;
     doc->language = lang;
     doc->disk_hash = hash_bytes(buf, len);
     free(buf);
     doc->dirty = 0;
     return FC_OK;
+}
+
+fc_result fc_save(fc_document *doc, const char *path) {
+    return fc_save_impl(doc, path, 0);
+}
+
+fc_result fc_save_over(fc_document *doc, const char *path) {
+    return fc_save_impl(doc, path, 1);
 }
 
 #ifndef _WIN32
