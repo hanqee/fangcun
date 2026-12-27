@@ -11,6 +11,7 @@
 | macOS / Linux | 首发只出轻量形态，可接受 |
 | C++ | 完整版**必须**含 C++（g++ + libstdc++），与 C 同为一级支持 |
 | 调试 | 自研 GDB/MI 驱动；**零 Python 依赖**——gdb 用 `--without-python` 构建，STL 显示由 IDE 侧 C 代码实现 |
+| OpenMP | 载荷**保留 libgomp**（2026-12-27 追加裁定）：信奥学生是重要用户群，`-fopenmp` 须开箱可用 |
 | 版本变体 | 同一个内核 + 载荷有无，禁止编译期分叉 |
 
 ## 二、现状盘点
@@ -109,11 +110,13 @@ fangcun/
 
 - LLVM/clang 全套（非 LLVM 归档本就没有）、Python 3.9（`libpython3.9.dll`、`lib/python3.9`、site-packages、`gdb` 的 python printer 目录）
 - Fortran 前端与运行时（cc1-*.exe 的 fortran 部分、libgfortran*）、Objective-C 前端（cc1obj/cc1objplus，约 68MB）、D 若存在
-- `lto-dump.exe`、libgomp/libquadmath/libssp（OpenMP 需求另立决策，首发不带）
+- `lto-dump.exe`、libquadmath/libssp
 - 非教学工具 exe：doxygen、cppcheck、ctags、yasm、nasm、jwasm、dos2unix、pexports、ccache、`libexec/` 的 ccc-analyzer/intercept-\* 插件
 - UWP/OneCore apiset 库目录、locale/文档/man 页
 
-保留核验项：gcc、g++、gdb、cmake、ninja、mingw32-make、ld、as、ar、objdump、libstdc++（.a + dll）、libwinpthread、readline/iconv/intl/expat/ncurses（gdb 依赖）。发布用 **ZIP 不用 7z**（裸 Win7 无解压工具）。
+**libgomp 保留**（用户裁定 2026-12-27）：OpenMP 运行时，信奥学生用 `#pragma omp parallel for` 并行化暴搜/对拍的必要支撑，约 1–2MB，与"免装运行库、解压即用"的编译能力无死角目标一致。
+
+保留核验项：gcc、g++、gdb、cmake、ninja、mingw32-make、ld、as、ar、objdump、libstdc++（.a + dll）、libwinpthread、libgomp（.a + dll）、readline/iconv/intl/expat/ncurses（gdb 依赖）。发布用 **ZIP 不用 7z**（裸 Win7 无解压工具）。
 
 ### 7.3 实测体积（macOS 本机压缩，2026-12-26）
 
@@ -125,10 +128,12 @@ fangcun/
 | 完整包（+exe+字体） | ≈ 165 MB zip / ≈510 MB 解压 | 同左 |
 | 轻量包 | ≈ 28 MB | ≈ 28 MB |
 
+实测口径说明：该次裁剪把 libgomp 一并删了；定案保留 libgomp 后载荷约 +1MB（压缩态），整体预算不变。gdb／CMake 替换后的复测见 7.4。
+
 ### 7.4 两处整件替换（替换后需复测体积）
 
 - **gdb**：两份归档的 gdb（含 i686）均链 `libpython3.9.dll`，裸 Win7 起不来（Python 3.9 起不支持 Win7，msys2 issue #4119 同结论）→ **剔除归档 gdb**，换 `--without-python` 构建（来源见第十节）。替换后包体积略降（自编译无 Python gdb 更小，且不再需要任何 python 资源）。
-- **CMake**：归档自带 3.30.4 偏旧 → 首选 **Kitware 官方 zip ≥4.2.2**（其 4.2.2 变更日志明确 "Restore support for Windows 7 in official precompiled binaries"），只取 `bin/cmake.exe` + `share/cmake-*/Modules`，不随包 ctest/cpack。WinLibs 3.30.4 作降级候选，R2 实机二选一定案。
+- **CMake**：归档自带 3.30.4 **可直接留用**——与载荷同源同构建、版本在 CMake 官方放弃 Win7 之前，零额外工作量。升级候选为 Kitware 官方 zip ≥4.2.2（其 4.2.2 变更日志明确 "Restore support for Windows 7 in official precompiled binaries"），若采用则只取 `bin/cmake.exe` + `share/cmake-*/Modules`。R2 在裸 Win7 实机各跑一次构建后二选一（见遗留待决 2）。
 
 ## 八、分平台可行性
 
@@ -238,7 +243,7 @@ macOS / Linux 首发仅轻量包。
 
 ## 十五、验证门禁
 
-- **门禁①（R2 spike）**：干净 Win7 SP1（x86/x64）虚拟机 + Win10/11：完整包解压 → 无网络 → 单文件 C 与 C++ 编译运行；项目模式构建；断点/单步/变量/调用栈；gdb 导入表零 libpython。逐项记系统版本、工具链、结果，未测环境标"未测试"不外推。
+- **门禁①（R2 spike）**：干净 Win7 SP1（x86/x64）虚拟机 + Win10/11：完整包解压 → 无网络 → 单文件 C 与 C++ 编译运行；`-fopenmp` 最小示例编译运行（验证 libgomp 链路完整）；项目模式构建；断点/单步/变量/调用栈；gdb 导入表零 libpython。逐项记系统版本、工具链、结果，未测环境标"未测试"不外推。
 - **门禁②（形态等价）**：轻量版全平台行为与现基线逐路径对照；退化测试（删载荷）每次跑。
 - **门禁③（调试格）**：按 AGENTS.md 验证启动调试、命中断点、调用栈、变量；STL 格式化对 P-a 四类各写最小断言用例（headless 驱动 gdb 会话，固定被测程序输出）；Win7 上表达式求值受限项写明边界，不得以"能断点"概括"可调试"。
 - **门禁④（体积）**：发布记录前后 zip 体积差（沿用决策 0002 记账习惯）。
@@ -246,10 +251,9 @@ macOS / Linux 首发仅轻量包。
 ## 遗留待决
 
 1. **无 Python gdb 来源定案**：R2 中先验 niXman `gdborig.exe` 双架构存在性与可用性；可用则首发走 B、自编 A 并行，不可用则 A 唯一。
-2. **CMake 定版**：Kitware 官方 ≥4.2.2 zip 在裸 Win7 SP1 实机跑通即定稿；跑不通降级用归档 3.30.4 并复测 Win7。
+2. **CMake 定版**：归档自带 3.30.4 为零工作量首选候选（与载荷同源、早于官方放弃 Win7 的版本线）；Kitware 官方 ≥4.2.2 zip 为升级候选。两者均在裸 Win7 SP1 实机跑通一次构建后二选一。
 3. **GPL 书面要约文本**：措辞与放置位置（THIRD-PARTY-NOTICES.md + README 指针）待 R5 前定稿。
-4. **OpenMP 需求**：裁剪清单暂删 libgomp；信奥场景是否要 `-fopenmp` 另立小决策。
-5. Win7 实机/虚拟机环境准备（R2 前置）。
+4. Win7 实机/虚拟机环境准备（R2 前置）。
 
 ## 参考与追溯
 
