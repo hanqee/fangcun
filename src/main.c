@@ -111,6 +111,13 @@ typedef struct {
     fc_toolchains toolchains;
     bool confirm_close_all;
     bool confirm_close_folder;   /* unsaved-tabs prompt before closing the folder */
+    bool confirm_ws_switch;      /* unsaved-tabs prompt before opening another workspace */
+    char ws_switch_target[FC_PATH_CAP]; /* deferred switch target for that prompt */
+    int ws_switch_post;          /* 1 = open wizard-project entries after the switch */
+    bool disk_conflict;          /* fc_save met an on-disk change; user arbitrates */
+    int disk_conflict_tab;       /* tab index the conflict dialog acts on */
+    bool confirm_reload;         /* prompt before a reload discards dirty edits */
+    int reload_tab_index;        /* tab index the reload prompt acts on */
     bool project_mode;             /* workspace root has a CMakeLists.txt */
     fc_project_execution project_exec;
     bool new_page_open;            /* the merged 新建 page (files + projects) */
@@ -459,6 +466,7 @@ static void new_file(app_state *a, fc_language language) {
 
 static void welcome_refresh_branches(app_state *a);
 static void apply_workspace(app_state *a, const char *path);
+static void request_switch_workspace(app_state *a, const char *path, int post);
 
 /* 原生文件对话框自带模态循环，期间 CUI 可能因重绘再次进入 draw_frame；
    不加保护会叠开多层选择器，用户要确定/取消好几次才能关完。此包装把
@@ -480,12 +488,12 @@ static void open_folder(app_state *a) {
     size_t length = strlen(path);
     while (length > 1 && (path[length - 1] == '/' || path[length - 1] == '\\') &&
            !(length == 3 && path[1] == ':')) path[--length] = 0;
-    apply_workspace(a, path);
+    request_switch_workspace(a, path, 0);
 }
 
 /* Open a workspace from a known path (welcome page recent row). */
 static void open_workspace(app_state *a, const char *path) {
-    apply_workspace(a, path);
+    request_switch_workspace(a, path, 0);
 }
 
 static bool path_is_dir(const char *p) {
@@ -570,9 +578,9 @@ static void ws_reset_dialogs(app_state *a) {
     a->ws_delete_path[0] = 0;
 }
 
-/* 统一的工作区切换入口（open_folder / open_workspace 共用）：
-   先为旧项目落盘，关闭旧项目的干净标签（脏标签保留防丢内容），
-   装载新项目后恢复其布局比例、面板、目录树与标签页。 */
+/* 工作区切换的执行体（request_switch_workspace 处理完脏标签后调用）：
+   先为旧项目落盘，再关闭旧项目的标签，装载新项目后恢复其布局比例、
+   面板、目录树与标签页。脏标签的保留策略由切换入口负责处置。 */
 static void apply_workspace(app_state *a, const char *path) {
     /* 先为旧项目落盘（此时 ws_restoring 尚未置位），再进入恢复态。 */
     if (a->workspace[0] && strcmp(a->workspace, path)) ws_persist(a);
@@ -654,8 +662,40 @@ static bool save_file(app_state *a) {
             .default_name = tab->doc.language == FC_C ? "main.c" : "main.cpp"
         }, path, sizeof path)) return false;
     fc_result result = fc_save(&tab->doc, path);
+    if (result == FC_CONFLICT && tab->doc.has_path) {
+        /* 磁盘在载入后被改动（Agent 补丁或外部编辑器）：交给用户裁决，
+           不再一闪而过（6.1）。 */
+        a->disk_conflict_tab = a->active;
+        a->disk_conflict = true;
+        return false;
+    }
     status(a, result);
     return result == FC_OK;
+}
+
+/* 用磁盘内容重载标签（放弃编辑器内改动）；成功后清掉该标签的构建运行结果。
+   fc_open 会先清空 doc，故路径必须在调用前独立成副本，不能用 doc->path 自身。 */
+static bool reload_tab(app_state *a, editor_tab *tab) {
+    if (!tab->doc.has_path) return false;
+    char path[FC_PATH_CAP];
+    snprintf(path, sizeof path, "%s", tab->doc.path);
+    fc_result r = fc_open(&tab->doc, path, a->preferences.default_encoding);
+    if (r != FC_OK) { status(a, r); return false; }
+    reset_execution(tab);
+    ws_persist(a);
+    return true;
+}
+
+/* “从磁盘重新载入”命令入口：脏标签先弹窗确认，防止静默丢改动。 */
+static void request_reload(app_state *a) {
+    editor_tab *tab = current(a);
+    if (!tab || !tab->doc.has_path) return;
+    if (tab->doc.dirty) {
+        a->reload_tab_index = a->active;
+        a->confirm_reload = true;
+        return;
+    }
+    reload_tab(a, tab);
 }
 
 /* Compiler resolution order: saved setting, then the FC_CC/FC_CXX escape
@@ -816,6 +856,60 @@ static bool save_all(app_state *a) {
     return true;
 }
 
+/* 新建项目落地后打开入口文件并提示（切换收尾动作）。wizard_dir 此时已是
+   项目根目录，wizard_name 是实际生成的项目名，见 create_from_page。 */
+static void open_created_project(app_state *a) {
+    const char *ext = a->wizard_lang == FC_C ? "c" : "cpp";
+    char entry[FC_PATH_CAP];
+    if (a->new_kind == 3) {
+        /* The editor takes .c/.cpp only (headers stay reachable through the
+           workspace tree), so the implementation and the example open instead. */
+        snprintf(entry, sizeof entry, "%s/src/%s.%s", a->wizard_dir, a->wizard_name, ext);
+        open_path(a, entry);
+        snprintf(entry, sizeof entry, "%s/examples/usage.%s", a->wizard_dir, ext);
+        open_path(a, entry);
+    } else {
+        snprintf(entry, sizeof entry, "%s/src/main.%s", a->wizard_dir, ext);
+        open_path(a, entry);
+    }
+    a->has_result_message = false;
+    a->last_message_key = UI_PROJECT_CREATED;
+    fc_format(a->message, sizeof a->message, UI_PROJECT_CREATED, a->wizard_name);
+}
+
+/* 切换执行体：清空全部标签（调用前脏标签已保存或已放弃，落盘随 remove_tab
+   完成），装载目标工作区，再执行可选的收尾动作。 */
+static void do_switch_workspace(app_state *a, const char *path, int post) {
+    close_all_tabs(a);
+    apply_workspace(a, path);
+    if (post == 1) open_created_project(a);
+}
+
+/* 工作区切换的唯一入口（8.1）：新建项目、打开文件夹、最近项目、克隆完成
+   全部经此。仍有脏标签时先弹窗让用户“全部保存／全部放弃”再继续（8.2），
+   杜绝旧项目标签被 ws_persist 抄进新项目的 workspace.json（8.3）。
+   重新选择当前文件夹视为无操作。 */
+static void request_switch_workspace(app_state *a, const char *path, int post) {
+    if (a->workspace[0] && !strcmp(a->workspace, path)) return;
+    if (dirty_tabs(a)) {
+        snprintf(a->ws_switch_target, sizeof a->ws_switch_target, "%s", path);
+        a->ws_switch_post = post;
+        a->confirm_ws_switch = true;
+        return;
+    }
+    do_switch_workspace(a, path, post);
+}
+
+/* 切换确认弹窗里“保存／放弃并切换”的续作（弹窗在 draw_frame 中处理）。 */
+static void finish_workspace_switch(app_state *a) {
+    char target[FC_PATH_CAP];
+    int post = a->ws_switch_post;
+    snprintf(target, sizeof target, "%s", a->ws_switch_target);
+    a->ws_switch_target[0] = 0;
+    a->ws_switch_post = 0;
+    do_switch_workspace(a, target, post);
+}
+
 static const char *cmake_tool(const app_state *a) {
     if (a->preferences.cmake_path[0]) return a->preferences.cmake_path;
     const char *env = getenv("FC_CMAKE");
@@ -928,7 +1022,7 @@ static void git_stage_all(app_state *a) {
 }
 
 static void git_do_commit(app_state *a) {
-    if (!a->git_commit_msg[0]) { message_text(a, UI_GIT_NOTHING_TO_COMMIT); return; }
+    if (!a->git_commit_msg[0]) { message_text(a, UI_GIT_MSG_REQUIRED); return; }
     char output[FC_OUTPUT_CAP];
     fc_result result = fc_git_commit(git_tool(a), a->workspace, a->git_commit_msg,
                                      output, sizeof output);
@@ -1042,30 +1136,12 @@ static void create_from_page(app_state *a) {
     if (result != FC_OK) { status(a, result); return; }
     char root[FC_PATH_CAP];
     project_root(root, sizeof root, a->wizard_dir, desc.name);
-    snprintf(a->workspace, sizeof a->workspace, "%s", root);
-    a->folder_count = 0;
-    a->project_mode = true;
+    /* 切换可能因脏标签延后到确认弹窗之后，收尾动作只依赖这些持久化的向导状态。 */
+    snprintf(a->wizard_dir, sizeof a->wizard_dir, "%s", root);
+    snprintf(a->wizard_name, sizeof a->wizard_name, "%s", desc.name);
+    a->wizard_lang = desc.language;
     a->new_page_open = false;
-    reset_project_exec(a);
-    if (desc.type == FC_PROJECT_APP) {
-        char entry[FC_PATH_CAP];
-        snprintf(entry, sizeof entry, "%s/src/main.%s", root,
-                 desc.language == FC_C ? "c" : "cpp");
-        open_path(a, entry);
-    } else {
-        /* The editor takes .c/.cpp only (headers stay reachable through the
-           workspace tree), so the implementation and the example open instead. */
-        char entry[FC_PATH_CAP];
-        snprintf(entry, sizeof entry, "%s/src/%s.%s", root, desc.name,
-                 desc.language == FC_C ? "c" : "cpp");
-        open_path(a, entry);
-        snprintf(entry, sizeof entry, "%s/examples/usage.%s", root,
-                 desc.language == FC_C ? "c" : "cpp");
-        open_path(a, entry);
-    }
-    a->has_result_message = false;
-    a->last_message_key = UI_PROJECT_CREATED;
-    fc_format(a->message, sizeof a->message, UI_PROJECT_CREATED, desc.name);
+    request_switch_workspace(a, root, 1);
 }
 
 static bool *folder_open(app_state *a, const char *path) {
@@ -2203,6 +2279,22 @@ static void agent_system_prompt(app_state *a, char *out, size_t cap) {
              a->has_result_message ? a->message : "(none yet)");
 }
 
+/* Agent 补丁写盘后同步该路径已打开的标签（6.1）：干净标签直接重载，
+   脏标签保留用户改动并提示——保存时会走“重新载入／保留我的版本”裁决。 */
+static void agent_sync_tab(app_state *a, const char *path) {
+    for (int i = 0; i < a->count; i++) {
+        editor_tab *t = a->tabs[i];
+        if (!t->doc.has_path || strcmp(t->doc.path, path)) continue;
+        if (!t->doc.dirty) reload_tab(a, t);
+        else {
+            a->has_result_message = false;
+            a->last_message_key = UI_AGENT_PATCHED_DIRTY;
+            fc_format(a->message, sizeof a->message, UI_AGENT_PATCHED_DIRTY, path);
+        }
+        return;
+    }
+}
+
 /* Execute an approved tool call. Result text goes back to the model. */
 static void agent_execute_tool(app_state *a, const char *name,
                                const char *args_json, char *out, size_t cap) {
@@ -2253,6 +2345,7 @@ static void agent_execute_tool(app_state *a, const char *name,
                     else {
                         fwrite(jnew->valuestring, 1, strlen(jnew->valuestring), w);
                         fclose(w);
+                        agent_sync_tab(a, full);
                         snprintf(out, cap, "created %s", full);
                     }
                 }
@@ -2292,6 +2385,7 @@ static void agent_execute_tool(app_state *a, const char *name,
                                    命中位置之前的内容被静默丢弃。 */
                                 fwrite(buf, 1, need - 1, w);
                                 fclose(w);
+                                agent_sync_tab(a, full);
                                 snprintf(out, cap, "patched %s", full);
                             }
                         }
@@ -3014,7 +3108,7 @@ static void remove_recent_folder(app_state *a, int index) {
     welcome_refresh_branches(a);
 }
 
-static int welcome_choice = -1; /* -1=none, 0=new C, 1=new C++, 2=open file, 3=open folder, 4=new project, 5=open recent */
+static int welcome_choice = -1; /* -1=none, 0=new C, 1=new C++, 2=new MD, 3=open folder, 4=new project, 5=open recent */
 
 static bool path_exists(const char *p) {
 #ifdef _WIN32
@@ -3172,8 +3266,9 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                         cui_label(ui, T(a, UI_OPEN));
                         cui_card_end(ui);
                         if (clicked) {
-                            welcome_choice = 3;
                             open_folder(a);
+                            /* 取消选择文件夹时留在欢迎页，不再静默退出（1.2）。 */
+                            if (a->workspace[0]) welcome_choice = 3;
                         }
                         clicked = cui_card_begin(ui, &(cui_card_opts){
                             .id = "welcome-clone", .hoverable = true,
@@ -3202,6 +3297,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                         }
                         if (cui_button(ui, T(a, UI_NEW_MD), .size = CUI_SIZE_SM,
                                        .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE_TEXT)) {
+                            welcome_choice = 2; /* 与新建 C/C++ 同轨：直接进主窗口（1.4） */
                             new_file(a, FC_MD);
                             a->welcome_page = false;
                         }
@@ -3220,8 +3316,8 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                     }
                     if (cui_button(ui, T(a, UI_OPEN), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_FOLDER_OPEN)) {
-                        welcome_choice = 3;
                         open_folder(a);
+                        if (a->workspace[0]) welcome_choice = 3; /* 同 1.2：取消不退出 */
                     }
                     if (cui_button(ui, T(a, UI_CLONE_REPO), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_GIT_BRANCH))
@@ -3641,7 +3737,6 @@ static int fangcun_main(void) {
         cui_app_destroy(wapp);
         state.welcome_page = false;
         if (welcome_choice < 0) return 0; /* user closed without choosing */
-        if (welcome_choice == 3 && !state.workspace[0]) return 0; /* cancelled folder dialog */
     }
 
     /* === Main phase: the full IDE window === */
@@ -3762,6 +3857,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
         fc_action shortcut = fc_shortcut_poll(&state.shortcuts,
                                                state.confirm_close || state.confirm_exit ||
                                                state.confirm_close_all || state.confirm_close_folder ||
+                                               state.confirm_ws_switch || state.disk_conflict ||
+                                               state.confirm_reload ||
                                                state.new_page_open || state.options_dialog_open ||
                                                state.ws_new_file_open || state.ws_new_folder_open ||
                                                state.ws_rename_open || state.ws_delete_open);
@@ -3777,6 +3874,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = hint_save)) save_file(&state);
                 if (cui_menu_item(ui, T(&state, UI_SAVE_ALL_MENU)))
                     if (save_all(&state)) message_text(&state, UI_ALL_SAVED);
+                cui_menu_separator(ui);
+                if (cui_menu_item(ui, T(&state, UI_RELOAD_FROM_DISK),
+                                  .disabled = !current(&state) ||
+                                              !current(&state)->doc.has_path))
+                    request_reload(&state);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.active);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) request_close_all(&state);
@@ -4276,6 +4378,65 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+        /* 切换工作区前的脏标签处置（8.2）：全部保存或全部放弃后才继续切换，
+           未保存内容既不丢，也不会被抄进新项目的 workspace.json（8.3）。 */
+        cui_dialog(ui, T(&state, UI_WS_SWITCH_TITLE), &state.confirm_ws_switch,
+                   .description = T(&state, UI_WS_SWITCH_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) {
+                    state.confirm_ws_switch = false;
+                    state.ws_switch_target[0] = 0;
+                    state.ws_switch_post = 0;
+                }
+                if (cui_button(ui, T(&state, UI_WS_SWITCH_DISCARD), .variant = CUI_BUTTON_DANGER)) {
+                    state.confirm_ws_switch = false;
+                    finish_workspace_switch(&state);
+                    if (!app) welcome_choice = 3; /* 欢迎窗口内完成切换后进主界面 */
+                }
+                if (cui_button(ui, T(&state, UI_WS_SWITCH_SAVE), .variant = CUI_BUTTON_PRIMARY)) {
+                    if (save_all(&state)) {
+                        state.confirm_ws_switch = false;
+                        finish_workspace_switch(&state);
+                        if (!app) welcome_choice = 3;
+                    }
+                }
+            }
+        }
+        /* 保存撞上磁盘改动：重新载入或覆盖，不再一闪而过（6.1）。 */
+        cui_dialog(ui, T(&state, UI_DISK_CONFLICT_TITLE), &state.disk_conflict,
+                   .description = T(&state, UI_DISK_CONFLICT_DESC)) {
+            int index = state.disk_conflict_tab;
+            editor_tab *tab = index >= 0 && index < state.count ? state.tabs[index] : NULL;
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.disk_conflict = false;
+                if (cui_button(ui, T(&state, UI_DISK_KEEP), .variant = CUI_BUTTON_DANGER)) {
+                    state.disk_conflict = false;
+                    if (tab && fc_save_over(&tab->doc, tab->doc.path) == FC_OK) {
+                        ws_persist(&state);
+                        message_text(&state, UI_RESULT_OK);
+                    } else if (tab) status(&state, FC_IO);
+                }
+                if (cui_button(ui, T(&state, UI_DISK_RELOAD), .variant = CUI_BUTTON_PRIMARY)) {
+                    state.disk_conflict = false;
+                    if (tab) reload_tab(&state, tab);
+                }
+            }
+        }
+        if (!state.disk_conflict) state.disk_conflict_tab = -1;
+        /* 脏标签确认“从磁盘重新载入”后才丢弃编辑器改动。 */
+        cui_dialog(ui, T(&state, UI_RELOAD_TITLE), &state.confirm_reload,
+                   .description = T(&state, UI_RELOAD_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.confirm_reload = false;
+                if (cui_button(ui, T(&state, UI_RELOAD_FROM_DISK),
+                               .variant = CUI_BUTTON_PRIMARY)) {
+                    state.confirm_reload = false;
+                    if (state.reload_tab_index >= 0 && state.reload_tab_index < state.count)
+                        reload_tab(&state, state.tabs[state.reload_tab_index]);
+                }
+            }
+        }
+        if (!state.confirm_reload) state.reload_tab_index = -1;
         /* 首次向 Git 仓库写 .fangcun/ 时询问是否加入 .gitignore；
            两个选择都记住，右上角关闭视为未决定，下次打开再问。 */
         cui_dialog(ui, T(&state, UI_WS_IGNORE_TITLE), &state.ws_ignore_ask,
