@@ -51,3 +51,4 @@
 
 - 仅作研究与拟引入载荷：WinLibs（gcc-14.2.0-mingw-w64msvcrt-12.0.0-r3 双归档）、niXman mingw-builds 归档（gdborig 候选）、Kitware CMake 官方发行 zip（≥4.2.2）、msys2 issue #4119（Python 3.9 Win7 不支持）。均未并入仓库；拟按 0005 第九节以 lock 清单 + 拉取脚本 + 许可副本方式引入。
 - IDE 侧 STL 格式化：gdb GPL pretty printer 仅作布局理解，实现按 libstdc++ 头文件独立编写，不转写 Python 代码。
+- 2026-12-27 三远端推送：`git push {origin,gitee,gitcode} main`，快进区间 `d579904..ff72e35`，三处 `ls-remote` 核对 tip 均为 `ff72e35d994d…`，gitcode 钩子检查 PASSED；本补记提交随后同推，三远端与本地位图一致。
