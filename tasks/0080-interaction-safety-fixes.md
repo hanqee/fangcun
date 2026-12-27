@@ -88,3 +88,14 @@
 ## 外部参考（如适用）
 
 - 无。
+
+## 交付与提交
+
+- `0ccf3fd` feat(i18n)：切换守护与冲突裁决十三组中英文案。
+- `19f79f7` fix(single_file)：fc_save_impl/fc_save_over 与冲突门控（含 Windows 端，仅交叉编译验证）。
+- `eca26bf` fix(git)：提交说明拆为独立 argv 元素。
+- `fc2650d` fix(ui)：切换守护、补丁标签同步、欢迎页止血与 reload_tab 自重叠修复。
+- `b6ed6f0` test：switch_guard_test 无头回归。
+- `a18a689` docs(tasks)：本记录首版。
+- 推送 `7fdd092..a18a689`（main，快进）：origin（GitHub）、gitee（Gitee）、gitcode（GitCode）三处均成功，
+  gitcode 钩子检查 PASSED；本补记提交随后入档，待下轮推送。
