@@ -3951,6 +3951,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     }
             cui_column(ui, .id = "editor-workspace", .gap = 0,
                        .width = CUI_FILL, .height = CUI_FILL) {
+                /* 0078：无标签时不建标签条行，空态提示区直接顶到工具条下方；
+                   有标签时 flush_top 去掉条容器 4pt 顶距。 */
+                if (state.count > 0)
                 cui_row(ui, .id = "editor-tabs", .width = CUI_FILL, .gap = 4,
                         .align = CUI_ALIGN_CENTER) {
                     /* 文档标签条：选中标签与下方编辑器无缝融合（0076）。
@@ -3968,7 +3971,8 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     }
                     cui_doc_tabs_result tr = cui_doc_tabs(ui, "doc-tabs", dt, state.count,
                                                           &state.active,
-                                                          .square_corners = true);
+                                                          .square_corners = true,
+                                                          .flush_top = true);
                     if (tr.move_from >= 0 && tr.move_to >= 0) {
                         int from = tr.move_from, to = tr.move_to;
                         editor_tab *m = state.tabs[from];

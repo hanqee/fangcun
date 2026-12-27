@@ -104,10 +104,15 @@ static void check(int visible, int output, int zoom, float w, float h) {
         cui_id want_ed = cui_make_id(ui, "source");
         cui_pop_id(ui);
         int seen_tab = 0, seen_ed = 0;
+        cui_rect row = {0};
+        for (int i = 0; i < ui->node_count; i++)
+            if (ui->nodes[i].id == cui_make_id(ui, "editor-tabs")) { row = ui->nodes[i].rect; break; }
+        assert(row.h > 0);
         for (int i = 0; i < ui->node_count; i++) {
             cui_node *n = &ui->nodes[i];
             if (n->id == want_tab) {
                 assert(!n->radius.tl && !n->radius.tr);
+                assert(n->rect.y == row.y);   /* 0078：flush_top，标签按钮顶到条上沿 */
                 seen_tab = 1;
             } else if (n->id == want_ed) {
                 assert(!n->radius.tl && !n->radius.tr && !n->radius.br && !n->radius.bl);
@@ -252,6 +257,12 @@ int main(void) {
     check(0, 1, 5, 932, 581);
     check(1, 1, 5, 932, 581);
     remove_tab(&state, 0);
+    {   /* 0078：无标签时 editor-tabs 行整体不构建，空态区顶到工具条下方 */
+        for (int i = 0; i < 3; i++) frame();
+        cui_id row = cui_make_id(ui, "editor-tabs");
+        for (int i = 0; i < ui->node_count; i++)
+            assert(ui->nodes[i].id != row);
+    }
     cui_destroy(ui);
     puts("PASS: project entry click/toggle, flexible editor width, output and small zoom layouts");
     return 0;
