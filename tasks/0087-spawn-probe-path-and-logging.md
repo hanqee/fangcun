@@ -52,3 +52,4 @@
   - `~/fangcun-payload/out/fangcun-win-x64-full.zip`（160M，SHA-256 `455c8602…cb4e7400`）
   - `~/fangcun-payload/out/fangcun-win-x86-full.zip`（160M，SHA-256 `ea5ab110…ab0783fb`）
 - 包内 exe 尺寸与新构建一致，README 构建信息注明提交 655992d（含本修复）；遗留项"整包待重建"关闭，实机复测仍待用户。
+- 2026-12-28 推送：main `0d83b4b..8864f86`（11 提交，含 0082/0085/0086/0087 批次）快进推至 origin(GitHub)、gitee、gitcode，三端 `ls-remote` 头均为 `8864f86`，与本地一致。
