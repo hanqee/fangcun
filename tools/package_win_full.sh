@@ -2,12 +2,14 @@
 # 0085：完整版整合包组装——方寸C 主程序 + 0082 工具链载荷 → 裸 Win7 解压即用。
 # 用法：tools/package_win_full.sh [载荷目录，默认 ~/fangcun-payload/out]
 # 前置：make CROSS=win 与 make CROSS=win WINARCH=i686 已构建。
-# 输出：$OUT_DIR/fangcun-win-{x64,x86}-full.zip（载荷 zip 不进 Git）。
+# 输出：固定 dist/fangcun-win-{x64,x86}-full-<VERSION>.zip（与轻量包同目录，载荷 zip 不进 Git）。
+# 版本唯一真源：仓库根 VERSION 文件（功能规划全部完成前一律 alpha）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 PAYLOAD_DIR="${1:-$HOME/fangcun-payload/out}"
-OUT_DIR="${OUT_DIR:-$PAYLOAD_DIR}"
+OUT_DIR="${OUT_DIR:-$REPO/dist}"
+FC_VERSION="$(tr -d '[:space:]' < "$REPO/VERSION" 2>/dev/null || echo v0.1.1-alpha)"
 DATE_TAG="$(date '+%Y-%m-%d %H:%M')"
 GIT_REV="$(git describe --always --dirty)"
 STAGE_ROOT="$(mktemp -d)"
@@ -37,18 +39,18 @@ for A in x64 x86; do
   PAYLOAD_SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
 
   cp packaging/win/README-full.txt "$S/README.txt"
-  printf '\n构建信息\n--------\n构建日期：%s\n提交：%s\n形态：完整版（内置 %s，msvcrt 载荷）\n载荷 zip SHA-256：%s\n' \
-    "$DATE_TAG" "$GIT_REV" "$KIT" "$PAYLOAD_SHA" >> "$S/README.txt"
+  printf '\n构建信息\n--------\n版本：%s\n构建日期：%s\n提交：%s\n形态：完整版（内置 %s，msvcrt 载荷）\n载荷 zip SHA-256：%s\n' \
+    "$FC_VERSION" "$DATE_TAG" "$GIT_REV" "$KIT" "$PAYLOAD_SHA" >> "$S/README.txt"
 
-  python3 - "$S" "$KIT" "$PAYLOAD_SHA" "$GIT_REV" "$DATE_TAG" <<'PY'
+  python3 - "$S" "$KIT" "$PAYLOAD_SHA" "$GIT_REV" "$DATE_TAG" "$FC_VERSION" <<'PY'
 import json, sys, pathlib
-stage, kit, sha, rev, when = sys.argv[1:6]
+stage, kit, sha, rev, when, ver = sys.argv[1:7]
 abi = 64 if kit.endswith('x86_64') else 32
 binpath = pathlib.Path(stage) / 'compilers' / kit / 'bin'
 tools = {n.lower(): (binpath / f'{n}.exe').exists()
          for n in ('gcc','g++','mingw32-make','ninja','cmake','gdb','gdbserver','as','ld','ar','objdump')}
 edition = {
-  'edition': 'full', 'platform': 'windows', 'abi': abi,
+  'edition': 'full', 'platform': 'windows', 'abi': abi, 'version': ver,
   'kernel_min': rev, 'built_at': when,
   'prereq': {'os': 'Windows 7 SP1 及以上', 'network': False, 'vc_redist': False},
   'kits': [{
@@ -74,7 +76,7 @@ PY
   cp assets/licenses/THIRD-PARTY-NOTICES.md "$S/" 2>/dev/null \
     || echo "提示：assets/licenses/THIRD-PARTY-NOTICES.md 不存在，许可附录待 0005 遗留待决 3 定稿" >&2
 
-  OUT="$OUT_DIR/fangcun-win-${A}-full.zip"
+  OUT="$OUT_DIR/fangcun-win-${A}-full-${FC_VERSION}.zip"
   rm -f "$OUT"
   ( cd "$STAGE_ROOT" && zip -r -q -X9 "$OUT" fangcun )
   echo "[${A}] 完成 → $OUT（$(du -h "$OUT" | cut -f1)，解压后 $(du -sh "$S" | cut -f1)）"

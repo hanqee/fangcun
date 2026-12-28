@@ -47,7 +47,11 @@ SARASA_LICENSE = assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
 BUNDLED_FONT = $(BUILD)/assets/fonts/SarasaFixedSC-Regular.ttf
 BUNDLED_LICENSE = $(BUILD)/assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
 PKG_DIR = build/pkg/fangcun
-DIST_ZIP = dist/fangcun-win.zip
+# 版本唯一真源：仓库根 VERSION 文件；功能规划全部完成前一律 alpha（见 tasks/0089）。
+FC_VERSION := $(shell cat VERSION 2>/dev/null || echo v0.1.1-alpha)
+WINARCH_TAG := $(if $(filter i686,$(WINARCH)),x86,x64)
+# 打包输出固定 dist/（gitignored），命名对齐 docs/decisions/0005 §十三 发布矩阵。
+DIST_ZIP = dist/fangcun-win-$(WINARCH_TAG)-light-$(FC_VERSION).zip
 
 ifeq ($(CROSS),win)
 CC = $(LLVM_MINGW)/bin/$(WINARCH)-w64-mingw32-clang
@@ -174,15 +178,18 @@ $(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BU
 clean:
 	rm -rf build build/win
 
-# Windows 便携包。输出位置固定：dist/fangcun-win.zip，每次打包覆盖旧包；
-# 包内布局与 README 的“构建信息”段在打包时生成，不落回 build/。
+WINARCH_LABEL := $(if $(filter i686,$(WINARCH)),x86（32 位）,x86-64)
+
+# Windows 便携包（轻量版）。输出位置固定：dist/fangcun-win-<arch>-light-<VERSION>.zip，
+# 每次打包覆盖旧包；包内布局与 README 的“构建信息”段在打包时生成，不落回 build/。
 package-win:
 	$(MAKE) CROSS=win
 	rm -rf build/pkg
 	mkdir -p dist $(PKG_DIR)/assets/fonts $(PKG_DIR)/config
-	cp build/win/fangcun.exe $(PKG_DIR)/
+	cp build/win$(if $(filter i686,$(WINARCH)),-i686)/fangcun.exe $(PKG_DIR)/
 	cp $(SARASA) $(PKG_DIR)/assets/fonts/
 	cp $(SARASA_LICENSE) $(PKG_DIR)/assets/fonts/
 	cp packaging/win/README.txt $(PKG_DIR)/README.txt
-	printf '\n构建信息\n--------\n构建日期：%s\n提交：%s\n' "$$(date '+%Y-%m-%d %H:%M')" "$$(git describe --always --dirty)" >> $(PKG_DIR)/README.txt
+	sed 's/- 本包为 x86-64 构建，/- 本包为 $(WINARCH_LABEL) 构建，/' $(PKG_DIR)/README.txt > $(PKG_DIR)/README.txt.tmp && mv $(PKG_DIR)/README.txt.tmp $(PKG_DIR)/README.txt
+	printf '\n构建信息\n--------\n版本：%s\n构建日期：%s\n提交：%s\n' "$(FC_VERSION)" "$$(date '+%Y-%m-%d %H:%M')" "$$(git describe --always --dirty)" >> $(PKG_DIR)/README.txt
 	cd $(PKG_DIR) && zip -r -q -X ../../../$(DIST_ZIP) fangcun.exe README.txt assets config
