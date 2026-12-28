@@ -1,5 +1,8 @@
 # Minimal prototype build. CUI 1.5.0 amalgamation is pinned in third_party/cui.
 CROSS ?=
+LLVM_MINGW ?= /Users/hanqee/toolchain/llvm-mingw
+WINARCH ?= x86_64
+WIN_CRT ?= msvcrt
 # Agent 后端：self＝自研 src/agent.c；adam＝src/agent_adam.c＋vendor 的 Adam。
 # 本机（macOS）默认 adam；Windows 尚未过决策 0002 门禁③（curl＋mbedTLS 交叉构建），
 # CROSS=win 未显式指定后端时固定 self，显式要 adam 则报错。
@@ -38,7 +41,7 @@ AGENT_OBJS = $(if $(filter adam,$(AGENT_BACKEND)),$(BUILD)/agent_adam.o $(ADAM_O
 ADAM_LIBS = $(if $(filter adam,$(AGENT_BACKEND)),-framework Foundation -framework AVFoundation \
             -framework CoreAudio -framework AudioToolbox -framework Security \
             -framework SystemConfiguration -lz)
-BUILD = $(if $(CROSS),build/win,build)
+BUILD = $(if $(CROSS),build/win$(if $(filter i686,$(WINARCH)),-i686),build)
 SARASA = SarasaFixedSC-TTF-1.0.44/SarasaFixedSC-Regular.ttf
 SARASA_LICENSE = assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt
 BUNDLED_FONT = $(BUILD)/assets/fonts/SarasaFixedSC-Regular.ttf
@@ -47,9 +50,20 @@ PKG_DIR = build/pkg/fangcun
 DIST_ZIP = dist/fangcun-win.zip
 
 ifeq ($(CROSS),win)
-CC = /Users/hanqee/toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
+CC = $(LLVM_MINGW)/bin/$(WINARCH)-w64-mingw32-clang
 CUIFLAGS =
 LDFLAGS = -static -mwindows -Wl,--stack,8388608
+# WIN_CRT=msvcrt：绕开 llvm-mingw 默认的 UCRT 链接（api-ms-win-crt-* 在裸 Win7 缺失），
+# 手工给 mingw-w64 的 msvcrt 启动件与导入库，产物只依赖 KERNEL32/msvcrt 等系统 DLL。
+ifeq ($(WIN_CRT),msvcrt)
+WIN_SYSROOT = $(LLVM_MINGW)/$(WINARCH)-w64-mingw32
+WIN_BUILTINS = $(shell $(CC) -print-file-name=libclang_rt.builtins-$(if $(filter i686,$(WINARCH)),i386,x86_64).a)
+WIN_STARTUP = $(WIN_SYSROOT)/lib/crt2.o
+LDFLAGS += -nostdlib
+LDLIBS += $(WIN_STARTUP) $(WIN_SYSROOT)/lib/libmingw32.a $(WIN_SYSROOT)/lib/libmoldname.a \
+          $(WIN_SYSROOT)/lib/libmingwex.a $(WIN_SYSROOT)/lib/libmsvcrt-os.a $(WIN_BUILTINS) \
+          -lkernel32 -ladvapi32
+endif
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp -lwinpthread
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
