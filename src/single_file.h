@@ -69,10 +69,25 @@ fc_result fc_save(fc_document *doc, const char *path);
 /* Same as fc_save but overwrites even when the disk copy changed since load
    (user picked "keep my version" on a conflict). */
 fc_result fc_save_over(fc_document *doc, const char *path);
+struct fc_proc;
+/* Spawn an already-built binary with writable stdin and separated pipes
+   (0081 run-with-input flow). run_args splits on whitespace; the child's cwd
+   is cfg->run_cwd when set, else cwd_default (may be NULL). fc_proc_* in
+   process.h drives the session. */
+fc_result fc_run_spawn(const char *binary, const char *cwd_default,
+                       const fc_build_config *cfg, struct fc_proc **out);
+
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx,
                       const fc_build_config *cfg, fc_execution *out);
 fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx,
                      const fc_build_config *cfg, fc_execution *out);
+/* Like fc_compile but streams compiler output through on_chunk (calling
+   thread) and aborts with FC_CANCELLED when *cancel turns nonzero before
+   the compiler finishes. Out keeps everything collected so far. */
+fc_result fc_compile_live(fc_document *doc, const char *cc, const char *cxx,
+                          const fc_build_config *cfg, fc_execution *out,
+                          const volatile int *cancel,
+                          void (*on_chunk)(const char *data, size_t len, void *user), void *user);
 const char *fc_result_name(fc_result result);
 
 #endif

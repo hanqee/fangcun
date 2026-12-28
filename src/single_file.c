@@ -299,7 +299,10 @@ static int split_into(char *buf, const char *s, char **out, int cap) {
 }
 
 static fc_result build_run_internal(fc_document *doc, const char *cc, const char *cxx,
-                                     const fc_build_config *cfg, fc_execution *out, int do_run) {
+                                     const fc_build_config *cfg, fc_execution *out, int do_run,
+                                     const volatile int *cancel,
+                                     void (*on_chunk)(const char *data, size_t len, void *user),
+                                     void *user) {
     memset(out, 0, sizeof *out);
     out->compile_exit = out->run_exit = -1;
     if (!doc->has_path || doc->dirty) return out->result = FC_INVALID;
@@ -315,6 +318,8 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     if (!compiler || !*compiler || strchr(compiler, '/') || strchr(compiler, '\\') || compiler[0] == '-')
         return out->result = FC_TOOL_MISSING;
 #ifdef _WIN32
+    /* Windows 编译走阻塞的 win_build_run，暂不支持流式与中途取消。 */
+    (void)cancel; (void)on_chunk; (void)user;
     return out->result = win_build_run(doc, compiler, cfg, out, do_run);
 #else
     const char *base = getenv("TMPDIR");
@@ -340,8 +345,8 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     for (int i = 0; i < nlibs; i++) args[argc++] = tokens[1][i];
     args[argc] = NULL;
     int tool_missing = 0;
-    fc_result r = fc_process_run(compiler, args, NULL, NULL, out->build_output, sizeof out->build_output,
-                                 10000, &out->compile_exit, &tool_missing);
+    fc_result r = fc_process_run_live(compiler, args, NULL, NULL, out->build_output, sizeof out->build_output,
+                                 10000, &out->compile_exit, &tool_missing, cancel, on_chunk, user);
     if (r != FC_OK) return out->result = r;
     if (tool_missing) return out->result = FC_TOOL_MISSING;
     if (out->compile_exit) return out->result = FC_COMPILE_FAILED;
@@ -383,15 +388,43 @@ static void log_exec(const char *op, fc_document *doc, const char *compiler,
 
 fc_result fc_build_run(fc_document *doc, const char *cc, const char *cxx,
                        const fc_build_config *cfg, fc_execution *out) {
-    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 1);
+    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 1, NULL, NULL, NULL);
     log_exec("build+run", doc, doc->language == FC_CPP ? cxx : cc, r, out);
     return r;
 }
 
 fc_result fc_compile(fc_document *doc, const char *cc, const char *cxx,
                     const fc_build_config *cfg, fc_execution *out) {
-    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 0);
+    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 0, NULL, NULL, NULL);
     log_exec("compile", doc, doc->language == FC_CPP ? cxx : cc, r, out);
+    return r;
+}
+
+/* POSIX streams and honors cancel; the Windows path stays blocking and
+   delivers the whole compile output at completion (win_build_run). */
+fc_result fc_compile_live(fc_document *doc, const char *cc, const char *cxx,
+                          const fc_build_config *cfg, fc_execution *out,
+                          const volatile int *cancel,
+                          void (*on_chunk)(const char *data, size_t len, void *user), void *user) {
+    fc_result r = build_run_internal(doc, cc, cxx, cfg, out, 0, cancel, on_chunk, user);
+    log_exec("compile", doc, doc->language == FC_CPP ? cxx : cc, r, out);
+    return r;
+}
+
+fc_result fc_run_spawn(const char *binary, const char *cwd_default,
+                       const fc_build_config *cfg, struct fc_proc **out) {
+    if (!binary || !*binary || !out) return FC_INVALID;
+    char args_buf[FC_RUN_FLAGS_CAP];
+    char *tokens[64];
+    int nargs = split_into(args_buf, cfg ? cfg->run_args : NULL, tokens, 64);
+    char *runargs[66];
+    runargs[0] = (char *)binary;
+    for (int i = 0; i < nargs; i++) runargs[1 + i] = tokens[i];
+    runargs[1 + nargs] = NULL;
+    const char *cwd = (cfg && cfg->run_cwd && *cfg->run_cwd) ? cfg->run_cwd : cwd_default;
+    int missing = 0;
+    fc_result r = fc_proc_spawn(binary, runargs, cwd, cfg ? cfg->run_env : NULL, &missing, out);
+    if (r == FC_OK && missing) { *out = NULL; return FC_IO; } /* built binary vanished */
     return r;
 }
 
