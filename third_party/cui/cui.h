@@ -909,6 +909,10 @@ CUI_API int cui_input_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, con
 /* Multi-line text area with word wrap. The wheel scrolls the text first and
  * goes to the enclosing scroll view at the text area's edges. */
 CUI_API int cui_textarea_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *opts);
+/* Fangcun patch: set a multiline text field's vertical scroll (points) by its widget id,
+ * independent of focus; out-of-range values are clamped to the content on the next draw.
+ * Call in the same id scope as the cui_textarea_ex it drives. */
+CUI_API void cui_textarea_scroll(cui_ctx *ui, const char *id, float y);
 /* Search field with a search icon and a clear button. */
 CUI_API int cui_search_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *opts);
 

@@ -850,6 +850,8 @@ typedef struct cui_edit_state {
     bool had_focus;
     bool init;
     bool show_password;
+    bool scroll_req;           /* Fangcun patch: cui_textarea_scroll pending */
+    float scroll_req_y;        /* Fangcun patch: requested y, settled (and clamped) on the next draw */
 } cui_edit_state;
 void cui__edit_attach(cui_ctx *ui, cui_id id, cui_edit_state *e);   /* once per state: the history is freed with it */
 /* Snapshot before an edit. kind: 1 insert, 2 delete, 3 other; edits of the
@@ -66938,6 +66940,13 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         float total = wn * line_h;
         e->scroll_y = cui__clampf(e->scroll_y - wheel * 40, 0, CUI_MAX(0, total - area.h));
     }
+    if (multiline && e->scroll_req && area.h > 0) {
+        /* Fangcun patch: settle a pending cui_textarea_scroll against this frame's layout. */
+        e->scroll_req = false;
+        cui_text_layout_line *wl = NULL;
+        int wn = cui__edit_lines(ui, font, size, buf, (int)strlen(buf), area.w, &wl);
+        e->scroll_y = cui__clampf(e->scroll_req_y, 0, CUI_MAX(0, (float)wn * line_h - area.h));
+    }
     int flags = 0;
     if (er.changed) flags |= CUI_CHANGED;
     if (er.submitted) flags |= CUI_SUBMITTED;
@@ -67095,6 +67104,14 @@ int cui_input_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_i
 
 int cui_textarea_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *o) {
     return cui__text_field(ui, cui_make_id(ui, id), buf, cap, o, true, CUI__FIELD_BOXED, NULL);
+}
+
+/* Fangcun patch: queue a programmatic scroll for a multiline field, focus-independent.
+ * The state must already exist (the field was drawn at least once); the request is
+ * settled and clamped against the current content layout on the next draw. */
+void cui_textarea_scroll(cui_ctx *ui, const char *id, float y) {
+    cui_edit_state *e = cui__state_lazy(ui, cui_make_id(ui, id), sizeof *e, false);
+    if (e && y >= 0.0f) { e->scroll_req_y = y; e->scroll_req = true; }
 }
 
 int cui_search_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *o) {
