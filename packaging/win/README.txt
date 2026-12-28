@@ -14,7 +14,7 @@ config/             设置与用户数据（首次运行自动生成，主文件
 
 注意
 ----
-- 本包为 x86-64 构建，目标 Windows 7/10/11。若在干净的 Windows 7 上双击无反应，
-  请先安装 VC++ 2015-2022 运行库（或 Universal C Runtime），再重试。
+- 本包为 x86-64 构建，目标 Windows 7/10/11。程序以 msvcrt 静态方式链接，
+  不依赖 Universal C Runtime，干净的 Windows 7 SP1 无需安装任何运行库即可启动。
 - 编译用户的 C/C++ 项目需要本机已安装 GCC 或 MSVC（可在"选项"里配置路径）。
 - Agent 面板的大模型为 BYOK：自带 API key，在"选项 → 模型"页添加，保存前会先校验可用性。
