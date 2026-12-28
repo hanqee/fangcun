@@ -22332,6 +22332,65 @@ static void cui__ed_line_at(const cui__ed *E, int pos, int *a, int *b) {
     *b = CUI_MIN(E->ls[line + 1], E->len);
 }
 
+/* Fangcun patch: VSCode-style paste re-indent. When a multiline payload lands on
+ * the caret line's leading whitespace, the whole block shifts so the first line
+ * matches that indent. Only a single uniform indent style is rewritten (all
+ * spaces or all tabs, payload and caret line alike); anything else returns the
+ * text untouched, i.e. plain paste. Result is `clip` itself or frame memory. */
+static const char *cui__ed_paste_text(cui__ed *E, const char *clip, int at) {
+    if (!strchr(clip, '\n')) return clip;
+    int la, lb;
+    cui__ed_line_at(E, at, &la, &lb);
+    int lend = la;
+    while (lend < lb && (E->buf[lend] == ' ' || E->buf[lend] == '\t')) lend++;
+    if (at > lend) return clip;                       /* mid-code paste stays verbatim */
+    char unit = 0;
+    int nlines = 0, first_w = 0, w;
+    const char *q;
+    const char *p = clip;
+    while (*p) {
+        char u = 0;
+        w = 0;
+        q = p;
+        while (*q == ' ' || *q == '\t') {
+            if (!u) u = *q; else if (*q != u) return clip;   /* mixed indent in the payload */
+            q++; w++;
+        }
+        if (u) { if (!unit) unit = u; else if (u != unit) return clip; }
+        nlines++;
+        if (nlines == 1) first_w = w;
+        p = strchr(p, '\n');
+        if (!p) break;
+        p++;
+    }
+    int tw = lend - la;
+    if (!unit) {
+        if (!tw) return clip;                          /* nothing to align to */
+        unit = E->buf[la];
+    } else if (tw && E->buf[la] != unit) return clip;  /* caret line uses the other style */
+    int delta = tw - first_w;
+    if (!delta) return clip;
+    char *out = cui__frame_alloc(E->ui, strlen(clip) + (size_t)nlines * (size_t)(delta > 0 ? delta : 0) + 1);
+    if (!out) return clip;
+    size_t o = 0;
+    p = clip;
+    while (*p) {
+        q = p;
+        while (*q == ' ' || *q == '\t') q++;
+        int nw = (int)(q - p) + delta;
+        if (nw < 0) nw = 0;
+        for (int i = 0; i < nw; i++) out[o++] = unit;
+        const char *e = strchr(p, '\n');
+        size_t rest = (e ? (size_t)(e - p) : strlen(p)) - (size_t)(q - p);
+        memcpy(out + o, q, rest);
+        o += rest;
+        if (e) out[o++] = '\n';
+        p = e ? e + 1 : p + strlen(p);
+    }
+    out[o] = 0;
+    return out;
+}
+
 /* ---- brackets ---- */
 
 static int cui__ed_partner(char c, int *dir) {
@@ -22936,9 +22995,12 @@ static void cui__edf_requests(cui__edf *f) {
             break;
         }
         case CUI_EDITOR_PASTE:
+        case CUI_EDITOR_PASTE_PLAIN:
             if (!E->ro && ui->platform.get_clipboard) {
                 const char *clip = ui->platform.get_clipboard(ui->platform.user);
                 if (clip && *clip) {
+                    if (cmd == CUI_EDITOR_PASTE)
+                        clip = cui__ed_paste_text(E, clip, s0);   /* Fangcun patch: re-indent */
                     cui__ed_replace(E, s0, s1, clip, (int)strlen(clip), 3);
                     e->last_edit = 0;
                 }
@@ -23260,6 +23322,7 @@ static void cui__edf_edit_keys(cui__edf *f) {
     if (prim && cui_key_pressed(ui, CUI_KEY_V) && ui->platform.get_clipboard) {
         const char *clip = ui->platform.get_clipboard(ui->platform.user);
         if (clip && *clip) {
+            if (!shift) clip = cui__ed_paste_text(E, clip, s0);  /* Fangcun patch: Ctrl+Shift+V stays verbatim */
             cui__ed_replace(E, s0, s1, clip, (int)strlen(clip), 3);
             e->last_edit = 0;   /* typing after a paste is its own step */
         }

@@ -2543,6 +2543,10 @@ static void editor_context_menu(cui_ctx *ui, app_state *a,
         if (cui_menu_item_ex(ui, T(a, UI_CTX_PASTE), &(cui_menu_item_opts){
                 .icon = CUI_ICON_CLIPBOARD, .shortcut = hint }))
             cmd = CUI_EDITOR_PASTE;
+        snprintf(hint, sizeof hint, "%s Shift V", prim);
+        if (cui_menu_item_ex(ui, T(a, UI_CTX_PASTE_PLAIN), &(cui_menu_item_opts){
+                .icon = CUI_ICON_CLIPBOARD, .shortcut = hint }))
+            cmd = CUI_EDITOR_PASTE_PLAIN;
         snprintf(hint, sizeof hint, "%s A", prim);
         if (cui_menu_item_ex(ui, T(a, UI_CTX_SELECT_ALL), &(cui_menu_item_opts){
                 .icon = CUI_ICON_CHECK, .shortcut = hint, .disabled = edit->length == 0 }))

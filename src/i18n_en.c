@@ -235,6 +235,7 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_CTX_CUT] = "Cut",
     [UI_CTX_COPY] = "Copy",
     [UI_CTX_PASTE] = "Paste",
+    [UI_CTX_PASTE_PLAIN] = "Paste as Plain Text",
     [UI_CTX_SELECT_ALL] = "Select All",
     [UI_CTX_FIND] = "Find…",
     [UI_AUTO_CLOSE_LABEL] = "Auto-close brackets",

@@ -2088,7 +2088,8 @@ CUI_API void cui_code_editor_find(cui_ctx *ui, const char *id, const char *query
 typedef enum {
     CUI_EDITOR_UNDO = 1, CUI_EDITOR_REDO,
     CUI_EDITOR_CUT, CUI_EDITOR_COPY, CUI_EDITOR_PASTE,
-    CUI_EDITOR_SELECT_ALL
+    CUI_EDITOR_SELECT_ALL,
+    CUI_EDITOR_PASTE_PLAIN   /* Fangcun patch: paste verbatim, skipping the re-indent */
 } cui_editor_cmd;
 CUI_API void cui_code_editor_exec(cui_ctx *ui, const char *id, cui_editor_cmd cmd);
 /* Fangcun patch: whether the history has a step to undo / redo, for greying out
