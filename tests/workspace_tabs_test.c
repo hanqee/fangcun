@@ -5,6 +5,16 @@
 #include <errno.h>
 #include <sys/stat.h>
 
+/* 0081：构建/运行改为异步任务，测试里自旋泵送直到 worker 收尾。 */
+static void wait_job(app_state *a) {
+    for (int spin = 0; g_job.active && spin < 10000; spin++) {
+        struct timespec nap = { 0, 20 * 1000000L };
+        job_pump(a);
+        nanosleep(&nap, NULL);
+    }
+    assert(!g_job.active);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     app_state *a = calloc(1, sizeof *a);
@@ -76,6 +86,7 @@ int main(int argc, char **argv) {
     assert(a->count == 3 && a->active == 2 && a->tabs[2]->doc.language == FC_C);
     assert(!a->bottom_visible);
     run_file(a);
+    wait_job(a);
     assert(a->bottom_visible && a->bottom_tab == 1);
     assert(a->tabs[2]->execution.compile_exit == 0 && a->tabs[2]->execution.run_exit == 0);
     strcpy(a->tabs[2]->doc.text, "int main(void) { return 3; }\n");
@@ -162,6 +173,7 @@ int main(int argc, char **argv) {
         assert(cmake_available || r == FC_CMAKE_MISSING);
     }
     build_run_action(p); /* project workspace: app flow = configure+build+run */
+    wait_job(p);
     if (cmake_available) {
         assert(p->bottom_visible && p->bottom_tab == 1);
         assert(p->project_exec.configure_exit == 0 && p->project_exec.build_exit == 0);
@@ -172,10 +184,12 @@ int main(int argc, char **argv) {
     p->project_mode = false;
     p->bottom_visible = false;
     build_run_action(p);
+    wait_job(p);
     assert(p->bottom_visible && p->tabs[p->active]->execution.compile_exit == 0);
     /* F9 compiles without running: a fresh compile, no run stage. */
     p->bottom_visible = false;
     perform_action(p, NULL, FC_ACTION_COMPILE);
+    wait_job(p);
     assert(p->bottom_visible && p->bottom_tab == 0);
     assert(p->tabs[p->active]->execution.compile_exit == 0);
     assert(p->tabs[p->active]->execution.run_exit == -1);
@@ -193,6 +207,7 @@ int main(int argc, char **argv) {
     assert(strstr(p->tabs[0]->doc.path, "src/projlib.c"));
     assert(strstr(p->tabs[1]->doc.path, "examples/usage.c"));
     build_run_action(p);
+    wait_job(p);
     if (cmake_available) {
         assert(p->project_exec.build_exit == 0 && p->project_exec.run_exit == -1);
         assert(p->last_message_key == UI_PROJECT_LIB_ONLY);
@@ -201,6 +216,7 @@ int main(int argc, char **argv) {
     p->project_exec.build_exit = -1;
     p->bottom_tab = 1;
     perform_action(p, NULL, FC_ACTION_COMPILE);
+    wait_job(p);
     if (cmake_available) {
         assert(p->project_exec.build_exit == 0 && p->project_exec.run_exit == -1);
         assert(p->bottom_tab == 0 && p->bottom_visible);

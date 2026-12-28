@@ -14,6 +14,7 @@
 #include "agent.h"
 #include "cJSON.h"
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,10 @@ typedef struct {
        提交记录标签仅在工作区是 Git 仓库时可选。 */
     bool bottom_visible;
     int bottom_tab;      /* 0=构建输出, 1=运行输出, 2=提交记录 */
+    bool output_autoscroll; /* 运行输出流是否自动滚到底（5.5，会话级） */
+    char run_input[1024];   /* 输出面板 stdin 输入栏草稿（0081） */
+    int jump_tab_id;        /* 5.3：诊断跳转目标标签 id（0＝无待跳转） */
+    int jump_line, jump_col;/* 5.3：跳转坐标（1 起） */
     ui_settings preferences;
     char preferences_path[FC_PATH_CAP];
     bool preferences_ready;
@@ -716,44 +721,26 @@ static const char *compiler_cxx(const app_state *a) {
     return NULL;
 }
 
+/* 异步构建/运行任务层（0081）：实现在 cmake_tool 之后，此处先行声明入口。 */
+static int job_busy(app_state *a);
+static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode);
+
 static void run_file(app_state *a) {
     editor_tab *tab = current(a);
-    if (!tab) return;
+    if (!tab || job_busy(a)) return;
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
-    const char *cc = compiler_cc(a), *cxx = compiler_cxx(a);
-    const fc_build_config cfg = {
-        .extra_cflags = a->preferences.extra_cflags,
-        .extra_cxxflags = a->preferences.extra_cxxflags,
-        .link_libs = a->preferences.link_libs,
-        .run_args = a->preferences.run_args,
-        .run_cwd = a->preferences.run_cwd,
-        .run_env = a->preferences.run_env,
-    };
-    fc_result result = fc_build_run(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
-                                    &cfg, &tab->execution);
-    status(a, result);
-    show_bottom(a, tab->execution.compile_exit == 0 ? 1 : 0);
+    if (!job_start(a, tab, 1, 0)) return;
+    show_bottom(a, 0); /* 构建流式输出；进入运行阶段后 pump 切到运行标签 */
 }
 
 /* F9 in single-file mode: compile and link, but never execute. */
 static void compile_file(app_state *a) {
     editor_tab *tab = current(a);
-    if (!tab) return;
+    if (!tab || job_busy(a)) return;
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
-    const char *cc = compiler_cc(a), *cxx = compiler_cxx(a);
-    const fc_build_config cfg = {
-        .extra_cflags = a->preferences.extra_cflags,
-        .extra_cxxflags = a->preferences.extra_cxxflags,
-        .link_libs = a->preferences.link_libs,
-        .run_args = a->preferences.run_args,
-        .run_cwd = a->preferences.run_cwd,
-        .run_env = a->preferences.run_env,
-    };
-    fc_result result = fc_compile(&tab->doc, cc ? cc : "cc", cxx ? cxx : "c++",
-                                 &cfg, &tab->execution);
-    status(a, result);
+    if (!job_start(a, tab, 0, 0)) return;
     show_bottom(a, 0);
 }
 
@@ -945,53 +932,462 @@ static const char *git_tool(const app_state *a) {
     return "git";
 }
 
-/* Project build stage shared by F9 (compile/build only) and F5. */
-static fc_result build_project(app_state *a) {
-    if (dirty_tabs(a) && !save_all(a)) return FC_INVALID;
-    reset_project_exec(a);
-    const char *generator = a->preferences.generator[0] ? a->preferences.generator : NULL;
-    const fc_build_config cfg = {
-        .extra_cflags = a->preferences.extra_cflags,
-        .extra_cxxflags = a->preferences.extra_cxxflags,
-        .link_libs = a->preferences.link_libs,
-        .run_args = a->preferences.run_args,
-        .run_cwd = a->preferences.run_cwd,
-        .run_env = a->preferences.run_env,
+/* ---- 异步构建/运行任务层（0081）-------------------------------------------
+   单全局任务：worker 线程先编译（POSIX 经 fc_compile_live 流式写入 bout、可
+   协作取消），运行阶段用 fc_proc 驱动子进程——stdout/stderr 汇入 rout，stdin
+   从 inq 队列取。UI 线程每帧 job_pump 把缓冲镜像到 tab->execution /
+   project_exec，任务收尾时回收结果字段。两个 FC_OUTPUT_CAP 缓冲连同执行结果
+   快照放在 static 任务体里，绝不进任何线程栈（Windows 默认栈 1MB）。
+   项目模式的 fc_project_build 没有取消入口，停止要等当前 cmake 步骤结束
+   （已知限制）。 */
+#define FC_RUN_TIMEOUT_MS 300000 /* 运行超时上限：等待 stdin 的程序不能被秒级误杀 */
+#define FC_JOB_INQ_CAP 8192      /* stdin 待发队列容量 */
+
+enum { JOB_IDLE = 0, JOB_BUILD, JOB_RUNNING, JOB_DONE };
+
+typedef struct {
+    int active;                        /* UI 线程持有，pump 回收后清零 */
+    volatile int phase;                /* JOB_*；JOB_DONE 表示结果字段可读 */
+    volatile int cancel;               /* UI 已请求停止 */
+    volatile long long run_started_ms; /* 子进程启动时刻，用于用时显示 */
+    int shown_run;                     /* 进入运行阶段后已自动切到运行标签 */
+    int project_mode;
+    int do_run;
+    unsigned tab_id;                   /* 单文件：关联标签 id（0＝项目模式） */
+    /* 参数快照：worker 不触碰 app_state */
+    char cc[FC_PATH_CAP], cxx[FC_PATH_CAP], cmake[FC_PATH_CAP], make_path[FC_PATH_CAP];
+    char generator[UI_GENERATOR_MAX];
+    char extra_cflags[FC_RUN_FLAGS_CAP], extra_cxxflags[FC_RUN_FLAGS_CAP];
+    char link_libs[FC_RUN_FLAGS_CAP], run_args[FC_RUN_FLAGS_CAP];
+    char run_cwd[FC_PATH_CAP], run_env[FC_RUN_ENV_CAP];
+    char workspace[FC_PATH_CAP], proj_name[FC_PROJECT_NAME_MAX];
+    fc_document *doc;                  /* 单文件：UI 建的堆副本，worker 收尾释放 */
+    /* 跨线程缓冲（g_job.lock 保护） */
+    pthread_mutex_t lock;
+    char bout[FC_OUTPUT_CAP]; size_t bout_len;
+    char rout[FC_OUTPUT_CAP]; size_t rout_len;
+    char inq[FC_JOB_INQ_CAP]; size_t inq_len;
+    fc_proc *proc;                     /* 仅 worker 线程读写 */
+    /* 任务结果（phase=JOB_DONE 前由 worker 写满） */
+    fc_execution exec;                 /* 单文件 */
+    fc_project_execution pexec;        /* 项目 */
+    fc_result result;
+    int timed_out, lib_only;
+} run_job;
+static run_job g_job = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static int job_busy(app_state *a) {
+    if (!g_job.active) return 0;
+    message_text(a, UI_JOB_BUSY);
+    return 1;
+}
+
+/* 截尾追加：超出容量丢弃新内容的溢出部分，已展示文本不位移。调用方持锁。 */
+static void job_append(char *dst, size_t *len, size_t cap, const char *src, size_t n) {
+    if (*len + n >= cap) n = cap > *len + 1 ? cap - 1 - *len : 0;
+    if (!n) return;
+    memcpy(dst + *len, src, n);
+    *len += n;
+    dst[*len] = 0;
+}
+
+static void job_build_chunk(const char *data, size_t len, void *user) {
+    (void)user;
+    pthread_mutex_lock(&g_job.lock);
+    job_append(g_job.bout, &g_job.bout_len, FC_OUTPUT_CAP, data, len);
+    pthread_mutex_unlock(&g_job.lock);
+}
+
+static void job_append_run(const char *data, size_t n) {
+    pthread_mutex_lock(&g_job.lock);
+    job_append(g_job.rout, &g_job.rout_len, FC_OUTPUT_CAP, data, n);
+    pthread_mutex_unlock(&g_job.lock);
+}
+
+/* 单文件运行的默认工作目录＝源文件所在目录（与旧同步行为一致）。 */
+static void job_doc_dir(const char *path, char *out, size_t cap) {
+    const char *slash = strrchr(path, '/'), *bs = strrchr(path, '\\');
+    if (bs && (!slash || bs > slash)) slash = bs;
+    if (!slash) { strcpy(out, "."); return; }
+    size_t len = (size_t)(slash - path);
+    if (!len) len = 1; /* 根目录下的文件 */
+    if (len + 1 > cap) { strcpy(out, "."); return; }
+    memcpy(out, path, len);
+    out[len] = 0;
+}
+
+/* 运行阶段主循环：只在 worker 线程调用（Windows 的 fc_proc_write 可能因管道
+   满而阻塞，UI 线程绝不能碰）。结束后负责回填 result 与 run_exit。 */
+static void job_run_loop(run_job *j, const char *binary, const char *cwd) {
+    fc_build_config cfg = {
+        .extra_cflags = j->extra_cflags, .extra_cxxflags = j->extra_cxxflags,
+        .link_libs = j->link_libs, .run_args = j->run_args,
+        .run_cwd = j->run_cwd[0] ? j->run_cwd : NULL,
+        .run_env = j->run_env[0] ? j->run_env : NULL,
     };
-    fc_result result = fc_project_build(a->workspace, cmake_tool(a), generator,
-                                        compiler_cc(a), compiler_cxx(a),
-                                        a->toolchains.count ? a->toolchains.suites[0].make : NULL,
-                                        &cfg, &a->project_exec, 60000);
+    fc_proc *p = NULL;
+    fc_result r = fc_run_spawn(binary, cwd[0] ? cwd : NULL, &cfg, &p);
+    if (r != FC_OK || !p) { j->result = r == FC_OK ? FC_IO : r; return; }
+    j->proc = p;
+    j->run_started_ms = app_now_ms();
+    j->phase = JOB_RUNNING;
+    int exit_code = -1;
+    char out_buf[4096], err_buf[4096];
+    for (;;) {
+        size_t n = fc_proc_read(p, 0, out_buf, sizeof out_buf);
+        if (n) job_append_run(out_buf, n);
+        n = fc_proc_read(p, 1, err_buf, sizeof err_buf);
+        if (n) job_append_run(err_buf, n);
+        if (fc_proc_poll(p, &exit_code) == 1) break;
+        if (j->cancel) { fc_proc_kill(p); fc_proc_poll(p, &exit_code); break; }
+        if (app_now_ms() - j->run_started_ms > FC_RUN_TIMEOUT_MS) {
+            fc_proc_kill(p); fc_proc_poll(p, &exit_code);
+            j->timed_out = 1;
+            break;
+        }
+        /* 冲stdin 队列：部分写就留队下轮续发；-1 表示子进程已退出或管道断 */
+        if (!j->cancel) {
+            pthread_mutex_lock(&j->lock);
+            while (j->inq_len) {
+                int w = fc_proc_write(p, j->inq, j->inq_len);
+                if (w < 0) { j->inq_len = 0; j->inq[0] = 0; break; }
+                if (w == 0) break;
+                memmove(j->inq, j->inq + w, j->inq_len - (size_t)w);
+                j->inq_len -= (size_t)w;
+                j->inq[j->inq_len] = 0;
+            }
+            pthread_mutex_unlock(&j->lock);
+        }
+#ifdef _WIN32
+        Sleep(20);
+#else
+        struct timespec nap = { 0, 20 * 1000000L };
+        nanosleep(&nap, NULL);
+#endif
+    }
+    /* 进程收尾后把管道余量读完，避免最后一段输出丢失 */
+    for (;;) {
+        size_t a = fc_proc_read(p, 0, out_buf, sizeof out_buf);
+        if (a) job_append_run(out_buf, a);
+        size_t b = fc_proc_read(p, 1, err_buf, sizeof err_buf);
+        if (b) job_append_run(err_buf, b);
+        if (!a && !b) break;
+    }
+    fc_proc_free(p);
+    j->proc = NULL;
+    j->exec.run_exit = j->pexec.run_exit = exit_code;
+    if (j->cancel) j->result = FC_CANCELLED;
+    else if (j->timed_out) j->result = FC_TIMED_OUT;
+    else j->result = exit_code == 0 ? FC_OK : FC_RUN_FAILED;
+}
+
+static void *job_thread(void *arg) {
+    run_job *j = arg;
+    fc_build_config cfg = {
+        .extra_cflags = j->extra_cflags, .extra_cxxflags = j->extra_cxxflags,
+        .link_libs = j->link_libs, .run_args = j->run_args,
+        .run_cwd = j->run_cwd[0] ? j->run_cwd : NULL,
+        .run_env = j->run_env[0] ? j->run_env : NULL,
+    };
+    char binary[FC_PATH_CAP] = "", cwd[FC_PATH_CAP] = "";
+    fc_result r;
+    j->result = FC_OK;
+    j->phase = JOB_BUILD;
+    if (!j->project_mode) {
+        r = fc_compile_live(j->doc, j->cc[0] ? j->cc : "cc", j->cxx[0] ? j->cxx : "c++",
+                            &cfg, &j->exec, &j->cancel, job_build_chunk, NULL);
+        if (r != FC_OK) j->result = r;
+        else if (j->cancel) j->result = FC_CANCELLED;
+        else if (j->do_run) {
+#ifdef _WIN32
+            snprintf(binary, sizeof binary, "%s\\program.exe", j->exec.build_dir);
+#else
+            snprintf(binary, sizeof binary, "%s/program", j->exec.build_dir);
+#endif
+            job_doc_dir(j->doc->path, cwd, sizeof cwd);
+        }
+    } else {
+        r = fc_project_build(j->workspace, j->cmake[0] ? j->cmake : "cmake",
+                             j->generator[0] ? j->generator : NULL,
+                             j->cc[0] ? j->cc : NULL, j->cxx[0] ? j->cxx : NULL,
+                             j->make_path[0] ? j->make_path : NULL,
+                             &cfg, &j->pexec, 60000);
+        /* cmake 阶段整段返回（非流式），一次性镜像到构建输出缓冲 */
+        pthread_mutex_lock(&j->lock);
+        job_append(j->bout, &j->bout_len, FC_OUTPUT_CAP, j->pexec.output, strlen(j->pexec.output));
+        pthread_mutex_unlock(&j->lock);
+        if (r != FC_OK) j->result = r;
+        else if (j->cancel) j->result = FC_CANCELLED;
+        else if (j->do_run) {
+            if (fc_project_binary(j->workspace, j->proj_name, binary, sizeof binary) != FC_OK ||
+                !fc_project_binary_exists(j->workspace, j->proj_name)) {
+                binary[0] = 0;
+                j->lib_only = 1; /* 构建成功但只产出库：跳过运行，沿用决策 0002 */
+            } else snprintf(cwd, sizeof cwd, "%s",
+                            j->run_cwd[0] ? j->run_cwd : j->workspace);
+        }
+    }
+    if (binary[0] && !j->cancel) job_run_loop(j, binary, cwd);
+    /* 把流式缓冲镜像进结果快照，pump 收尾的结构拷贝与旧同步路径一致 */
+    pthread_mutex_lock(&j->lock);
+    if (j->project_mode) {
+        memcpy(j->pexec.run_output, j->rout, j->rout_len + 1);
+        j->pexec.result = j->result;
+    } else {
+        memcpy(j->exec.run_output, j->rout, j->rout_len + 1);
+        j->exec.result = j->result;
+    }
+    pthread_mutex_unlock(&j->lock);
+    free(j->doc);
+    j->doc = NULL;
+    j->phase = JOB_DONE;
+    return NULL;
+}
+
+static void job_copy(char *dst, size_t cap, const char *src) {
+    if (src && *src) snprintf(dst, cap, "%s", src);
+    else dst[0] = 0;
+}
+
+/* UI 线程调用；保存检查已在各入口做完。成功启动返回 1。 */
+static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode) {
+    if (g_job.active) { message_text(a, UI_JOB_BUSY); return 0; }
+    if (!project_mode && (!tab || !tab->doc.has_path || tab->doc.dirty)) {
+        status(a, FC_INVALID);
+        return 0;
+    }
+    run_job *j = &g_job;
+    j->cancel = 0;
+    j->project_mode = project_mode;
+    j->do_run = do_run;
+    j->tab_id = project_mode ? 0 : tab->id;
+    j->shown_run = 0;
+    j->timed_out = j->lib_only = 0;
+    j->run_started_ms = 0;
+    j->result = FC_OK;
+    j->proc = NULL;
+    pthread_mutex_lock(&j->lock);
+    j->bout_len = j->rout_len = j->inq_len = 0;
+    j->bout[0] = j->rout[0] = j->inq[0] = 0;
+    pthread_mutex_unlock(&j->lock);
+    memset(&j->exec, 0, sizeof j->exec);
+    j->exec.compile_exit = j->exec.run_exit = -1;
+    memset(&j->pexec, 0, sizeof j->pexec);
+    j->pexec.configure_exit = j->pexec.build_exit = j->pexec.run_exit = -1;
+    job_copy(j->cc, sizeof j->cc, compiler_cc(a));
+    job_copy(j->cxx, sizeof j->cxx, compiler_cxx(a));
+    job_copy(j->cmake, sizeof j->cmake, project_mode ? cmake_tool(a) : NULL);
+    job_copy(j->make_path, sizeof j->make_path,
+             project_mode && a->toolchains.count ? a->toolchains.suites[0].make : NULL);
+    job_copy(j->generator, sizeof j->generator, a->preferences.generator);
+    job_copy(j->extra_cflags, sizeof j->extra_cflags, a->preferences.extra_cflags);
+    job_copy(j->extra_cxxflags, sizeof j->extra_cxxflags, a->preferences.extra_cxxflags);
+    job_copy(j->link_libs, sizeof j->link_libs, a->preferences.link_libs);
+    job_copy(j->run_args, sizeof j->run_args, a->preferences.run_args);
+    job_copy(j->run_cwd, sizeof j->run_cwd, a->preferences.run_cwd);
+    job_copy(j->run_env, sizeof j->run_env, a->preferences.run_env);
+    job_copy(j->workspace, sizeof j->workspace, a->workspace);
+    if (project_mode) job_copy(j->proj_name, sizeof j->proj_name, base_name(a->workspace));
+    else j->proj_name[0] = 0;
+    j->doc = NULL;
+    if (!project_mode) {
+        j->doc = malloc(sizeof *j->doc);
+        if (!j->doc) { status(a, FC_IO); return 0; }
+        *j->doc = tab->doc;
+    }
+    j->active = 1;
+    j->phase = JOB_BUILD;
+    pthread_t th;
+    if (pthread_create(&th, NULL, job_thread, j) != 0) {
+        free(j->doc);
+        j->doc = NULL;
+        j->active = 0;
+        j->phase = JOB_IDLE;
+        status(a, FC_IO);
+        return 0;
+    }
+    pthread_detach(th);
+    return 1;
+}
+
+/* 停止请求：POSIX 的编译流与运行循环轮询 cancel；运行阶段 worker 会杀进程组。 */
+static void job_stop(app_state *a) {
+    if (!g_job.active) return;
+    g_job.cancel = 1;
+    (void)a;
+}
+
+/* 把输入栏草稿作为一行压入 stdin 待发队列（运行阶段有效）。 */
+static void job_send_input(app_state *a) {
+    run_job *j = &g_job;
+    size_t n = strlen(a->run_input);
+    if (!j->active || j->phase != JOB_RUNNING || !n) return;
+    pthread_mutex_lock(&j->lock);
+    if (n + 1 <= FC_JOB_INQ_CAP - 1 - j->inq_len) {
+        memcpy(j->inq + j->inq_len, a->run_input, n);
+        j->inq_len += n;
+        j->inq[j->inq_len++] = '\n';
+        j->inq[j->inq_len] = 0;
+        a->run_input[0] = 0;
+    } else {
+        message_text(a, UI_JOB_INPUT_FULL);
+    }
+    pthread_mutex_unlock(&j->lock);
+}
+
+static editor_tab *job_target_tab(app_state *a) {
+    if (!g_job.tab_id) return NULL;
+    for (int i = 0; i < a->count; i++)
+        if (a->tabs[i]->id == g_job.tab_id) return a->tabs[i];
+    return NULL;
+}
+
+/* 清空输出面板内容（任务缓冲与当前归属的执行缓冲一起清）。 */
+static void job_clear_output(app_state *a) {
+    run_job *j = &g_job;
+    pthread_mutex_lock(&j->lock);
+    j->bout_len = j->rout_len = 0;
+    j->bout[0] = j->rout[0] = 0;
+    pthread_mutex_unlock(&j->lock);
+    if (j->project_mode) {
+        a->project_exec.output[0] = 0;
+        a->project_exec.run_output[0] = 0;
+    } else {
+        editor_tab *tab = job_target_tab(a);
+        if (tab) {
+            tab->execution.build_output[0] = 0;
+            tab->execution.run_output[0] = 0;
+        }
+    }
+}
+
+/* 每帧调用：镜像流式缓冲、按阶段切换标签、收尾回收。 */
+static void job_pump(app_state *a) {
+    run_job *j = &g_job;
+    if (!j->active) return;
+    editor_tab *tab = j->project_mode ? NULL : job_target_tab(a);
+    char *dst_b = j->project_mode ? a->project_exec.output
+                                  : (tab ? tab->execution.build_output : NULL);
+    char *dst_r = j->project_mode ? a->project_exec.run_output
+                                  : (tab ? tab->execution.run_output : NULL);
+    pthread_mutex_lock(&j->lock);
+    if (dst_b) memcpy(dst_b, j->bout, j->bout_len + 1);
+    if (dst_r) memcpy(dst_r, j->rout, j->rout_len + 1);
+    pthread_mutex_unlock(&j->lock);
+    if (j->phase == JOB_RUNNING && !j->shown_run) {
+        j->shown_run = 1;
+        show_bottom(a, 1);
+    }
+    if (j->phase != JOB_DONE) return;
+    /* worker 可能在 pump 观察到 JOB_RUNNING 之前一路跑完：收尾时仍保证
+       构建成功的运行任务展示运行标签（与旧同步路径一致）。 */
+    if (j->do_run && !j->lib_only) {
+        int build_ok = j->project_mode ? j->pexec.build_exit == 0
+                                       : j->exec.compile_exit == 0;
+        if (build_ok) show_bottom(a, 1);
+    }
+    if (j->project_mode) a->project_exec = j->pexec;
+    else if (tab) tab->execution = j->exec;
+    if (j->lib_only) message_text(a, UI_PROJECT_LIB_ONLY);
+    else status(a, j->result);
+    j->active = 0;
+    j->phase = JOB_IDLE;
+}
+
+/* 5.5 自动滚动：CUI 没有按 id 滚动只读文本区的公开 API，只能在输出文本区
+   持有焦点时注入滚轮事件把它推到底；焦点在别处时不做任何事（限制已记入
+   0081 任务记录，待上游补 API 后完善）。 */
+static void job_autoscroll(cui_ctx *ui, app_state *a, const char *textarea_id) {
+    if (!a->output_autoscroll || !g_job.active) return;
+    if (g_job.phase != JOB_BUILD && g_job.phase != JOB_RUNNING) return;
+    if (cui_focused_id(ui) != cui_make_id(ui, textarea_id)) return;
+    cui_input_scroll(ui, 0.0f, -1e6f); /* 约定：+dy 向上滚，负值到底 */
+}
+
+/* ---- 5.3 诊断行解析与跳转（第一步）---------------------------------------
+   识别 clang/gcc 风格 `path:line[:col]: error|fatal error|warning|note: …`。
+   点击后打开目标文件，跳转坐标延后到编辑器 id 作用域内消费。 */
+static int parse_diag(const char *line, char *path, size_t pcap,
+                      int *pline, int *pcol, int *psev) {
+    for (const char *p = line; *p; p++) {
+        if (*p != ':') continue;
+        const char *q = p + 1;
+        if (*q < '0' || *q > '9') continue; /* 盘符 "C:\" 之类不接数字，自然跳过 */
+        int ln = 0;
+        while (*q >= '0' && *q <= '9') { ln = ln * 10 + (*q - '0'); q++; if (ln > 1000000) break; }
+        if (*q != ':') continue;
+        const char *t = q + 1;
+        int col = 0;
+        while (*t >= '0' && *t <= '9') { col = col * 10 + (*t - '0'); t++; if (col > 1000000) break; }
+        if (col > 0) { if (*t != ':') continue; t++; } /* 三段式才有列号段 */
+        if (*t != ' ') continue;
+        t++;
+        int sev = !strncmp(t, "error", 5) || !strncmp(t, "fatal", 5) ? 1 :
+                  !strncmp(t, "warning", 7) ? 2 :
+                  !strncmp(t, "note", 4) ? 0 : -1;
+        if (sev < 0) continue;
+        size_t plen = (size_t)(p - line);
+        while (plen && line[plen - 1] == ' ') plen--;
+        if (!plen || plen >= pcap) continue;
+        /* 路径段内部不得再含冒号（Windows 盘符 "X:\" 除外），否则 ":5:9: error:" 这类残缺行会误配 */
+        int bad = 0;
+        for (const char *c = line; c < line + plen; c++)
+            if (*c == ':' && !(c == line + 1 &&
+                               ((line[0] >= 'A' && line[0] <= 'Z') || (line[0] >= 'a' && line[0] <= 'z')) &&
+                               (c[1] == '\\' || c[1] == '/'))) { bad = 1; break; }
+        if (bad) continue;
+        memcpy(path, line, plen);
+        path[plen] = 0;
+        *pline = ln;
+        *pcol = col > 0 ? col : 1;
+        *psev = sev;
+        return 1;
+    }
+    return 0;
+}
+
+static void diag_jump(app_state *a, const char *path, int ln, int col) {
+    struct stat st;
+    char abs[FC_PATH_CAP];
+    if (path[0] == '/' || (path[0] && path[1] == ':' && (path[2] == '\\' || path[2] == '/')))
+        snprintf(abs, sizeof abs, "%s", path);
+    else if (a->workspace[0]) {
+        snprintf(abs, sizeof abs, "%s/%s", a->workspace, path);
+        /* make 输出的相对路径常以 build 目录为基准 */
+        if (stat(abs, &st)) snprintf(abs, sizeof abs, "%s/build/%s", a->workspace, path);
+    } else snprintf(abs, sizeof abs, "%s", path);
+    if (stat(abs, &st) || !S_ISREG(st.st_mode)) { status(a, FC_IO); return; }
+    open_path(a, abs); /* 已打开的标签会被直接激活 */
+    editor_tab *tab = current(a);
+    if (tab) {
+        a->jump_tab_id = (int)tab->id;
+        a->jump_line = ln;
+        a->jump_col = col;
+    }
+}
+
+/* Project build stage shared by F9 (compile/build only) and F5. */
+static void build_project(app_state *a) {
+    if (job_busy(a)) return;
+    if (dirty_tabs(a) && !save_all(a)) return;
+    reset_project_exec(a);
+    if (!job_start(a, NULL, 0, 1)) return;
     show_bottom(a, 0);
-    status(a, result);
-    return result;
 }
 
 /* Project-mode F5: save everything, configure+build, then run the executable
    when one was produced. Library projects build only (decision 0002). */
 static void run_project(app_state *a) {
-    fc_result result = build_project(a);
-    if (result != FC_OK) return;
+    if (job_busy(a)) return;
     const char *name = base_name(a->workspace);
     if (fc_project_name_valid(name) != FC_OK) {
         message_text(a, UI_PROJECT_NOT_TARGET);
         return;
     }
-    if (!fc_project_binary_exists(a->workspace, name)) {
-        message_text(a, UI_PROJECT_LIB_ONLY);
-        return;
-    }
-    const fc_build_config cfg = {
-        .extra_cflags = a->preferences.extra_cflags,
-        .extra_cxxflags = a->preferences.extra_cxxflags,
-        .link_libs = a->preferences.link_libs,
-        .run_args = a->preferences.run_args,
-        .run_cwd = a->preferences.run_cwd,
-        .run_env = a->preferences.run_env,
-    };
-    result = fc_project_run(a->workspace, name, &cfg, &a->project_exec, 10000);
-    status(a, result);
-    show_bottom(a, 1);
+    if (dirty_tabs(a) && !save_all(a)) return;
+    reset_project_exec(a);
+    if (!job_start(a, NULL, 1, 1)) return;
+    show_bottom(a, 0);
 }
 
 static void refresh_git(app_state *a) {
@@ -2129,6 +2525,11 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .wrap = wrap_active(a) != 0,
         .auto_close = a->preferences.auto_close_brackets != 0,
         .square_corners = true, .join_tabs = true);
+    /* 5.3：诊断行点击后的待跳转在本编辑器 id 作用域内消费一次。 */
+    if (a->jump_tab_id && a->jump_tab_id == (int)tab->id) {
+        cui_code_editor_goto(ui, "source", a->jump_line, a->jump_col);
+        a->jump_tab_id = 0;
+    }
     editor_context_menu(ui, a, &edit);
     if (edit.changed) tab->doc.dirty = 1;
     if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
@@ -3558,13 +3959,78 @@ static void draw_bottom_panel(cui_ctx *ui, app_state *a, editor_tab *tab) {
                 build_text = tab->execution.build_output;
                 run_text = tab->execution.run_output;
             }
-            if (a->bottom_tab == 0 && build_text)
+            /* 任务工具行：运行中显示阶段/用时并可停止；清空与自动滚动常显。 */
+            cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                if (g_job.active) {
+                    cui_text_ex(ui, T(a, g_job.phase == JOB_RUNNING ? UI_JOB_PHASE_RUN
+                                                                    : UI_JOB_PHASE_BUILD),
+                                &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
+                    if (g_job.phase == JOB_RUNNING) {
+                        char elapsed[64];
+                        fc_format(elapsed, sizeof elapsed, UI_RUN_ELAPSED,
+                                  (int)((app_now_ms() - g_job.run_started_ms) / 1000));
+                        cui_text_ex(ui, elapsed,
+                                    &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
+                    }
+                    if (cui_button(ui, T(a, UI_RUN_STOP), .size = CUI_SIZE_SM,
+                                   .variant = CUI_BUTTON_DANGER))
+                        job_stop(a);
+                }
+                cui_spacer(ui);
+                cui_checkbox(ui, T(a, UI_OUTPUT_AUTOSCROLL), &a->output_autoscroll);
+                if (cui_button(ui, T(a, UI_OUTPUT_CLEAR), .size = CUI_SIZE_SM))
+                    job_clear_output(a);
+            }
+            if (a->bottom_tab == 0 && build_text) {
+                /* 诊断速览条：file:line:col 行可点击跳转（5.3），最多展示 6 条。 */
+                char lb[512], dp[FC_PATH_CAP];
+                int dl = 0, dc = 1, ds = 0, found = 0, more = 0;
+                const char *lp = build_text;
+                while (*lp) {
+                    const char *nl = strchr(lp, '\n');
+                    size_t len = nl ? (size_t)(nl - lp) : strlen(lp);
+                    if (len >= sizeof lb) len = sizeof lb - 1;
+                    memcpy(lb, lp, len);
+                    lb[len] = 0;
+                    if (parse_diag(lb, dp, sizeof dp, &dl, &dc, &ds)) {
+                        found++;
+                        if (found <= 6) {
+                            char label[256];
+                            snprintf(label, sizeof label, "%s", lb);
+                            if (cui_list_item_ex(ui, label, &(cui_list_item_opts){
+                                    .icon = ds == 1 ? CUI_ICON_CIRCLE_ALERT :
+                                                ds == 2 ? CUI_ICON_TRIANGLE_ALERT
+                                                        : CUI_ICON_INFO }))
+                                diag_jump(a, dp, dl, dc);
+                        } else more++;
+                    }
+                    if (!nl) break;
+                    lp = nl + 1;
+                }
+                if (more) {
+                    char buf[64];
+                    fc_format(buf, sizeof buf, UI_DIAG_MORE, more);
+                    cui_muted(ui, buf);
+                }
                 cui_textarea(ui, "build-output", (char *)build_text, FC_OUTPUT_CAP,
                              .read_only = true, .height = -1);
-            else if (a->bottom_tab == 1 && run_text)
+                job_autoscroll(ui, a, "build-output");
+            } else if (a->bottom_tab == 1 && run_text) {
                 cui_textarea(ui, "run-output", (char *)run_text, FC_OUTPUT_CAP,
                              .read_only = true, .height = -1);
-            else cui_muted(ui, T(a, UI_NO_ACTIVE_FILE));
+                job_autoscroll(ui, a, "run-output");
+                /* stdin 输入行：仅运行阶段可用；回车或点发送入队一行。 */
+                int can_send = g_job.active && g_job.phase == JOB_RUNNING;
+                cui_row(ui, .width = CUI_FILL, .gap = 6) {
+                    int in_st = cui_input(ui, "run-stdin", a->run_input, sizeof a->run_input,
+                                          .width = CUI_FILL, .disabled = !can_send,
+                                          .placeholder = T(a, UI_RUN_INPUT_HINT));
+                    if (can_send && ((in_st & CUI_SUBMITTED) ||
+                                     cui_button(ui, T(a, UI_RUN_SEND), .size = CUI_SIZE_SM,
+                                                .disabled = !a->run_input[0])))
+                        job_send_input(a);
+                }
+            } else cui_muted(ui, T(a, UI_NO_ACTIVE_FILE));
         }
     }
 }
@@ -3840,6 +4306,8 @@ int main(void) {
 
 static void draw_frame(cui_ctx *ui, void *user) {
     (void)user;
+        /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
+        job_pump(&state);
         /* F5, like the menu/toolbar, is available even while the editor has focus.
            CUI's own find/copy/undo bindings are untouched. */
         const char *primary = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
