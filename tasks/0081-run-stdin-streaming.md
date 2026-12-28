@@ -79,6 +79,7 @@
 - 命令：`git push <remote> main`（origin→GitHub hanqee/fangcun，gitee→Gitee azureroots/fangcun，gitcode→GitCode azureroots/fangcun），2026-12-28 执行，均为快进 `a18a689..7068b4d`。
 - 范围：含 0080 补记 `31093ef` 与 0081 五组提交（`e3a742d`/`220c1cd`/`e2374b0`/`50d42db`/`7068b4d`），共 6 个提交。
 - 结果：三远程全部成功，推送后 `git ls-remote` 核对 main 均为 `7068b4d`，无部分失败、无强推。
+- 补推（走查修复与实机验证记录）：`git push <remote> main` 快进 `8bde2f2..07df619`（含 `dda001d` 全路径编译器修复、`07df619` 走查结果），三远程全部成功，核对均为 `07df619`。
 
 ## 外部参考（如适用）
 
