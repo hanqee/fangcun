@@ -45,3 +45,10 @@
 ## 外部参考（如适用）
 
 - 无外部源码引入。Windows API 语义参考 Microsoft Learn《SearchPathW》《GetFileAttributesW》公开文档。
+
+## 补记（2026-12-28 20:21）：整包重建
+
+- 双架构 fangcun.exe 重链后跑 `tools/package_win_full.sh` 出修复版整包：
+  - `~/fangcun-payload/out/fangcun-win-x64-full.zip`（160M，SHA-256 `455c8602…cb4e7400`）
+  - `~/fangcun-payload/out/fangcun-win-x86-full.zip`（160M，SHA-256 `ea5ab110…ab0783fb`）
+- 包内 exe 尺寸与新构建一致，README 构建信息注明提交 655992d（含本修复）；遗留项"整包待重建"关闭，实机复测仍待用户。
