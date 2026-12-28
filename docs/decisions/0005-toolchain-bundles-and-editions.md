@@ -169,9 +169,9 @@ fangcun/
 | 来源 | 成本 | 说明 |
 | --- | --- | --- |
 | A. 自编 gdb 15.2 `--without-python` | 一次性构建（MSYS2 或 kit 自身引导），configure/make 数小时 | **首选**：版本与 kit 对齐（15.2）、可复现、纳入 lock 清单 |
-| B. niXman 归档内的 `gdborig.exe`（无 Python 构建） | 零构建 | **兜底**：须先在双架构归档中核实其存在、版本与可运行性；来源追溯按 AGENTS.md 第四节记账 |
+| B. niXman 归档内的 `gdborig.exe` | 零构建 | **已证伪（R2 spike 2026-12-28）**：双架构 14.2.0 归档中 `gdborig.exe` 静态导入 `libpython3.12.dll`（无延迟加载），是带 Python 的本体；84KB 的 `gdb.exe` 只是设 PYTHONHOME 拉起它的外壳。不满足零 Python，详见 tasks/0082 |
 
-R2 spike 先验 B（零成本），B 可用则首发用 B、A 并行推进；B 不可用则 A 是唯一路径。
+R2 spike 已验 B：不可用，**A（自编 `--without-python`）为唯一路径**。
 
 ### 10.3 MI 协议与分层
 
@@ -250,7 +250,7 @@ macOS / Linux 首发仅轻量包。
 
 ## 遗留待决
 
-1. **无 Python gdb 来源定案**：R2 中先验 niXman `gdborig.exe` 双架构存在性与可用性；可用则首发走 B、自编 A 并行，不可用则 A 唯一。
+1. **无 Python gdb 来源定案**：已定案（2026-12-28）——niXman `gdborig.exe` 实测链接 libpython3.12.dll，来源 B 证伪，自编 `--without-python`（来源 A）为唯一路径；R2 载荷暂不含 gdb，保留 gdbserver 与其运行库依赖。
 2. **CMake 定版**：归档自带 3.30.4 为零工作量首选候选（与载荷同源、早于官方放弃 Win7 的版本线）；Kitware 官方 ≥4.2.2 zip 为升级候选。两者均在裸 Win7 SP1 实机跑通一次构建后二选一。
 3. **GPL 书面要约文本**：措辞与放置位置（THIRD-PARTY-NOTICES.md + README 指针）待 R5 前定稿。
 4. Win7 实机/虚拟机环境准备（R2 前置）。
