@@ -1,6 +1,6 @@
 # 任务：运行 stdin 与流式输出（编译运行异步化）
 
-状态：待开工（路线图 M1，依赖 M0 代码线完成；传输原语供 M4 复用）
+状态：代码与 headless 验证完成，待 macOS 实机交互验证（路线图 M1）
 
 依据：docs/interaction-review-2026-12.md 第五章；决策 0005 第十节（传输原语复用）
 
@@ -24,27 +24,53 @@
 
 ## 实施记录
 
-- <待开工>
+- 阶段 A（传输原语）：`src/process.c/h` 新增 `fc_proc_spawn/read/write/close_stdin/poll/kill/free`。POSIX 走 fork/exec＋CLOEXEC＋O_NONBLOCK 三管道；Windows 走 CreateProcessW（CREATE_SUSPENDED＋JobObject KILL_ON_JOB_CLOSE）＋PeekNamedPipe。工具缺失语义：Windows 预探测 SearchPathW 返回 `*tool_missing=1`，POSIX 由 poll 退出码 127 表达。顺带把 `fc_process_run` 系子进程前置抽成共享的 `posix_child_exec`。
+- 阶段 A 测试：新增 `tests/proc_pipes_test.c`（流分离＋退出码、cat stdin 回环与 close_stdin、sleep30 kill→128+9、env 注入、双平台工具缺失语义）。macOS 实跑 PASS；Windows 交叉编译对象通过。
+- 阶段 A2（构建层）：`single_file.c/h` 新增 `fc_compile_live`（POSIX 流式＋协作取消；Windows 编译仍走阻塞 win_build_run，取消在本步结束后生效）与 `fc_run_spawn`（run_args 拆分、run_cwd 回退）；`project.c/h` 新增 `fc_project_binary` 组合产物路径，`fc_project_run` 复用之。
+- 阶段 B（main.c 任务层）：新增单全局 `run_job g_job`（static，含 FC_OUTPUT_CAP×2 流式缓冲、stdin 队列 inq、参数快照、结果快照，杜绝大缓冲上栈）。worker 线程：单文件 `fc_compile_live`→`fc_run_spawn`＋fc_proc 轮询循环（读双流、冲 stdin 队列、cancel 杀进程组、FC_RUN_TIMEOUT_MS=300000 超时可见化）；项目 `fc_project_build`（阻塞于 worker，等待期 UI 不冻结）→二进制存在性检查→同一运行循环。库项目保持"只构建"，收尾发 UI_PROJECT_LIB_ONLY。
+- 阶段 B2（入口改造）：`run_file`/`compile_file`/`build_project`/`run_project` 改为 `job_start` 异步入口，忙碌时以 UI_JOB_BUSY 拒绝；`draw_frame` 每帧 `job_pump` 镜像 bout/rout 到 `tab->execution`／`project_exec`（按 tab id 关联，关标签不悬空）、进入运行阶段自动切运行标签、收尾回收 result/exit 并回填消息。
+- 阶段 C（输出面板）：任务工具行（阶段文案、运行用时 `{0:d}`、停止按钮、清空按钮、自动滚动开关）；运行标签底部 stdin 输入行（仅运行阶段可用，回车或"发送"入队一行）；新增 i18n 键 11 个（zh/en 对齐，含占位符）。自动滚动为尽力实现：CUI 无按 id 滚动只读文本区 API，仅在文本区持有焦点时注入滚轮事件（遗留项见下）。
+- 阶段 E（5.3 诊断行跳转）：`main.c` 新增 `parse_diag`（clang/gcc 两段/三段定位，error/fatal/warning/note 分级，路径段内含冒号即拒绝、仅放行 `X:\`/`X:/` 盘符前缀）与 `diag_jump`（绝对路径直通，其余按工作区、工作区/build 相对解析并 stat 验证后 `open_path`）；构建标签在文本区上方渲染最多 6 条可点击诊断行（错误/警告/附注图标分级，超出显示"另有 N 条诊断"）；跳转经 `jump_tab_id` 延迟到目标编辑器下一帧的 id 作用域内调用 `cui_code_editor_goto`。新增 `tests/diag_parse_test.c`（定位/分级/相对与绝对与 Windows 路径/残缺行拒绝）macOS PASS。
+- 修复（回归中发现）：重构 `posix_child_exec` 时 `fd_err<0 复用 stdout 管道` 的分支被写反，导致捕获模式下 stderr 不再进管道、`single_file_test` 构建输出断言失败——已改回"先接 stdout/stderr 再关原始 fd"，`single_file_test` 与 `proc_pipes_test` 复测通过。
+- 测试适配：`workspace_tabs_test` 增加 `wait_job()` 泵送循环适配异步 run/build 入口（共 6 处触发点）；泵送收尾补充"worker 抢在 UI 观察到 RUNNING 前跑完仍展示运行标签"的路径。
 
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
-| src/process.c / process.h | fc_proc_spawn_pipes 传输原语 | 待验证 |
-| src/single_file.c / single_file_win.inc | 运行链路接 stdin、异步化 | 待验证 |
-| src/main.c | 输出面板输入栏/停止/清空 | 待验证 |
-| tests/ | 管道与诊断解析 headless 用例 | 待验证 |
+| src/process.c / process.h | fc_proc_* 交互式进程原语 | macOS 测试通过；Windows 仅编译 |
+| tests/proc_pipes_test.c | 管道原语 headless 用例 | macOS PASS |
+| src/single_file.c / single_file.h | fc_compile_live / fc_run_spawn | macOS 测试通过 |
+| src/project.c / project.h | fc_project_binary | 已接任务层，随回归验证 |
+| src/main.c | run_job 任务层＋输出面板 stdin/停止/清空/自动滚动＋5.3 诊断行解析与跳转 | 编译通过；诊断解析有 headless 用例；实机交互待验证 |
+| src/i18n_keys.inl / src/i18n_en.c | 0081 新增 11 键（zh/en） | i18n_test 通过（380 键全表） |
+| tests/workspace_tabs_test.c | 异步化适配（wait_job 泵送） | 待本轮回归确认 |
+| tests/diag_parse_test.c | parse_diag headless 用例 | macOS PASS |
 
 ## 验证结果
 
 | 验收项 | 方法与环境 | 结果 | 证据 |
 | --- | --- | --- | --- |
-| <与验收条件对应> | 待执行 | 未执行 | - |
+| `scanf`/`cin` 运行中输入并继续 | macOS 实机输出面板输入栏 | 未执行（需实机操作） | 原语层由 `proc_pipes_test` cat 回环覆盖：PASS |
+| 死循环可停止、UI 不冻结 | macOS 实机 | 未执行（需实机操作） | worker 线程轮询＋kill 路径 headless 覆盖（kill→128+9）：PASS |
+| 编译失败不运行旧产物 | `single_file_test`（macOS） | 通过 | 语法错误用例断言 `run_exit==-1` 且旧产物不被当作本次结果 |
+| 输出流式可见 | macOS 实机 | 未执行（需实机操作） | `fc_process_run_live`/`fc_proc_read` 分块回传由 `proc_pipes_test` 覆盖：PASS |
+| 非 ASCII 输出/路径不乱码 | `proc_pipes_test`、`single_file_test` | 通过 | 空格与中文路径、UTF-8/GBK 往返断言 |
+| 诊断行解析与分级 | `diag_parse_test`（macOS，纯函数） | 通过 | 两段/三段定位、error/fatal/warning/note、盘符与残缺行拒绝；点击跳转实机未测 |
+| 全量回归 | macOS `run_tests2.sh`／`run_tests.sh` | 通过（与 0080 基线一致） | suite2 pass=16 fail=2（两条为脚本内旧链接配方，改用完整配方单独复测 i18n_test、ui_settings_test PASS）；suite1 pass=11 fail=5（5 条均为基线已知的 BUILD-FAIL 陈旧配方） |
+| Windows 构建 | macOS llvm-mingw `make CROSS=win` | 通过（仅编译） | `build/win/fangcun.exe` 生成、零告警；运行/交互未测试 |
+| Windows 7 | 无环境 | 未测试 | 待 Win7 实机按最小验证矩阵补测 |
+| 内存回归（<50MB 预算） | `g_job` 静态段核算 | 通过（记账） | 静态 ≈224KiB（bout/rout 2×32KiB、inq 8KiB、参数快照、exec/pexec 输出镜像）＋瞬态文档快照 ≤256KiB；相对基线新增 <0.5MB |
 
 ## 遗留问题与下一步
 
-- fc_proc_spawn_pipes 落地后，R4 调试层（0005 第十节）可直接复用，不再单列该原语工作量。
-- "在终端窗口运行"模式、5.4 运行目标配置：待本任务完成后评估。
+- 5.3 第一步（诊断行 `file:line:col` 点击跳转）解析与跳转已实现并有 headless 用例；输出面板内实际点击跳转、gutter 标记仍待 macOS 实机验证。
+- 自动滚动只在上图“文本区持有焦点”时生效；完整体验需 CUI 上游提供按 id 滚动只读文本区的 API（本任务不改 CUI）。
+- 项目模式取消：`fc_project_build` 无取消参数，停止在当前 cmake 步骤结束后生效（已在代码注释与本文记录）。
+- Windows 运行阶段若子进程不读 stdin 且管道满，`fc_proc_write` 可能在 worker 线程阻塞至该次写入完成；UI 线程不受影响。
+- 应用退出时不等待运行中的任务：Windows 由 Job Object 兜底杀子进程；POSIX 子进程可能短暂存活（已知限制，待后续统一收尾）。
+- fc_proc_* 落地后，R4 调试层（0005 第十节）可直接复用，不再单列该原语工作量。
+- “在终端窗口运行”模式、5.4 运行目标配置：待本任务完成后评估。
 
 ## 外部参考（如适用）
 
