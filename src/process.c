@@ -506,6 +506,35 @@ static wchar_t *fc_env_block(const char *env_extra) {
     return block;
 }
 
+/* 0087：可执行文件预探测。裸名交给 SearchPathW 按 PATH 解析（补 .exe 后缀）；
+   含分隔符的 args[0] 是调用方给出的显式路径，改用 GetFileAttributesW 判存在——
+   内核路径解析容忍 '/' 与重复分隔符，绕开 SearchPathW 对混合形态的不确定语义
+   （项目模式产物路径 D:\...\build\\helloc.exe 即栽在这上面，见 tasks/0086）。 */
+static int win_probe_exe(const wchar_t *arg0, wchar_t *found, DWORD cap,
+                         const wchar_t **application) {
+    if (wcschr(arg0, L'\\') || wcschr(arg0, L'/')) {
+        DWORD attrs = GetFileAttributesW(arg0);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+        *application = arg0;
+        return 1;
+    }
+    DWORD n = SearchPathW(NULL, arg0, L".exe", cap, found, NULL);
+    if (!n || n >= cap) return 0;
+    *application = found;
+    return 1;
+}
+
+/* 0087：win_proc_spawn 原先失败全程无日志，真机无法二分（tasks/0086 方案 4）。
+   宽路径转 UTF-8 仅用于记录；转换失败给空串，绝不影响 spawn 本身。 */
+static void log_spawn(const char *what, const wchar_t *exe, const wchar_t *cwd, DWORD err) {
+    if (!fc_log_enabled()) return;
+    char e[FC_PATH_CAP], c[FC_PATH_CAP];
+    e[0] = c[0] = 0;
+    if (exe) WideCharToMultiByte(CP_UTF8, 0, exe, -1, e, (int)sizeof e, NULL, NULL);
+    if (cwd) WideCharToMultiByte(CP_UTF8, 0, cwd, -1, c, (int)sizeof c, NULL, NULL);
+    FC_LOGW("proc", "spawn %s exe=\"%s\" cwd=\"%s\" err=%lu", what, e, c, err);
+}
+
 static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd, const char *env,
                            char *out, size_t cap, int timeout_ms, int *exit_code,
                            int *tool_missing, const volatile int *cancel,
@@ -517,13 +546,11 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd, const
     wchar_t found[FC_PATH_CAP];
     const wchar_t *application = args[0];
     if (tool_missing) { /* always probe when the caller wants tool-missing detection */
-        DWORD n = SearchPathW(NULL, args[0], L".exe", FC_PATH_CAP, found, NULL);
-        if (!n || n >= FC_PATH_CAP) {
+        if (!win_probe_exe(args[0], found, FC_PATH_CAP, &application)) {
             *tool_missing = 1;
             snprintf(out, cap, "Executable not found: %ls\n", args[0]);
             return FC_OK; /* code stays -1; caller maps tool_missing */
         }
-        application = found;
     }
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     HANDLE read_pipe = NULL, write_pipe = NULL, input = INVALID_HANDLE_VALUE;
@@ -681,12 +708,11 @@ static fc_result win_proc_spawn(const wchar_t *const *args, const wchar_t *cwd, 
     if (!fc_command(command, sizeof command / sizeof *command, args)) return FC_INVALID;
     wchar_t found[FC_PATH_CAP];
     const wchar_t *application = args[0];
-    DWORD n = SearchPathW(NULL, args[0], L".exe", FC_PATH_CAP, found, NULL);
-    if (!n || n >= FC_PATH_CAP) {
+    if (!win_probe_exe(args[0], found, FC_PATH_CAP, &application)) {
+        log_spawn("probe missing", args[0], cwd, 0);
         *tool_missing = 1;
         return FC_OK; /* caller maps to FC_TOOL_MISSING, same as fc_process_run */
     }
-    application = found;
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     HANDLE rd_out = NULL, wr_out = NULL, rd_err = NULL, wr_err = NULL, rd_in = NULL, wr_in = NULL;
     fc_proc *p = calloc(1, sizeof *p);
@@ -699,7 +725,10 @@ static fc_result win_proc_spawn(const wchar_t *const *args, const wchar_t *cwd, 
               SetHandleInformation(rd_err, HANDLE_FLAG_INHERIT, 0) &&
               CreatePipe(&rd_in, &wr_in, &sa, 0) &&
               SetHandleInformation(wr_in, HANDLE_FLAG_INHERIT, 0);
-    if (!ok) goto fail;
+    if (!ok) {
+        log_spawn("pipes failed", args[0], cwd, GetLastError());
+        goto fail;
+    }
     STARTUPINFOW si = { 0 };
     PROCESS_INFORMATION pi = { 0 };
     si.cb = sizeof si;
@@ -709,6 +738,7 @@ static fc_result win_proc_spawn(const wchar_t *const *args, const wchar_t *cwd, 
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+        log_spawn("job setup failed", args[0], cwd, GetLastError());
         if (job) CloseHandle(job);
         goto fail;
     }
@@ -719,6 +749,7 @@ static fc_result win_proc_spawn(const wchar_t *const *args, const wchar_t *cwd, 
     DWORD start_error = created ? ERROR_SUCCESS : GetLastError();
     free(env_block);
     if (!created) {
+        log_spawn("CreateProcessW failed", args[0], cwd, start_error);
         CloseHandle(job);
         if (start_error == ERROR_FILE_NOT_FOUND || start_error == ERROR_PATH_NOT_FOUND) {
             CloseHandle(rd_out); CloseHandle(wr_out);
@@ -731,12 +762,14 @@ static fc_result win_proc_spawn(const wchar_t *const *args, const wchar_t *cwd, 
         goto fail;
     }
     if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        log_spawn("job assign failed", args[0], cwd, GetLastError());
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(job); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         goto fail;
     }
     if (ResumeThread(pi.hThread) == (DWORD)-1) {
+        log_spawn("resume failed", args[0], cwd, GetLastError());
         TerminateJobObject(job, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(job); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
