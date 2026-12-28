@@ -32,4 +32,10 @@
 
 ## 遗留问题
 
-- 若路线图 M0（0082 Win7 spike）出结论，README“当前状态”段的支持边界需据实更新。
+- 若路线图 M0（0082 Win7 spike）出结论，README”当前状态”段的支持边界需据实更新。
+
+## 三远端推送记录
+
+- 命令：`git push <remote> main`（origin→GitHub hanqee/fangcun，gitee→Gitee azureroots/fangcun，gitcode→GitCode azureroots/fangcun），2026-12-28 执行，均为快进 `e959863..4370782`。
+- 范围：README 重写提交 `4370782`（README.md＋本记录首版）；补记提交见下。
+- 结果：三远程全部成功，推送后 `git ls-remote` 核对 main 均为 `4370782c3cd0c638eaf3aaf06933eed4fbb3523f`，无部分失败、无强推。
