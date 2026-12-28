@@ -195,6 +195,19 @@ int main(int argc, char **argv) {
         expect(fc_project_run(mc_root, "mcapp", NULL, e, 10000), FC_OK, "multi-config run");
         assert(strstr(e->run_output, "Hello, Fangcun!"));
         free(e);
+
+        /* fc_project_build_live kills the cmake child once *cancel is set,
+           instead of waiting for the current step to finish. */
+        {
+            volatile int cancel_flag = 1;
+            e = calloc(1, sizeof *e); assert(e);
+            char appc_root[FC_PATH_CAP];
+            snprintf(appc_root, sizeof appc_root, "%s/appc", base);
+            expect(fc_project_build_live(appc_root, "cmake", NULL, "cc", "c++", NULL, NULL,
+                                         e, 120000, &cancel_flag), FC_CANCELLED, "cancel build");
+            assert(e->configure_exit == -1 && e->build_exit == -1);
+            free(e);
+        }
     }
 
     if (cmake_available) {

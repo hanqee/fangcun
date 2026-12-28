@@ -32,7 +32,8 @@ fc_result fc_project_name_valid(const char *name);
 /* True when <dir>/<name> already exists (occupied or empty target). */
 int fc_project_target_exists(const char *dir, const char *name);
 
-/* True when the built executable <dir>/build/<name>[.exe] exists; used to
+/* True when the built executable exists under <dir>/build or one of the
+   per-configuration subdirectories used by multi-config generators; used to
    tell an executable project from a library one after building. */
 int fc_project_binary_exists(const char *dir, const char *name);
 
@@ -65,6 +66,16 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
                            const char *cc, const char *cxx, const char *make,
                            const fc_build_config *cfg,
                            fc_project_execution *out, int timeout_ms);
+
+/* Same as fc_project_build, but consults *cancel between output polls during
+   both spawned steps: when it turns nonzero the current child is killed and
+   FC_CANCELLED is returned (output collected so far stays valid). cancel may
+   be NULL, which behaves like fc_project_build. */
+fc_result fc_project_build_live(const char *dir, const char *cmake, const char *generator,
+                                const char *cc, const char *cxx, const char *make,
+                                const fc_build_config *cfg,
+                                fc_project_execution *out, int timeout_ms,
+                                const volatile int *cancel);
 
 /* Resolves the built target <name> under <dir>/build, probing the build root
    and the per-configuration subdirectories (Debug/Release/RelWithDebInfo/

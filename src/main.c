@@ -938,8 +938,8 @@ static const char *git_tool(const app_state *a) {
    从 inq 队列取。UI 线程每帧 job_pump 把缓冲镜像到 tab->execution /
    project_exec，任务收尾时回收结果字段。两个 FC_OUTPUT_CAP 缓冲连同执行结果
    快照放在 static 任务体里，绝不进任何线程栈（Windows 默认栈 1MB）。
-   项目模式的 fc_project_build 没有取消入口，停止要等当前 cmake 步骤结束
-   （已知限制）。 */
+   项目模式的构建阶段用 fc_project_build_live，cancel 传 &j->cancel，
+   cmake 子进程在当前步骤内即被杀并返回 FC_CANCELLED。 */
 #define FC_RUN_TIMEOUT_MS 300000 /* 运行超时上限：等待 stdin 的程序不能被秒级误杀 */
 #define FC_JOB_INQ_CAP 8192      /* stdin 待发队列容量 */
 
@@ -1107,11 +1107,11 @@ static void *job_thread(void *arg) {
             job_doc_dir(j->doc->path, cwd, sizeof cwd);
         }
     } else {
-        r = fc_project_build(j->workspace, j->cmake[0] ? j->cmake : "cmake",
-                             j->generator[0] ? j->generator : NULL,
-                             j->cc[0] ? j->cc : NULL, j->cxx[0] ? j->cxx : NULL,
-                             j->make_path[0] ? j->make_path : NULL,
-                             &cfg, &j->pexec, 60000);
+        r = fc_project_build_live(j->workspace, j->cmake[0] ? j->cmake : "cmake",
+                                  j->generator[0] ? j->generator : NULL,
+                                  j->cc[0] ? j->cc : NULL, j->cxx[0] ? j->cxx : NULL,
+                                  j->make_path[0] ? j->make_path : NULL,
+                                  &cfg, &j->pexec, 60000, &j->cancel);
         /* cmake 阶段整段返回（非流式），一次性镜像到构建输出缓冲 */
         pthread_mutex_lock(&j->lock);
         job_append(j->bout, &j->bout_len, FC_OUTPUT_CAP, j->pexec.output, strlen(j->pexec.output));

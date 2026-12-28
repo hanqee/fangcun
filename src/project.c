@@ -390,6 +390,14 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
                            const char *cc, const char *cxx, const char *make,
                            const fc_build_config *cfg,
                            fc_project_execution *out, int timeout_ms) {
+    return fc_project_build_live(dir, cmake, generator, cc, cxx, make, cfg, out, timeout_ms, NULL);
+}
+
+fc_result fc_project_build_live(const char *dir, const char *cmake, const char *generator,
+                                const char *cc, const char *cxx, const char *make,
+                                const fc_build_config *cfg,
+                                fc_project_execution *out, int timeout_ms,
+                                const volatile int *cancel) {
     memset(out, 0, sizeof *out);
     out->configure_exit = out->build_exit = out->run_exit = -1;
     if (!dir || !*dir || strlen(dir) >= FC_PATH_CAP - 32) return FC_INVALID;
@@ -448,8 +456,8 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
     configure_argv[argc] = NULL;
 
     int tool_missing = 0;
-    fc_result r = fc_process_run(cmake, configure_argv, NULL, NULL, out->output, sizeof out->output,
-                                 timeout_ms, &out->configure_exit, &tool_missing);
+    fc_result r = fc_process_run_live(cmake, configure_argv, NULL, NULL, out->output, sizeof out->output,
+                                      timeout_ms, &out->configure_exit, &tool_missing, cancel, NULL, NULL);
     if (r != FC_OK) return r;
     if (tool_missing) return FC_CMAKE_MISSING;
     if (out->configure_exit) return FC_COMPILE_FAILED;
@@ -464,9 +472,9 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
     build_argv[bargc] = NULL;
     size_t used = strlen(out->output);
     if (used < sizeof out->output - 1) {
-        fc_result rb = fc_process_run(cmake, build_argv, NULL, NULL, out->output + used,
-                                      sizeof out->output - used, timeout_ms, &out->build_exit,
-                                      &tool_missing);
+        fc_result rb = fc_process_run_live(cmake, build_argv, NULL, NULL, out->output + used,
+                                           sizeof out->output - used, timeout_ms, &out->build_exit,
+                                           &tool_missing, cancel, NULL, NULL);
         if (rb != FC_OK) return rb;
         if (tool_missing) return FC_CMAKE_MISSING;
     }
