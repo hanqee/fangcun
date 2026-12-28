@@ -1,6 +1,6 @@
 # 任务：Windows 项目模式构建成功但运行报"文件或进程 I/O 失败"根因诊断
 
-状态：已完成（仅诊断，未改代码）
+状态：已完成（仅诊断，未改代码）；实机日志已回传分析，定论待修复任务
 
 ## 目标、范围与验收条件
 
@@ -89,3 +89,13 @@
 ## 外部参考（如适用）
 
 - 无外部源码引入。Windows API 语义参考 Microsoft Learn《SearchPathW》《CreateProcessW》公开文档；其中文档未覆盖的混合分隔符行为已明确标注需实机确认，不作断言。
+
+## 实机日志回传分析（2026-12-28 18:59 会话，完整版 x64 包）
+
+- 日志来源：`D:\fangcun-win-x64-full\fangcun\`，dev=1 level=info。两轮 configure+build 全部 `ok code=0`（cmake 路径即内置 `compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin\cmake.exe`，混合分隔符形态）；**运行阶段无任何 `proc exec` 记录**；app exit rc=0。
+- 佐证①（失败位置收束）：复核 `job_run_loop`（main.c:1021-1082），运行阶段能把 result 置 FC_IO 的入口只有 `fc_run_spawn` 一处；stdin/读循环不置 FC_IO。故故障确定落在 win_proc_spawn（process.c:677-759）的 FC_IO 两分支之一：预探测判缺（→single_file.c:436）或 fail 汇聚点（process.c:759）。运行无日志是该函数本就缺日志（候选修复方案 4），不构成独立证据。
+- 佐证②（削弱原首选假设）："SearchPathW 对混合分隔符绝对路径必失败"被本机证据**证伪**：`win_spawn` 的同型预探测（process.c:519）对 `…compilers/winlibs-…/bin\cmake.exe` 成功放行、构建照常执行。项目产物路径与已验证形态的唯一字符串差异是文件名前的**双反斜杠**（`fc_project_binary` 的 `"%s\\%s.exe"` 拼在 `join_path` 产出的 `D:\codes\helloc/build` 之后，得 `D:\codes\helloc/build\\helloc.exe`）；该差异是否令探测失败仍属灰区，需实机判定程序确认。
+- 新排除/弱化：模板 `app_cmake_text`（project.c:198-209）未注入 `-static`，但纯 C hello 在 winlibs msvcrt 套件下通常仅依赖系统 DLL，"CreateProcessW 缺 DLL（127）→fail"候选弱化（若用户改过 link_libs 或为 C++ 项目则回升）；`fc_command`/`fc_quote` 对含分隔符路径正常加引号，引号问题排除。
+- 定论两步（下一步动作）：
+  1. 用户在该机 cmd 执行 `D:\codes\helloc\build\helloc.exe`：能跑则产物有效性无虞、聚焦 `\\` 双分隔符预探测灰区；报缺 DLL 则转向 CreateProcessW 失败分支。
+  2. 开修复任务实施方案 1（`args[0]` 含路径分隔符即跳过 SearchPathW 预探测，win_proc_spawn 与 win_spawn 同型处一并处理）＋方案 4（win_proc_spawn 记录 args[0]/cwd/SearchPathW 结果/GetLastError）。方案 1 同时消除双反斜杠灰区，属直接修复；日志补丁使残余分歧可一次定论。
