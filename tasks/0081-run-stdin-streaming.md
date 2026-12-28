@@ -33,6 +33,7 @@
 - 阶段 E（5.3 诊断行跳转）：`main.c` 新增 `parse_diag`（clang/gcc 两段/三段定位，error/fatal/warning/note 分级，路径段内含冒号即拒绝、仅放行 `X:\`/`X:/` 盘符前缀）与 `diag_jump`（绝对路径直通，其余按工作区、工作区/build 相对解析并 stat 验证后 `open_path`）；构建标签在文本区上方渲染最多 6 条可点击诊断行（错误/警告/附注图标分级，超出显示"另有 N 条诊断"）；跳转经 `jump_tab_id` 延迟到目标编辑器下一帧的 id 作用域内调用 `cui_code_editor_goto`。新增 `tests/diag_parse_test.c`（定位/分级/相对与绝对与 Windows 路径/残缺行拒绝）macOS PASS。
 - 修复（回归中发现）：重构 `posix_child_exec` 时 `fd_err<0 复用 stdout 管道` 的分支被写反，导致捕获模式下 stderr 不再进管道、`single_file_test` 构建输出断言失败——已改回"先接 stdout/stderr 再关原始 fd"，`single_file_test` 与 `proc_pipes_test` 复测通过。
 - 测试适配：`workspace_tabs_test` 增加 `wait_job()` 泵送循环适配异步 run/build 入口（共 6 处触发点）；泵送收尾补充"worker 抢在 UI 观察到 RUNNING 前跑完仍展示运行标签"的路径。
+- 实机走查修复（macOS GUI）：`build_run_internal` 原对编译器名一律拒绝 `/`，而工具链探测返回全路径（如 `/usr/bin/clang`），导致 GUI 编译恒报"未检测到可用编译器"。改为 POSIX 允许绝对路径（`access(X_OK)` 校验）与裸名 PATH 搜索，Windows 维持裸名约束。headless 复验：全路径 `/usr/bin/cc` 编译运行成功、假路径仍返回 FC_TOOL_MISSING，`single_file_test` 复测 PASS。
 
 ## 产物清单
 
@@ -61,6 +62,7 @@
 | Windows 构建 | macOS llvm-mingw `make CROSS=win` | 通过（仅编译） | `build/win/fangcun.exe` 生成、零告警；运行/交互未测试 |
 | Windows 7 | 无环境 | 未测试 | 待 Win7 实机按最小验证矩阵补测 |
 | 内存回归（<50MB 预算） | `g_job` 静态段核算 | 通过（记账） | 静态 ≈224KiB（bout/rout 2×32KiB、inq 8KiB、参数快照、exec/pexec 输出镜像）＋瞬态文档快照 ≤256KiB；相对基线新增 <0.5MB |
+| 全路径编译器可编译运行（走查发现） | macOS headless 复验＋`single_file_test` | 通过 | `/usr/bin/cc` 构建运行 exit 0；`/usr/bin/no-such-cc` → FC_TOOL_MISSING；Windows 侧仅交叉编译通过，未测试 |
 
 ## 遗留问题与下一步
 

@@ -315,8 +315,17 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     free(disk);
     if (check != FC_OK || current != doc->disk_hash) return out->result = FC_CONFLICT;
     const char *compiler = doc->language == FC_C ? cc : cxx;
-    if (!compiler || !*compiler || strchr(compiler, '/') || strchr(compiler, '\\') || compiler[0] == '-')
+    if (!compiler || !*compiler || compiler[0] == '-')
         return out->result = FC_TOOL_MISSING;
+#ifdef _WIN32
+    /* Windows 侧按裸名走 PATH 搜索（win_build_run 注入编译器目录），不接受路径分隔符。 */
+    if (strchr(compiler, '/') || strchr(compiler, '\\'))
+        return out->result = FC_TOOL_MISSING;
+#else
+    /* POSIX 允许绝对路径（工具链探测返回全路径），裸名仍按 PATH 搜索。 */
+    if (strchr(compiler, '/') && access(compiler, X_OK) != 0)
+        return out->result = FC_TOOL_MISSING;
+#endif
 #ifdef _WIN32
     /* Windows 编译走阻塞的 win_build_run，暂不支持流式与中途取消。 */
     (void)cancel; (void)on_chunk; (void)user;
