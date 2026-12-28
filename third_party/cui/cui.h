@@ -2033,6 +2033,8 @@ CUI_API bool cui_markdown_apply_task(char *text, const cui_markdown_result *resu
  * Read only keeps selection, copy and find. */
 /* a highlighted range of bytes: color 0 is the accent, 1 to 6 the series colors */
 typedef struct cui_text_mark { int start, end; int color; } cui_text_mark;
+/* Fangcun patch: one line-level diagnostics marker for the gutter. */
+typedef struct cui_diag_mark { int line; int severity; } cui_diag_mark; /* line 1 based; severity: 0 error, 1 warning, 2 info */
 typedef struct cui_code_editor_opts {
     int _;
     const char *lang;          /* as cui_code_block: "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell", "sql"; "text" for none */
@@ -2049,6 +2051,8 @@ typedef struct cui_code_editor_opts {
     const char *placeholder;   /* shown while the text is empty */
     const cui_text_mark *marks;   /* ranges to highlight (search results, regex matches), sorted by start */
     int mark_count;            /* number of `marks` */
+    const cui_diag_mark *diags;    /* Fangcun patch: gutter dots on marked lines; unsorted, repeats per line allowed */
+    int diag_count;                /* Fangcun patch: number of `diags` */
     bool square_corners;       /* Fangcun patch: pure right angles instead of the theme's control radius */
     bool join_tabs;            /* Fangcun patch: surface background without the outer border, fusing into a doc tab strip above */
 } cui_code_editor_opts;

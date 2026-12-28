@@ -22591,6 +22591,7 @@ typedef struct {
     const char *query; int qn;
     const cui_text_mark *marks; int nmarks;   /* the app's marks that reach the lines in view */
     cui_color mark_colors[7];
+    const cui_diag_mark *diags; int ndiags;   /* Fangcun patch: the marked lines in view */
     const char *placeholder;
     float size, lh, cw, gutter, view_h;
     double sy, max_sy;
@@ -22683,6 +22684,12 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
             float w = cui__text_width(ui, CUI_FONT_MONO, p->size, num, -1, true);
             bool on = p->show_line && line == p->caret_line;
             cui__draw_text_line(ui, CUI_FONT_MONO, p->size, gx - 10 - w, y + ty, on ? p->num_on : p->num, num, -1, true);
+            int sev = -1;   /* Fangcun patch: the harshest diagnostics marker on this line */
+            for (int q = 0; q < p->ndiags; q++)
+                if (p->diags[q].line - 1 == line && (sev < 0 || p->diags[q].severity < sev)) sev = p->diags[q].severity;
+            if (sev >= 0 && sev <= 2)
+                cui_draw_circle(ui, (cui_vec2){ r.x + 6.5f, y + p->lh * 0.5f }, 3.0f,
+                                sev == 0 ? CUI_C(ui, DANGER) : sev == 1 ? CUI_C(ui, WARNING) : CUI_C(ui, INFO));
         }
         if (p->sx > 0.5f) cui_draw_rect(ui, (cui_rect){ gx, r.y, 1, r.h }, CUI_CORNERS(0), p->line);   /* code scrolled under the gutter */
     }
@@ -23551,6 +23558,15 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
             cui_color base = k == 0 ? (ui->accent == CUI_ACCENT_NEUTRAL ? cui_oklch(0.6f, 0.13f, 250, 1) : CUI_C(ui, ACCENT)) : ui->theme.colors[CUI_TOKEN_SERIES_1 + (k - 1)];
             p->mark_colors[k] = cui_alpha(base, dark ? 0.34f : 0.26f);
         }
+    }
+    if (f->o->diags && f->o->diag_count > 0) {   /* Fangcun patch: the marked lines in view, copied */
+        int c = 0;
+        cui_diag_mark *keep = cui__frame_alloc(ui, sizeof *keep * (size_t)CUI_MAX(1, f->o->diag_count));
+        for (int k = 0; k < f->o->diag_count; k++) {
+            int l = f->o->diags[k].line - 1;
+            if (l >= first && l < last) keep[c++] = f->o->diags[k];
+        }
+        p->diags = keep; p->ndiags = c;
     }
     cui__syntax_colors(ui, p->colors);
     cui_color fg = CUI_C(ui, FOREGROUND);

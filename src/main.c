@@ -1366,6 +1366,44 @@ static void diag_jump(app_state *a, const char *path, int ln, int col) {
     }
 }
 
+/* 5.3 第二步（0092）：收集属于 doc_path 的诊断行作为 gutter 标记。
+   相对路径基准与 diag_jump 一致（workspace/、workspace/build/）。
+   sev 映射：parse_diag 1=error→0，2=warning→1；note 不标。 */
+#define FC_DIAG_MARK_CAP 64
+static int collect_diag_marks(const char *build_text, const char *workspace,
+                              const char *doc_path, cui_diag_mark *out, int cap) {
+    if (!build_text || !*build_text || !doc_path || !*doc_path) return 0;
+    char lb[512], dp[FC_PATH_CAP];
+    int ln = 0, dc = 1, ds = 0, n = 0;
+    const char *lp = build_text;
+    while (*lp) {
+        const char *nl = strchr(lp, '\n');
+        size_t len = nl ? (size_t)(nl - lp) : strlen(lp);
+        if (len >= sizeof lb) len = sizeof lb - 1;
+        memcpy(lb, lp, len);
+        lb[len] = 0;
+        if (parse_diag(lb, dp, sizeof dp, &ln, &dc, &ds) && (ds == 1 || ds == 2)) {
+            int match = !strcmp(dp, doc_path);
+            if (!match && workspace && *workspace &&
+                dp[0] != '/' && !(dp[0] && dp[1] == ':' && (dp[2] == '\\' || dp[2] == '/'))) {
+                char abs[FC_PATH_CAP];
+                if (snprintf(abs, sizeof abs, "%s/%s", workspace, dp) < (int)sizeof abs &&
+                    !strcmp(abs, doc_path)) match = 1;
+                else if (snprintf(abs, sizeof abs, "%s/build/%s", workspace, dp) < (int)sizeof abs &&
+                         !strcmp(abs, doc_path)) match = 1;
+            }
+            if (match && n < cap) {
+                out[n].line = ln;
+                out[n].severity = ds == 1 ? 0 : 1;
+                n++;
+            }
+        }
+        if (!nl) break;
+        lp = nl + 1;
+    }
+    return n;
+}
+
 /* Project build stage shared by F9 (compile/build only) and F5. */
 static void build_project(app_state *a) {
     if (job_busy(a)) return;
@@ -2516,6 +2554,11 @@ static void editor_context_menu(cui_ctx *ui, app_state *a,
 /* The editor pane shared by the plain editor and the Markdown split. */
 static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
     cui_push_id_int(ui, (int)tab->id);
+    /* 0092：当前文档的诊断行作为行号槽标记喂给编辑器。 */
+    cui_diag_mark diags[FC_DIAG_MARK_CAP];
+    int ndiag = collect_diag_marks(a->project_mode ? a->project_exec.output
+                                                   : tab->execution.build_output,
+                                   a->workspace, tab->doc.path, diags, FC_DIAG_MARK_CAP);
     cui_code_editor_result edit = cui_code_editor(ui, "source",
         tab->doc.text, sizeof tab->doc.text,
         .lang = fc_editor_lang(tab->doc.language), .height = -1,
@@ -2524,6 +2567,7 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .use_tabs = a->preferences.use_tabs != 0,
         .wrap = wrap_active(a) != 0,
         .auto_close = a->preferences.auto_close_brackets != 0,
+        .diags = ndiag ? diags : NULL, .diag_count = ndiag,
         .square_corners = true, .join_tabs = true);
     /* 5.3：诊断行点击后的待跳转在本编辑器 id 作用域内消费一次。 */
     if (a->jump_tab_id && a->jump_tab_id == (int)tab->id) {

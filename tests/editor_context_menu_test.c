@@ -136,6 +136,22 @@ int main(void) {
     for (int i = 0; i < 3; i++) frame();
     assert(!rect_for_text(T(&state, UI_CTX_COPY), &r));
 
+    /* 0092：构建输出含本篇诊断时，gutter 圆点绘制路径走通（headless 只验不崩、
+       既有节点仍在）。 */
+    {
+        editor_tab *tab = state.tabs[0];
+        snprintf(tab->doc.path, sizeof tab->doc.path, "/ws/main.c");
+        tab->doc.has_path = 1;
+        snprintf(tab->execution.build_output, sizeof tab->execution.build_output,
+                 "/ws/main.c:1:1: error: expected ';'\n/ws/main.c:2: warning: x\n");
+        cui_diag_mark m[8];
+        int n = collect_diag_marks(tab->execution.build_output, "", tab->doc.path, m, 8);
+        assert(n == 2 && m[0].line == 1 && m[0].severity == 0 &&
+               m[1].line == 2 && m[1].severity == 1);
+        for (int i = 0; i < 3; i++) frame();
+        assert(lines_rect().w > 250);   /* 编辑区正常渲染 */
+    }
+
     remove_tab(&state, 0);
     cui_destroy(ui);
     puts("PASS: editor right-click menu (popup, select-all, disabled undo, gutter/outside suppression)");

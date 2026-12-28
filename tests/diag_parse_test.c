@@ -48,6 +48,26 @@ int main(void) {
     /* 路径含冒号盘符开头不误判为定位 */
     assert(!parse_diag("C:\\tmp\\build.log", p, sizeof p, &ln, &col, &sev));
 
-    printf("PASS: diag line parsing (locate, severity, rel/abs/win paths, rejects)\n");
+    /* 0092：gutter 标记收集——绝对/相对/以 build 为基准的路径匹配与级别映射。 */
+    {
+        cui_diag_mark m[16];
+        const char *bt = "/ws/src/main.c:5:3: error: expected ';'\n"
+                         "/other/x.c:9:1: error: nope\n"
+                         "/ws/src/main.c:12: warning: unused\n"
+                         "/ws/src/main.c:5:1: note: expanded from here\n";
+        int n = collect_diag_marks(bt, "/ws", "/ws/src/main.c", m, 16);
+        assert(n == 2 && m[0].line == 5 && m[0].severity == 0 &&
+               m[1].line == 12 && m[1].severity == 1);
+        /* 相对路径以 workspace 为基准 */
+        n = collect_diag_marks("src/a.c:7: warning: x\n", "/ws", "/ws/src/a.c", m, 16);
+        assert(n == 1 && m[0].line == 7 && m[0].severity == 1);
+        /* 相对路径以 build 目录为基准（make 在 build 下运行） */
+        n = collect_diag_marks("gen.c:3: error: y\n", "/ws", "/ws/build/gen.c", m, 16);
+        assert(n == 1 && m[0].line == 3 && m[0].severity == 0);
+        /* 不属于本文档的诊断不进标记 */
+        assert(collect_diag_marks("gen.c:3: error: y\n", "/ws", "/ws/other.c", m, 16) == 0);
+    }
+
+    printf("PASS: diag line parsing (locate, severity, rel/abs/win paths, rejects) + gutter marks\n");
     return 0;
 }
