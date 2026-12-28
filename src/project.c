@@ -335,16 +335,37 @@ int fc_project_target_exists(const char *dir, const char *name) {
     return join_path(path, sizeof path, dir, name) && path_exists(path);
 }
 
+/* Multi-config generators (Visual Studio, Ninja Multi-Config) place artifacts
+   in build/<CONFIG>/ subdirectories; single-config generators place them in
+   build/ directly. Probes the root first, then the standard configuration
+   names, and reports the first existing binary. */
+static int probe_project_binary(const char *dir, const char *name, char *out, size_t cap) {
+    static const char *const config_dirs[] = { "", "Debug", "Release", "RelWithDebInfo",
+                                               "MinSizeRel", NULL };
+    char build_dir[FC_PATH_CAP], sub[FC_PATH_CAP], path[FC_PATH_CAP];
+    if (!dir || !*dir || !name || !*name) return 0;
+    if (!join_path(build_dir, sizeof build_dir, dir, "build")) return 0;
+    for (int i = 0; config_dirs[i]; ++i) {
+        const char *base = build_dir;
+        if (config_dirs[i][0] && !join_path(sub, sizeof sub, build_dir, config_dirs[i])) continue;
+        if (config_dirs[i][0]) base = sub;
+#ifdef _WIN32
+        if (snprintf(path, sizeof path, "%s\\%s.exe", base, name) >= (int)sizeof path) continue;
+#else
+        if (snprintf(path, sizeof path, "%s/%s", base, name) >= (int)sizeof path) continue;
+#endif
+        if (!path_exists(path)) continue;
+        if ((size_t)strlen(path) >= cap) return 0;
+        snprintf(out, cap, "%s", path);
+        return 1;
+    }
+    return 0;
+}
+
 int fc_project_binary_exists(const char *dir, const char *name) {
     if (!dir || !*dir || fc_project_name_valid(name) != FC_OK) return 0;
-    char build_dir[FC_PATH_CAP], path[FC_PATH_CAP];
-    if (!join_path(build_dir, sizeof build_dir, dir, "build")) return 0;
-#ifdef _WIN32
-    if (snprintf(path, sizeof path, "%s\\%s.exe", build_dir, name) >= (int)sizeof path) return 0;
-#else
-    if (snprintf(path, sizeof path, "%s/%s", build_dir, name) >= (int)sizeof path) return 0;
-#endif
-    return path_exists(path);
+    char path[FC_PATH_CAP];
+    return probe_project_binary(dir, name, path, sizeof path);
 }
 
 fc_result fc_project_preview(const fc_project_desc *desc, char *preview, size_t cap) {
@@ -470,8 +491,15 @@ static int split_run_args(char *buf, const char *s, char **out, int cap) {
 }
 
 fc_result fc_project_binary(const char *dir, const char *name, char *out, size_t cap) {
-    char build_dir[FC_PATH_CAP];
+    char path[FC_PATH_CAP];
     if (!dir || !*dir || !name || !*name) return FC_INVALID;
+    if (probe_project_binary(dir, name, path, sizeof path)) {
+        if ((size_t)strlen(path) >= cap) return FC_TOO_LARGE;
+        snprintf(out, cap, "%s", path);
+        return FC_OK;
+    }
+    /* Nothing built yet: compose the conventional single-config path. */
+    char build_dir[FC_PATH_CAP];
     if (!join_path(build_dir, sizeof build_dir, dir, "build")) return FC_TOO_LARGE;
 #ifdef _WIN32
     if (snprintf(out, cap, "%s\\%s.exe", build_dir, name) >= (int)cap) return FC_TOO_LARGE;

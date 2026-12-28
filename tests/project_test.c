@@ -173,6 +173,31 @@ int main(int argc, char **argv) {
     project_flow(base, "my-lib", FC_PROJECT_LIB, FC_C, 1, "my-lib_example", "5", cmake_available);
 
     if (cmake_available) {
+        /* Multi-config generators (Visual Studio, Ninja Multi-Config) place
+           artifacts in build/<CONFIG>/; the binary probe must find them. */
+        fc_project_desc mc;
+        memset(&mc, 0, sizeof mc);
+        snprintf(mc.dir, sizeof mc.dir, "%s", base);
+        snprintf(mc.name, sizeof mc.name, "%s", "mcapp");
+        mc.type = FC_PROJECT_APP; mc.language = FC_C;
+        char mc_report[8192];
+        expect(fc_project_create(&mc, mc_report, sizeof mc_report), FC_OK, "multi-config create");
+        char mc_root[FC_PATH_CAP];
+        snprintf(mc_root, sizeof mc_root, "%s/mcapp", base);
+        fc_project_execution *e = calloc(1, sizeof *e); assert(e);
+        expect(fc_project_build(mc_root, "cmake", "Ninja Multi-Config", "cc", "c++", NULL, NULL,
+                                e, 120000),
+               FC_OK, "multi-config build");
+        assert(fc_project_binary_exists(mc_root, "mcapp"));
+        char mcb[FC_PATH_CAP];
+        expect(fc_project_binary(mc_root, "mcapp", mcb, sizeof mcb), FC_OK, "multi-config path");
+        assert(strstr(mcb, "/build/Debug/") != NULL);
+        expect(fc_project_run(mc_root, "mcapp", NULL, e, 10000), FC_OK, "multi-config run");
+        assert(strstr(e->run_output, "Hello, Fangcun!"));
+        free(e);
+    }
+
+    if (cmake_available) {
         /* A source error must fail the build, not silently succeed. */
         char src[FC_PATH_CAP], root[FC_PATH_CAP];
         snprintf(root, sizeof root, "%s/appc", base);
