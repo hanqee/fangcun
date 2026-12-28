@@ -1,6 +1,6 @@
 # 任务：运行 stdin 与流式输出（编译运行异步化）
 
-状态：代码与 headless 验证完成，待 macOS 实机交互验证（路线图 M1）
+状态：代码、headless 与 macOS 实机走查完成（路线图 M1）；Windows 运行与 Win7 未测试
 
 依据：docs/interaction-review-2026-12.md 第五章；决策 0005 第十节（传输原语复用）
 
@@ -52,12 +52,12 @@
 
 | 验收项 | 方法与环境 | 结果 | 证据 |
 | --- | --- | --- | --- |
-| `scanf`/`cin` 运行中输入并继续 | macOS 实机输出面板输入栏 | 未执行（需实机操作） | 原语层由 `proc_pipes_test` cat 回环覆盖：PASS |
-| 死循环可停止、UI 不冻结 | macOS 实机 | 未执行（需实机操作） | worker 线程轮询＋kill 路径 headless 覆盖（kill→128+9）：PASS |
+| `scanf`/`cin` 运行中输入并继续 | macOS 实机输出面板输入栏 | 通过 | 程序等待输入不挂起，输入 `12` 回车后继续输出 `got 12`，编译/运行退出码 0 |
+| 死循环可停止、UI 不冻结 | macOS 实机 | 通过 | 运行中显示"运行中…/已运行 N 秒/停止"，点停止干净收尾，界面不卡 |
 | 编译失败不运行旧产物 | `single_file_test`（macOS） | 通过 | 语法错误用例断言 `run_exit==-1` 且旧产物不被当作本次结果 |
-| 输出流式可见 | macOS 实机 | 未执行（需实机操作） | `fc_process_run_live`/`fc_proc_read` 分块回传由 `proc_pipes_test` 覆盖：PASS |
+| 输出流式可见 | macOS 实机 | 通过 | 测试 1 中 `input a number:` 在程序仍在等待输入时即已显示（非退出后倾倒）；`fc_proc_read` 分块回传另有 `proc_pipes_test` 覆盖：PASS |
 | 非 ASCII 输出/路径不乱码 | `proc_pipes_test`、`single_file_test` | 通过 | 空格与中文路径、UTF-8/GBK 往返断言 |
-| 诊断行解析与分级 | `diag_parse_test`（macOS，纯函数） | 通过 | 两段/三段定位、error/fatal/warning/note、盘符与残缺行拒绝；点击跳转实机未测 |
+| 诊断行解析与分级 | `diag_parse_test`（macOS，纯函数）＋macOS 实机 | 通过 | 两段/三段定位、error/fatal/warning/note、盘符与残缺行拒绝；实机构建标签出现可点击条目并成功跳转到出错行 |
 | 全量回归 | macOS `run_tests2.sh`／`run_tests.sh` | 通过（与 0080 基线一致） | suite2 pass=16 fail=2（两条为脚本内旧链接配方，改用完整配方单独复测 i18n_test、ui_settings_test PASS）；suite1 pass=11 fail=5（5 条均为基线已知的 BUILD-FAIL 陈旧配方） |
 | Windows 构建 | macOS llvm-mingw `make CROSS=win` | 通过（仅编译） | `build/win/fangcun.exe` 生成、零告警；运行/交互未测试 |
 | Windows 7 | 无环境 | 未测试 | 待 Win7 实机按最小验证矩阵补测 |
@@ -66,7 +66,7 @@
 
 ## 遗留问题与下一步
 
-- 5.3 第一步（诊断行 `file:line:col` 点击跳转）解析与跳转已实现并有 headless 用例；输出面板内实际点击跳转、gutter 标记仍待 macOS 实机验证。
+- 5.3 第一步（诊断行 `file:line:col` 点击跳转）解析、条目渲染与实机跳转均已验证；gutter 行标记未做，随后续任务评估。
 - 自动滚动只在上图“文本区持有焦点”时生效；完整体验需 CUI 上游提供按 id 滚动只读文本区的 API（本任务不改 CUI）。
 - 项目模式取消：`fc_project_build` 无取消参数，停止在当前 cmake 步骤结束后生效（已在代码注释与本文记录）。
 - Windows 运行阶段若子进程不读 stdin 且管道满，`fc_proc_write` 可能在 worker 线程阻塞至该次写入完成；UI 线程不受影响。
