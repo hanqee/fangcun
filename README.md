@@ -1,28 +1,96 @@
-# Fangcun C
+# 方寸C（Fangcun C）
 
-方寸是一款开发中的本地 C/C++ IDE。当前版本是 **单文件编辑、编译和运行的早期原型**，不是完整工程 IDE；Windows 7/10/11 是目标系统，尚未实测兼容性。
+方寸C 是一款开发中的本地 C/C++ IDE，以 C 语言实现、[CUI](https://github.com/yappologistic/CUI) 作为桌面界面库，面向学习、刷题（信奥/机房场景）与轻量工程开发。产品原则、平台优先级（Windows 7 优先，顺带 Win10/11，兼跨其他平台）与验证要求见 [AGENTS.md](AGENTS.md)。
 
-## 当前可用范围（macOS 原型）
+**当前状态**：功能原型。核心链路（编辑 → 编译/构建 → 运行）与 Git、Agent 面板已在 macOS 上日常使用；Windows 构建为 macOS 交叉编译产物，**尚未在 Windows 7/10/11 实机验证**，不能据此宣称兼容。调试器与集成终端尚未实现。
 
-使用 Apple Command Line Tools 构建；仓库内固定的 CUI v1.5.0 amalgamation 与许可说明位于 `third_party/cui/`。
+## 当前功能
+
+### 编辑与界面
+
+- 多标签编辑器（文档标签条与编辑器融合），支持 C/C++ 语法高亮与 Markdown 编辑＋实时分栏预览（链接点击、任务复选框写回）；其他文本文件可打开编辑，不作为重点。
+- 中文/全角字符在编辑器内按双宽对齐；行号默认显示；右键上下文菜单（撤销/重做/剪切/复制/粘贴/全选）。
+- IDEA 风格欢迎页：新建/打开入口与最近项目列表，可配置启动时自动重开上次项目；保存仅支持原路径（无 Save As）。
+- 界面文字缩放 70%–150%（可恢复 100%，本次启动有效）；固定布局：左侧窄栏（项目/Git/Agent 等图标）、工作区目录树（显隐、拖宽、树表＋拖拽移动文件）、右侧 Agent 面板、横跨内容区的统一底部面板（构建输出／运行输出／提交记录，显隐、标签与高度按项目记在 `<项目根>/.fangcun/workspace.json`）。
+- 简体中文／English 双语界面（约 380 键全表），浅色／深色／跟随系统主题；设置以 JSON 存于 `<安装目录>/config/ui-settings.json`，旧版 txt 设置首次启动自动迁移备份。界面与编辑器默认使用随程序分发的 Sarasa Fixed SC 字体（缺字体时报错退出，不静默改用系统字体）。
+- 常用快捷键（macOS 为 Command，Windows 为 Ctrl）：新建 C/C++、打开文件/文件夹、保存、关闭标签、构建并运行（F5）、显示/隐藏输出、文字缩放、Ctrl+Tab / Ctrl+PageDown/PageUp 切换标签。
+
+### 工程模式与构建运行
+
+- **单文件程序**：新建或打开 `.c`/`.cpp` 直接编译运行，不要求项目结构；C 用 C 编译器（C11），C++ 用 C++ 编译器（C++17），产物写入系统临时目录的 `fangcun-*`，不污染源码目录；编译失败绝不运行旧产物。
+- **CMake 项目**：新建向导生成标准可执行项目与库项目（公开头文件与实现分离，含 `.gitignore`），配置、构建、运行贯通；库项目只构建不运行。
+- 工具链自动侦测：扫描系统 PATH、平台常用目录与 `<IDE 目录>/compilers/`（丢入解压后的 MinGW-w64 / llvm-mingw 等即可生效，优先级高于 PATH），在选项界面可手动指定。
+- 运行配置（单文件与项目均可，持久化到 ui-settings.json）：附加编译/链接参数、运行命令行参数、工作目录、环境变量注入。
+- 编译与运行在后台线程执行，UI 不冻结：输出流式可见、运行中可向子进程 stdin 写入（`scanf`/`cin` 类程序可交互）、可停止、运行超时 300 秒可见化；构建输出中的 `file:line:col` 诊断行可点击跳转到对应源码位置。输出各限约 32 KiB。请只运行可信代码。
+
+### Git 集成
+
+- 调用系统 `git`（路径可配置，自动探测失败时回退 FC_GIT 环境变量／PATH／常用目录），不打包 Git 二进制。
+- Git 仓库工作区：状态列表、暂存/取消暂存、提交、差异查看、推送/拉取、带进度与可取消的克隆（`git clone`）、提交记录标签页。
+
+### Agent 面板（AI 对话）
+
+- BYOK 模式：在“选项 → 模型”页自带 API key（明文存于本机 config），保存前校验可用性；支持多模型管理、流式对话、头像、图片附件与上下文窗口截断。
+- 工具审批与补丁“先提议后写盘”；会话持久化与恢复。
+- 双后端：macOS 默认 Adam（`third_party/adam`，MIT vendor）；自研 `src/agent.c` 保留为回退。Windows 交叉构建固定自研后端（Adam 的 curl＋mbedTLS 交叉构建门禁未过）。
+
+## 构建与运行
+
+macOS（Apple Command Line Tools，默认 Adam 后端）：
 
 ```sh
 make
 ./build/fangcun
 ```
 
-窗口使用系统标题栏（只显示“方寸C/C++”或“Fangcun C/C++”，不显示文件路径），其下是 CUI 窗口内菜单栏与按文件操作、构建运行、文字缩放分组的图标工具条；图标悬停可查看动作名称，工具条拥挤时有溢出菜单。**Windows 标题栏与菜单栏尚未合并为同一行**，macOS 全局菜单亦未实现，详见 `tasks/0018-window-toolbar-zoom.md`。视图菜单和工具条可同步放大/缩小界面及编辑器文字（70%–150%，可恢复 100%；本次启动有效）。默认简体中文，在 **设置** 菜单中可以切换 **简体中文 / English**，以及 **跟随系统 / 浅色 / 深色** 主题；更改立即生效并保存到程序安装目录下的设置文件（`<安装目录>/config/ui-settings.json`，JSON 格式，Windows 与 macOS 相同；安装目录即 fangcun 可执行文件所在目录）。旧版行格式设置文件（`config/ui-settings.txt`，`fangcun-ui-v2` 至 `v12`）与更早的用户主目录位置（`~/.fangcun/ui-settings.txt`、`%APPDATA%\fangcun\ui-settings.txt`），首次启动检测到后自动迁移为 JSON，原 txt 改名 `.bak` 保留。若设置文件不可用则使用默认值。方寸的界面文字及代码编辑器默认统一使用随程序放置的 `assets/fonts/SarasaFixedSC-Regular.ttf`；`make` 只从仓库的 `SarasaFixedSC-TTF-1.0.44/` 复制这一个 Regular 字体到构建目录。若字体缺失，程序报错退出，**不会自动改用系统字体**。未来如提供用户主动选择系统字体的设置，再单独实现。`make` 同时复制 `assets/fonts/OFL-Sarasa-Gothic-1.0.44.txt`，其中包含版权声明与 SIL OFL 1.1 许可全文。发行包应只携带这一款字体和该许可文件，不打包整个字体目录；字体内嵌版本已核对为 1.0.44，但用户提供的字体尚未与上游发布压缩包内文件逐字节比对，不能据此断言二进制来源完全相同。当前旧 ZIP 尚未更新，也未完成目标 Windows 的显示验证。用户代码、编译器原始输出及系统文件对话框的系统按钮不翻译。
-
-常用快捷键（macOS 为 Command，Windows 为 Ctrl）：主键+N 新建 C，主键+Shift+N 新建 C++，主键+O 打开文件，主键+Shift+O 打开文件夹，主键+S 保存，主键+W 关闭当前标签，F5 构建并运行，主键+J 显示/隐藏输出，主键+=/-/0 放大/缩小/恢复文字，Ctrl+Tab 或 Ctrl+PageDown/PageUp 循环切换下一个/上一个标签（macOS 上部分系统会拦截 Ctrl+Tab，可用 Ctrl+PageDown/PageUp 代替）。macOS 原生“窗口 > 关闭”仍可点击，但 Command+W 改为关闭标签；窗口关闭按钮及 Command+Q 保持退出行为。编辑器自身的查找、复制、粘贴、撤销等快捷键不变；确认对话框打开时全局快捷键不执行。
-
-选择 **新建 C** 或 **新建 C++** 会创建可关闭的编辑标签；通过 **打开文件** 打开已有 `.c`/`.cpp` 文件，通过 **打开文件夹** 选择工作区文件夹并在左侧目录树中打开源文件（目录浏览不等于项目构建）。左侧窄栏的文件夹图标可显示／隐藏工作区面板，也可用 **视图 → 显示项目面板／隐藏项目面板**；面板展开时可拖动分隔线调整宽度，隐藏后编辑器占用释放的空间，当前显隐与宽度仅在本次启动期间保留。保存新文件时按 **保存** 选择对应扩展名，再按 **构建并运行**。不同文件可在标签间切换；关闭未保存标签时可取消、保存或放弃更改；关闭窗口或退出应用时会提示保存全部、放弃全部或取消。保存仅支持原路径，不提供 Save As。底部工具窗口横跨内容区，内含 **构建输出 / 运行输出 / 提交记录** 三个标签（提交记录仅在 Git 仓库工作区可选），默认隐藏，编译运行后自动切到对应标签显示，也可用工具条的 **输出** 按钮或主键+J 显示／隐藏，左侧窄栏的历史图标切到提交记录标签；窗口高度可拖动，显隐、当前标签与高度按项目记在 `<项目根>/.fangcun/workspace.json`。编译失败不运行旧程序。此原型尚无调试器或交互式终端。
-
-分别用 `FC_CC` 和 `FC_CXX` 环境变量指定 C/C++ 编译器的**可执行名称**，默认 `cc` 和 `c++`（通过 PATH 查找，不是带参数的命令行）。目前编译参数固定为 C11/C++17，编译产物存于系统临时目录中的独立 `fangcun-*` 目录，不写入源码文件夹；程序工作目录为源码所在目录，标准输入为 `/dev/null`。运行或编译超时 10 秒，输出最多保留约 32 KiB；当前执行是同步的，耗时期间界面可能无响应。请只运行可信代码。
+Windows 交叉构建（llvm-mingw，自研 Agent 后端）与便携包：
 
 ```sh
-make
-clang -std=c99 -O2 -Wall -Wextra tests/single_file_test.c src/single_file.c -o build/single_file_test
-# 测试可在一个临时目录内进行，目录下预建“空 格”子目录
+make CROSS=win          # 产物 build/win/fangcun.exe（本机工具链路径见 Makefile，需按环境调整）
+make package-win        # 输出 dist/fangcun-win.zip（覆盖旧包）
 ```
 
-Windows 单文件后端已加入宽字符文件与进程 API 的实现，但**尚未用 Windows 工具链编译或在 Windows 7/10/11 上测试**；不能据此宣称兼容。Windows 分支需要在 Windows 上使用合适的 C99 编译器、对应 C/C++ 工具链和 Windows SDK 构建与实测。工程项目、库、调试、交互式终端、超大文件和无障碍支持均不在此原型内。验证细节见 `tasks/0009-single-file-loop.md` 和 `tasks/0012-windows-single-file-backend.md`；最小窗口原型的记录见 `tasks/0006-cui-window-prototype.md`。
+便携包布局、UCRT 运行库依赖等说明见 [packaging/win/README.txt](packaging/win/README.txt)。Windows 原生（`OS=Windows_NT` 分支）构建路径存在但**未实测**。界面冒烟可用环境变量 `FC_SMOKE_PAGE`（见 `src/main.c`）。
+
+## 测试
+
+`tests/` 下有 35 个无头测试（编辑、布局、i18n、设置迁移、工具链侦测、Git 解析、进程管道、诊断解析、工作区状态、Agent 等），手动编译运行，例如：
+
+```sh
+clang -std=c99 -O2 -Wall -Wextra tests/single_file_test.c src/single_file.c src/process.c src/log.c src/toolchain.c -o build/single_file_test
+```
+
+完整链路按 AGENTS.md 的最小验证矩阵（项目类型 × C/C++ × 失败路径）验证；Windows 与 Win7 各项在实机验证前一律记“未测试”。
+
+## 目录结构
+
+```
+src/           IDE 源码（main.c 为应用层；single_file / project / process / toolchain / git / agent / i18n / ui_settings / workspace_* 等模块）
+third_party/   vendored 依赖：cui（v1.5.0 amalgamation＋本地补丁，见其 README）、adam、cjson
+tests/         无头测试
+tasks/         任务记录（目标、产物、验证证据；编号约定见 tasks/README.md）
+docs/          验收清单与决策文档（docs/decisions/）
+research/      外部调研记录
+packaging/     Windows 便携包说明
+assets/        字体许可说明（字体二进制在 SarasaFixedSC-TTF-1.0.44/，make 只复制 Regular 一款）
+```
+
+## 尚未实现 / 已知限制
+
+- 调试器（GDB MI 路线已定案，见决策 0005 与任务 0079，未实施）、集成终端、“在终端窗口运行”模式。
+- Windows 全链路实机验证（含 Win7 兼容性、标题栏与菜单栏合并、macOS 全局菜单）；Win11 双击闪退已定位为栈溢出并修复，待实机复测。
+- 输出面板自动滚动仅在文本区持有焦点时生效（受 CUI 上游 API 限制）；项目模式的 CMake 构建步骤开始后取消在该步结束时才生效。
+- 应用退出时不等待运行中的任务：Windows 由 Job Object 兜底杀子进程，POSIX 子进程可能短暂存活。
+- 超大文件、无障碍支持不在当前范围。
+
+## 相关文档
+
+- [AGENTS.md](AGENTS.md)：产品原则、技术约束、验证要求、提交约定。
+- [docs/decisions/](docs/decisions/)：技术选型决策（C＋CUI＋Windows 优先、CMake 项目模式、Adam 迁移、main.c 重构、工具链双形态、实施路线图）。
+- [tasks/](tasks/)：逐任务的目标、产物与验证证据。
+- [docs/interaction-review-2026-12.md](docs/interaction-review-2026-12.md)：交互与界面全面审查报告。
+
+## 许可与远程仓库
+
+- 本项目以 AGPL-3.0 发布（见 [LICENSE](LICENSE)）。vendored 第三方许可随各自目录：CUI v1.5.0（含方寸本地补丁，见 `third_party/cui/`）、Adam 0.7.0 及 sqlite-vector/sqlite-memory 子模块（MIT）、cJSON（MIT）；分发的 Sarasa Fixed SC 字体为 OFL 1.1（许可证文本随包）。
+- 代码同步托管于 GitHub（`hanqee/fangcun`）、Gitee 与 GitCode（`azureroots/fangcun`）三远程；推送须逐远端核对，任一远端成功不代表三平台同步完成。
