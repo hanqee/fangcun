@@ -582,6 +582,7 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd, const
     CloseHandle(write_pipe); CloseHandle(input);
     if (!created) {
         CloseHandle(job); CloseHandle(read_pipe);
+        log_spawn("CreateProcessW failed", args[0], cwd, start_error);
         if (start_error == ERROR_FILE_NOT_FOUND || start_error == ERROR_PATH_NOT_FOUND) {
             *tool_missing = 1;
             snprintf(out, cap, "Executable not found: %ls\n", args[0]);
@@ -590,12 +591,14 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd, const
         return FC_IO;
     }
     if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        log_spawn("job assign failed", args[0], cwd, GetLastError());
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(job); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(read_pipe);
         return FC_IO;
     }
     if (ResumeThread(pi.hThread) == (DWORD)-1) {
+        log_spawn("resume failed", args[0], cwd, GetLastError());
         TerminateJobObject(job, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(job); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(read_pipe);
@@ -609,7 +612,12 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd, const
     for (;;) {
         DWORD available = 0;
         if (!PeekNamedPipe(read_pipe, NULL, 0, NULL, &available, NULL)) {
+            /* 0088：子进程退出时管道写端关闭与进程对象置位存在竞态，
+               BROKEN_PIPE 就是 EOF，不能等进程状态再判，否则瞬态误报 FC_IO */
+            DWORD gle = GetLastError();
+            if (gle == ERROR_BROKEN_PIPE || gle == ERROR_PIPE_NOT_CONNECTED) break;
             if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break; /* closed pipe at exit */
+            log_spawn("peek failed", args[0], cwd, gle);
             result = FC_IO; break;
         }
         if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 && !available) break;
@@ -618,7 +626,12 @@ static fc_result win_spawn(const wchar_t *const *args, const wchar_t *cwd, const
         if (available) {
             char chunk[2048]; DWORD got = 0;
             DWORD want = available < sizeof chunk ? available : sizeof chunk;
-            if (!ReadFile(read_pipe, chunk, want, &got, NULL)) { result = FC_IO; break; }
+            if (!ReadFile(read_pipe, chunk, want, &got, NULL)) {
+                DWORD gle = GetLastError();
+                if (gle == ERROR_BROKEN_PIPE) break; /* 数据随退出丢弃，按 EOF 收尾 */
+                log_spawn("read failed", args[0], cwd, gle);
+                result = FC_IO; break;
+            }
             if (on_chunk && got) on_chunk(chunk, got, user);
             size_t room = cap - 1 - len, copy = got < room ? got : room;
             memcpy(out + len, chunk, copy); len += copy; out[len] = 0;
