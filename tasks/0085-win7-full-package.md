@@ -43,8 +43,8 @@
 | tools/package_win_full.sh | 完整版双包组装脚本 | macOS 实跑通过 |
 | packaging/win/README-full.txt | 完整版包内说明 | 已随包产出 |
 | packaging/win/README.txt | 轻量包说明（去除运行库要求） | 已更新 |
-| ~/fangcun-payload/out/fangcun-win-x64-full.zip | 完整版 x64 包（160MiB，SHA-256 `09721b0b…e6ac9efb`） | 待 Win7 实机 |
-| ~/fangcun-payload/out/fangcun-win-x86-full.zip | 完整版 x86 包（160MiB，SHA-256 `47fa1b56…3d49ed0d`） | 待 Win7 实机 |
+| ~/fangcun-payload/out/fangcun-win-x64-full.zip | 完整版 x64 包（160MiB；0087 修复版重建后 SHA-256 `455c8602…cb4e7400`） | 待 Win7 实机 |
+| ~/fangcun-payload/out/fangcun-win-x86-full.zip | 完整版 x86 包（160MiB；0087 修复版重建后 SHA-256 `ea5ab110…ab0783fb`） | 待 Win7 实机 |
 
 ## 验证结果
 
