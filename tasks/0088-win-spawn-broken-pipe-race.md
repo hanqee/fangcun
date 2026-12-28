@@ -43,3 +43,9 @@
 ## 外部参考（如适用）
 
 - 无外部源码引入。语义参考 Microsoft Learn《PeekNamedPipe》《ReadFile》（写端关闭后 ERROR_BROKEN_PIPE）公开文档。
+
+## 补记（2026-12-28 21:0x）：整包重建
+
+- `tools/package_win_full.sh` 出含本修复的整包（README 构建信息＝提交 9e10d88）：
+  - `~/fangcun-payload/out/fangcun-win-x64-full.zip`（160M，SHA-256 `6937a3f1…8e21820`）
+  - `~/fangcun-payload/out/fangcun-win-x86-full.zip`（161M，SHA-256 `047b1189…eca88bdc`）
