@@ -72,6 +72,12 @@
 - fc_proc_* 落地后，R4 调试层（0005 第十节）可直接复用，不再单列该原语工作量。
 - “在终端窗口运行”模式、5.4 运行目标配置：待本任务完成后评估。
 
+## 三远端推送记录
+
+- 命令：`git push <remote> main`（origin→GitHub hanqee/fangcun，gitee→Gitee azureroots/fangcun，gitcode→GitCode azureroots/fangcun），2026-12-28 执行，均为快进 `a18a689..7068b4d`。
+- 范围：含 0080 补记 `31093ef` 与 0081 五组提交（`e3a742d`/`220c1cd`/`e2374b0`/`50d42db`/`7068b4d`），共 6 个提交。
+- 结果：三远程全部成功，推送后 `git ls-remote` 核对 main 均为 `7068b4d`，无部分失败、无强推。
+
 ## 外部参考（如适用）
 
 - 无（异步范式参考仓内既有 clone_job；仅本项目代码）。
