@@ -7,6 +7,7 @@
 #include "process.h"
 #include "toolchain.h"
 #include "single_file.h"
+#include "path_utils.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -222,7 +223,7 @@ void fc_log_init(int enabled, fc_log_level level) {
         if (ready) {
             size_t len = strlen(base);
             while (len && (base[len - 1] == '\\' || base[len - 1] == '/')) base[--len] = 0;
-            ready = snprintf(g_dir, sizeof g_dir, "%s\\fangcun-logs", base) > 0 &&
+            ready = snprintf(g_dir, sizeof g_dir, "%s%cfangcun-logs", base, fc_path_sep()) > 0 &&
                     strlen(g_dir) < sizeof g_dir && log_ensure_dir(g_dir);
         }
 #else
@@ -233,7 +234,7 @@ void fc_log_init(int enabled, fc_log_level level) {
         if (len >= sizeof base) len = sizeof base - 1;
         memcpy(base, tmp, len);
         base[len] = 0;
-        ready = snprintf(g_dir, sizeof g_dir, "%s/fangcun-logs", base) > 0 &&
+        ready = snprintf(g_dir, sizeof g_dir, "%s%cfangcun-logs", base, fc_path_sep()) > 0 &&
                 strlen(g_dir) < sizeof g_dir && log_ensure_dir(g_dir);
 #endif
     }

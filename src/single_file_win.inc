@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <wchar.h>
 #include "process.h"
+#include "path_utils.h"
 
 static int fc_utf8(const wchar_t *w, char *out, size_t cap) {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, -1, NULL, 0, NULL, NULL);
@@ -114,7 +115,7 @@ static fc_result win_build_run(const fc_document *doc, const char *compiler,
                                const fc_build_config *cfg, fc_execution *out, int do_run) {
     if (!fc_build_directory(out->build_dir, sizeof out->build_dir)) return FC_IO;
     char exe[FC_PATH_CAP];
-    if (snprintf(exe, sizeof exe, "%s\\program.exe", out->build_dir) >= (int)sizeof exe)
+    if (snprintf(exe, sizeof exe, "%s%cprogram.exe", out->build_dir, fc_path_sep()) >= (int)sizeof exe)
         return FC_INVALID;
     char flags_buf[FC_RUN_FLAGS_CAP], libs_buf[FC_RUN_FLAGS_CAP];
     char *tokens[2][80];

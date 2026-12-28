@@ -5,6 +5,7 @@
 #include "toolchain.h"
 #include "process.h"
 #include "log.h"
+#include "path_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -428,7 +429,7 @@ static void scan_dir(const char *dir, fc_toolchains *out) {
 static void add_root_dirs(const char *dirs[], int *count, const char *root) {
     char path[FC_PATH_CAP];
     add_dir(dirs, count, root, strlen(root));
-    if (snprintf(path, sizeof path, "%s/bin", root) < (int)sizeof path)
+    if (snprintf(path, sizeof path, "%s%cbin", root, fc_path_sep()) < (int)sizeof path)
         add_dir(dirs, count, path, strlen(path));
 #ifdef _WIN32
     snprintf(path, sizeof path, "%s", root);
@@ -449,9 +450,9 @@ static void add_root_dirs(const char *dirs[], int *count, const char *root) {
         if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, utf8, sizeof utf8, NULL, NULL))
             continue;
         char sub[FC_PATH_CAP], bin[FC_PATH_CAP];
-        if (snprintf(sub, sizeof sub, "%s/%s", root, utf8) < (int)sizeof sub)
+        if (snprintf(sub, sizeof sub, "%s%c%s", root, fc_path_sep(), utf8) < (int)sizeof sub)
             add_dir(dirs, count, sub, strlen(sub));
-        if (snprintf(bin, sizeof bin, "%s/%s/bin", root, utf8) < (int)sizeof bin)
+        if (snprintf(bin, sizeof bin, "%s%c%s%cbin", root, fc_path_sep(), utf8, fc_path_sep()) < (int)sizeof bin)
             add_dir(dirs, count, bin, strlen(bin));
     } while (FindNextFileW(find, &fd));
     FindClose(find);
@@ -463,10 +464,10 @@ static void add_root_dirs(const char *dirs[], int *count, const char *root) {
         if (e->d_name[0] == '.') continue;
         struct stat st;
         char sub[FC_PATH_CAP], bin[FC_PATH_CAP];
-        if (snprintf(sub, sizeof sub, "%s/%s", root, e->d_name) >= (int)sizeof sub) continue;
+        if (snprintf(sub, sizeof sub, "%s%c%s", root, fc_path_sep(), e->d_name) >= (int)sizeof sub) continue;
         if (stat(sub, &st) || !S_ISDIR(st.st_mode)) continue;
         add_dir(dirs, count, sub, strlen(sub));
-        if (snprintf(bin, sizeof bin, "%s/bin", sub) < (int)sizeof bin)
+        if (snprintf(bin, sizeof bin, "%s%cbin", sub, fc_path_sep()) < (int)sizeof bin)
             add_dir(dirs, count, bin, strlen(bin));
     }
     closedir(d);

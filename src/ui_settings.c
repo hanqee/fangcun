@@ -5,6 +5,7 @@
 #include "ui_settings.h"
 #include "toolchain.h"
 #include "log.h"
+#include "path_utils.h"
 #include "cJSON.h"
 #include <errno.h>
 #include <stdio.h>
@@ -675,11 +676,7 @@ int ui_settings_path(char *out, size_t cap) {
     int n = snprintf(dir, sizeof dir, "%sconfig", install);
     if (n < 0 || n >= (int)sizeof dir) return 0;
     if (!ensure_dir(dir)) return 0;
-#ifdef _WIN32
-    n = snprintf(out, cap, "%s\\ui-settings.json", dir);
-#else
-    n = snprintf(out, cap, "%s/ui-settings.json", dir);
-#endif
+    n = snprintf(out, cap, "%s%cui-settings.json", dir, fc_path_sep());
     return n > 0 && (size_t)n < cap;
 }
 
@@ -691,11 +688,11 @@ static int legacy_settings_path(char *out, size_t cap) {
     if (!home_len || home_len >= FC_PATH_CAP) return 0;
     char home_utf8[FC_PATH_CAP];
     if (!WideCharToMultiByte(CP_UTF8, 0, wide_home, -1, home_utf8, FC_PATH_CAP, NULL, NULL)) return 0;
-    int n = snprintf(out, cap, "%s\\fangcun\\ui-settings.txt", home_utf8);
+    int n = snprintf(out, cap, "%s%cfangcun%cui-settings.txt", home_utf8, fc_path_sep(), fc_path_sep());
 #else
     const char *home = getenv("HOME");
     if (!home || !*home) return 0;
-    int n = snprintf(out, cap, "%s/.fangcun/ui-settings.txt", home);
+    int n = snprintf(out, cap, "%s%c.fangcun%cui-settings.txt", home, fc_path_sep(), fc_path_sep());
 #endif
     return n > 0 && (size_t)n < cap;
 }

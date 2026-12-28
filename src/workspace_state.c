@@ -1,4 +1,5 @@
 #include "workspace_state.h"
+#include "path_utils.h"
 
 #include <cJSON.h>
 
@@ -66,8 +67,9 @@ static int ws_mkdir(const char *dir) {
 
 static void ws_join(char *out, size_t cap, const char *root, const char *leaf) {
     size_t len = strlen(root);
-    int sep = (len && (root[len - 1] == '/' || root[len - 1] == '\\')) ? 0 : 1;
-    snprintf(out, cap, "%s%s%s", root, sep ? "/" : "", leaf);
+    char sep[2] = { fc_path_sep(), 0 };
+    if (len && (root[len - 1] == '/' || root[len - 1] == '\\')) sep[0] = 0;
+    snprintf(out, cap, "%s%s%s", root, sep, leaf);
 }
 
 static bool ws_ratio_ok(double v) {

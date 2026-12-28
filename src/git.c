@@ -5,6 +5,7 @@
 #include "git.h"
 #include "process.h"
 #include "log.h"
+#include "path_utils.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -331,7 +332,7 @@ static void remove_tree(const char *path) {
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char child[FC_PATH_CAP];
-        if (snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= (int)sizeof child)
+        if (snprintf(child, sizeof child, "%s%c%s", path, fc_path_sep(), e->d_name) >= (int)sizeof child)
             continue;
         remove_tree(child);
     }
@@ -452,7 +453,7 @@ int fc_git_branch_of(const char *dir, char *out, size_t cap) {
     out[0] = '\0';
     if (!dir || !*dir) return 0;
     char path[FC_PATH_CAP];
-    if (snprintf(path, sizeof path, "%s/.git/HEAD", dir) >= (int)sizeof path) return 0;
+    if (snprintf(path, sizeof path, "%s%c.git%cHEAD", dir, fc_path_sep(), fc_path_sep()) >= (int)sizeof path) return 0;
 #ifdef _WIN32
     wchar_t *wide = fc_wide(path);
     FILE *f = wide ? _wfopen(wide, L"rb") : NULL;

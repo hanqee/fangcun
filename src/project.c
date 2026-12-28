@@ -4,6 +4,7 @@
 #endif
 #include "project.h"
 #include "process.h"
+#include "path_utils.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -43,8 +44,10 @@ fc_result fc_project_name_valid(const char *name) {
 int fc_project_is_valid(const char *dir) {
     if (!dir || !*dir || strlen(dir) >= FC_PATH_CAP - 32) return 0;
     char path[FC_PATH_CAP];
-    int n = snprintf(path, sizeof path, "%s%sCMakeLists.txt", dir,
-                     (dir[strlen(dir) - 1] == '/' || dir[strlen(dir) - 1] == '\\') ? "" : "/");
+    size_t dlen = strlen(dir);
+    char sep[2] = { fc_path_sep(), 0 };
+    if (dlen && (dir[dlen - 1] == '/' || dir[dlen - 1] == '\\')) sep[0] = 0;
+    int n = snprintf(path, sizeof path, "%s%s%s", dir, sep, "CMakeLists.txt");
     if (n <= 0 || (size_t)n >= sizeof path) return 0;
 #ifdef _WIN32
     wchar_t *w = fc_wide(path);
@@ -60,9 +63,10 @@ int fc_project_is_valid(const char *dir) {
 
 static int join_path(char *out, size_t cap, const char *base, const char *leaf) {
     if (!base || !leaf || !*base || !*leaf) return 0;
-    int n = snprintf(out, cap, "%s%s%s", base,
-                     (base[strlen(base) - 1] == '/' || base[strlen(base) - 1] == '\\') ? "" : "/",
-                     leaf);
+    size_t blen = strlen(base);
+    char sep[2] = { fc_path_sep(), 0 };
+    if (blen && (base[blen - 1] == '/' || base[blen - 1] == '\\')) sep[0] = 0;
+    int n = snprintf(out, cap, "%s%s%s", base, sep, leaf);
     return n > 0 && (size_t)n < cap;
 }
 
@@ -349,11 +353,13 @@ static int probe_project_binary(const char *dir, const char *name, char *out, si
         const char *base = build_dir;
         if (config_dirs[i][0] && !join_path(sub, sizeof sub, build_dir, config_dirs[i])) continue;
         if (config_dirs[i][0]) base = sub;
+        char exe_leaf[FC_PROJECT_NAME_MAX + 8];
 #ifdef _WIN32
-        if (snprintf(path, sizeof path, "%s\\%s.exe", base, name) >= (int)sizeof path) continue;
+        snprintf(exe_leaf, sizeof exe_leaf, "%s.exe", name);
 #else
-        if (snprintf(path, sizeof path, "%s/%s", base, name) >= (int)sizeof path) continue;
+        snprintf(exe_leaf, sizeof exe_leaf, "%s", name);
 #endif
+        if (!join_path(path, sizeof path, base, exe_leaf)) continue;
         if (!path_exists(path)) continue;
         if ((size_t)strlen(path) >= cap) return 0;
         snprintf(out, cap, "%s", path);
@@ -509,11 +515,13 @@ fc_result fc_project_binary(const char *dir, const char *name, char *out, size_t
     /* Nothing built yet: compose the conventional single-config path. */
     char build_dir[FC_PATH_CAP];
     if (!join_path(build_dir, sizeof build_dir, dir, "build")) return FC_TOO_LARGE;
+    char exe_leaf[FC_PROJECT_NAME_MAX + 8];
 #ifdef _WIN32
-    if (snprintf(out, cap, "%s\\%s.exe", build_dir, name) >= (int)cap) return FC_TOO_LARGE;
+    snprintf(exe_leaf, sizeof exe_leaf, "%s.exe", name);
 #else
-    if (snprintf(out, cap, "%s/%s", build_dir, name) >= (int)cap) return FC_TOO_LARGE;
+    snprintf(exe_leaf, sizeof exe_leaf, "%s", name);
 #endif
+    if (!join_path(out, cap, build_dir, exe_leaf)) return FC_TOO_LARGE;
     return FC_OK;
 }
 

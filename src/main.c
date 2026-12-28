@@ -11,6 +11,7 @@
 #include "log.h"
 #include "workspace_state.h"
 #include "workspace_files.h"
+#include "path_utils.h"
 #include "agent.h"
 #include "cJSON.h"
 #include <math.h>
@@ -363,9 +364,10 @@ static bool join_workspace_path(char *out, size_t cap, const char *ws, const cha
         if (len == 2 && p[0] == '.' && p[1] == '.') return false;
         p = slash ? slash + 1 : p + len;
     }
-    int n = snprintf(out, cap, "%s%s%s", ws,
-                     (ws[0] && ws[strlen(ws) - 1] != '/' && ws[strlen(ws) - 1] != '\\') ? "/" : "",
-                     rel);
+    size_t wlen = strlen(ws);
+    char sep[2] = { fc_path_sep(), 0 };
+    if (wlen && (ws[wlen - 1] == '/' || ws[wlen - 1] == '\\')) sep[0] = 0;
+    int n = snprintf(out, cap, "%s%s%s", ws, sep, rel);
     return n > 0 && (size_t)n < cap;
 }
 
@@ -493,12 +495,16 @@ static void open_folder(app_state *a) {
     size_t length = strlen(path);
     while (length > 1 && (path[length - 1] == '/' || path[length - 1] == '\\') &&
            !(length == 3 && path[1] == ':')) path[--length] = 0;
+    fc_path_normalize(path);
     request_switch_workspace(a, path, 0);
 }
 
 /* Open a workspace from a known path (welcome page recent row). */
 static void open_workspace(app_state *a, const char *path) {
-    request_switch_workspace(a, path, 0);
+    char normalized[FC_PATH_CAP];
+    snprintf(normalized, sizeof normalized, "%s", path);
+    fc_path_normalize(normalized);
+    request_switch_workspace(a, normalized, 0);
 }
 
 static bool path_is_dir(const char *p) {
@@ -519,6 +525,7 @@ static bool startup_open_last_project(app_state *a) {
     if (!a->preferences.open_last_project || a->preferences.recent_count <= 0) return false;
     char path[FC_PATH_CAP];
     snprintf(path, sizeof path, "%s", a->preferences.recent_folders[0]);
+    fc_path_normalize(path);
     if (!path[0] || !path_is_dir(path)) return false;
     open_workspace(a, path);
     return true;
@@ -851,12 +858,12 @@ static void open_created_project(app_state *a) {
     if (a->new_kind == 3) {
         /* The editor takes .c/.cpp only (headers stay reachable through the
            workspace tree), so the implementation and the example open instead. */
-        snprintf(entry, sizeof entry, "%s/src/%s.%s", a->wizard_dir, a->wizard_name, ext);
+        snprintf(entry, sizeof entry, "%s%csrc%c%s.%s", a->wizard_dir, fc_path_sep(), fc_path_sep(), a->wizard_name, ext);
         open_path(a, entry);
-        snprintf(entry, sizeof entry, "%s/examples/usage.%s", a->wizard_dir, ext);
+        snprintf(entry, sizeof entry, "%s%cexamples%cusage.%s", a->wizard_dir, fc_path_sep(), fc_path_sep(), ext);
         open_path(a, entry);
     } else {
-        snprintf(entry, sizeof entry, "%s/src/main.%s", a->wizard_dir, ext);
+        snprintf(entry, sizeof entry, "%s%csrc%cmain.%s", a->wizard_dir, fc_path_sep(), fc_path_sep(), ext);
         open_path(a, entry);
     }
     a->has_result_message = false;
@@ -1099,11 +1106,13 @@ static void *job_thread(void *arg) {
         if (r != FC_OK) j->result = r;
         else if (j->cancel) j->result = FC_CANCELLED;
         else if (j->do_run) {
+            snprintf(binary, sizeof binary, "%s%c%s", j->exec.build_dir, fc_path_sep(),
 #ifdef _WIN32
-            snprintf(binary, sizeof binary, "%s\\program.exe", j->exec.build_dir);
+                     "program.exe"
 #else
-            snprintf(binary, sizeof binary, "%s/program", j->exec.build_dir);
+                     "program"
 #endif
+            );
             job_doc_dir(j->doc->path, cwd, sizeof cwd);
         }
     } else {
@@ -1294,14 +1303,13 @@ static void job_pump(app_state *a) {
     j->phase = JOB_IDLE;
 }
 
-/* 5.5 自动滚动：CUI 没有按 id 滚动只读文本区的公开 API，只能在输出文本区
-   持有焦点时注入滚轮事件把它推到底；焦点在别处时不做任何事（限制已记入
-   0081 任务记录，待上游补 API 后完善）。 */
+/* 5.5 自动滚动（0093 完整实现）：CUI 方寸补丁 cui_textarea_scroll 按 id 推滚动，
+   不再依赖文本区持有焦点；越界值由下一帧钳制到内容底部。流式期间上滚会被贴回，
+   回看历史请关闭「自动滚动」复选框。 */
 static void job_autoscroll(cui_ctx *ui, app_state *a, const char *textarea_id) {
     if (!a->output_autoscroll || !g_job.active) return;
     if (g_job.phase != JOB_BUILD && g_job.phase != JOB_RUNNING) return;
-    if (cui_focused_id(ui) != cui_make_id(ui, textarea_id)) return;
-    cui_input_scroll(ui, 0.0f, -1e6f); /* 约定：+dy 向上滚，负值到底 */
+    cui_textarea_scroll(ui, textarea_id, 1e9f); /* 越大越贴尾，钳制在 CUI 侧 */
 }
 
 /* ---- 5.3 诊断行解析与跳转（第一步）---------------------------------------
@@ -1352,9 +1360,12 @@ static void diag_jump(app_state *a, const char *path, int ln, int col) {
     if (path[0] == '/' || (path[0] && path[1] == ':' && (path[2] == '\\' || path[2] == '/')))
         snprintf(abs, sizeof abs, "%s", path);
     else if (a->workspace[0]) {
-        snprintf(abs, sizeof abs, "%s/%s", a->workspace, path);
+        size_t wlen = strlen(a->workspace);
+        char sep[2] = { fc_path_sep(), 0 };
+        if (wlen && (a->workspace[wlen - 1] == '/' || a->workspace[wlen - 1] == '\\')) sep[0] = 0;
+        snprintf(abs, sizeof abs, "%s%s%s", a->workspace, sep, path);
         /* make 输出的相对路径常以 build 目录为基准 */
-        if (stat(abs, &st)) snprintf(abs, sizeof abs, "%s/build/%s", a->workspace, path);
+        if (stat(abs, &st)) snprintf(abs, sizeof abs, "%s%cbuild%c%s", a->workspace, fc_path_sep(), fc_path_sep(), path);
     } else snprintf(abs, sizeof abs, "%s", path);
     if (stat(abs, &st) || !S_ISREG(st.st_mode)) { status(a, FC_IO); return; }
     open_path(a, abs); /* 已打开的标签会被直接激活 */
@@ -1387,9 +1398,9 @@ static int collect_diag_marks(const char *build_text, const char *workspace,
             if (!match && workspace && *workspace &&
                 dp[0] != '/' && !(dp[0] && dp[1] == ':' && (dp[2] == '\\' || dp[2] == '/'))) {
                 char abs[FC_PATH_CAP];
-                if (snprintf(abs, sizeof abs, "%s/%s", workspace, dp) < (int)sizeof abs &&
+                if (snprintf(abs, sizeof abs, "%s%c%s", workspace, fc_path_sep(), dp) < (int)sizeof abs &&
                     !strcmp(abs, doc_path)) match = 1;
-                else if (snprintf(abs, sizeof abs, "%s/build/%s", workspace, dp) < (int)sizeof abs &&
+                else if (snprintf(abs, sizeof abs, "%s%cbuild%c%s", workspace, fc_path_sep(), fc_path_sep(), dp) < (int)sizeof abs &&
                          !strcmp(abs, doc_path)) match = 1;
             }
             if (match && n < cap) {
@@ -1542,9 +1553,9 @@ static void open_new_page(app_state *a, int kind) {
 /* Joins dir/name the way project.c's join_path does, for display paths. */
 static void project_root(char *out, size_t cap, const char *dir, const char *name) {
     size_t length = strlen(dir);
-    snprintf(out, cap, "%s%s%s", dir,
-             (length && (dir[length - 1] == '/' || dir[length - 1] == '\\')) ? "" : "/",
-             name);
+    char sep[2] = { fc_path_sep(), 0 };
+    if (length && (dir[length - 1] == '/' || dir[length - 1] == '\\')) sep[0] = 0;
+    snprintf(out, cap, "%s%s%s", dir, sep, name);
 }
 
 /* Create from the merged 新建 page. File kinds open an untitled tab; project
@@ -1672,7 +1683,7 @@ static bool ws_node_path(app_state *a, int node, char *out, size_t cap) {
     if (used >= cap) return false;
     memcpy(out, a->ws_tree_ws, used + 1);
     for (int i = depth - 1; i >= 0; i--) {
-        int n = snprintf(out + used, cap - used, "/%s", seg[i]);
+        int n = snprintf(out + used, cap - used, "%c%s", fc_path_sep(), seg[i]);
         if (n < 0 || (size_t)n >= cap - used) return false;
         used += (size_t)n;
     }
@@ -3638,7 +3649,7 @@ static void welcome_start_clone(app_state *a) {
         return;
     }
     char target[FC_PATH_CAP];
-    if (snprintf(target, sizeof target, "%s/%s", a->clone_dir, folder) >= (int)sizeof target) {
+    if (snprintf(target, sizeof target, "%s%c%s", a->clone_dir, fc_path_sep(), folder) >= (int)sizeof target) {
         snprintf(a->clone_status, sizeof a->clone_status, "%s", T(a, UI_CLONE_NEED_DIR));
         return;
     }

@@ -3,6 +3,7 @@
 #include "single_file.h"
 #include "process.h"
 #include "log.h"
+#include "path_utils.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -334,11 +335,11 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
     if (snprintf(out->build_dir, sizeof out->build_dir, "%s%sfangcun-XXXXXX",
-                 base, base[strlen(base) - 1] == '/' ? "" : "/") >= (int)sizeof out->build_dir)
+                 base, (base[strlen(base) - 1] == '/' || base[strlen(base) - 1] == '\\') ? "" : (char[2]){fc_path_sep(), 0}) >= (int)sizeof out->build_dir)
         return out->result = FC_INVALID;
     if (!mkdtemp(out->build_dir)) return out->result = FC_IO;
     char binary[FC_PATH_CAP];
-    if (snprintf(binary, sizeof binary, "%s/program", out->build_dir) >= (int)sizeof binary)
+    if (snprintf(binary, sizeof binary, "%s%cprogram", out->build_dir, fc_path_sep()) >= (int)sizeof binary)
         return out->result = FC_INVALID;
     char flags_buf[FC_RUN_FLAGS_CAP], libs_buf[FC_RUN_FLAGS_CAP];
     char *tokens[2][80];
