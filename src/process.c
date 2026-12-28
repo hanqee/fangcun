@@ -118,6 +118,55 @@ static char **fc_env_array(const char *env_extra, int *count) {
     return arr;
 }
 
+/* Child side after fork(): wire fd_in/fd_out/fd_err onto 0/1/2 (a negative fd
+   means "open /dev/null for input", fd_err<0 reuses fd_out), chdir, then exec
+   with the private envp; PATH is searched manually because execve does not.
+   Never returns. */
+static void posix_child_exec(int fd_in, int fd_out, int fd_err, const char *cwd,
+                             const char *file, char *const argv[], char **envp) {
+    setpgid(0, 0);
+    if (fd_in < 0) fd_in = open("/dev/null", O_RDONLY);
+    if (fd_in >= 0) { dup2(fd_in, STDIN_FILENO); if (fd_in > 2 && fd_in != fd_out) close(fd_in); }
+    /* fd_err<0 复用 stdout 管道：先把两个流都接好，再关原始读端。 */
+    if (fd_out >= 0) {
+        dup2(fd_out, STDOUT_FILENO);
+        if (fd_err < 0) { dup2(fd_out, STDERR_FILENO); if (fd_out > 2) close(fd_out); }
+        else if (fd_out > 2 && fd_out != fd_in && fd_out != fd_err) close(fd_out);
+    }
+    if (fd_err >= 0) { dup2(fd_err, STDERR_FILENO); if (fd_err > 2 && fd_err != fd_out) close(fd_err); }
+    if (cwd && chdir(cwd)) _exit(126);
+    if (envp) {
+        execve(file, argv, envp);
+        if (errno == ENOENT || errno == EACCES) {
+            /* execve 不搜索 PATH：按注入后的 PATH 逐目录重试。 */
+            char pathv[4096];
+            pathv[0] = 0;
+            for (int i = 0; envp[i]; i++)
+                if (!strncmp(envp[i], "PATH=", 5)) {
+                    snprintf(pathv, sizeof pathv, "%s", envp[i] + 5);
+                    break;
+                }
+            for (char *p = pathv; *p; ) {
+                char *semi = strchr(p, ':');
+                size_t dlen = semi ? (size_t)(semi - p) : strlen(p);
+                if (dlen) {
+                    char full[FC_PATH_CAP];
+                    if (snprintf(full, sizeof full, "%.*s/%s", (int)dlen, p, file)
+                        < (int)sizeof full)
+                        execve(full, argv, envp);
+                }
+                if (!semi) break;
+                p = semi + 1;
+            }
+        }
+        if (errno == ENOENT) _exit(127);
+        _exit(126);
+    }
+    execvp(file, argv);
+    if (errno == ENOENT) _exit(127);
+    _exit(126);
+}
+
 static fc_result posix_spawn_capture(const char *file, char *const argv[], const char *cwd,
                                      const char *env, char *output, size_t cap, int timeout_ms,
                                      int *exit_code, int *tool_missing, const volatile int *cancel,
@@ -128,48 +177,11 @@ static fc_result posix_spawn_capture(const char *file, char *const argv[], const
     char **envp = fc_env_array(env, &env_count);
     int p[2];
     if (pipe(p)) { fc_env_free(envp, env_count); return FC_IO; }
+    fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    fcntl(p[1], F_SETFD, FD_CLOEXEC);
     pid_t pid = fork();
     if (pid < 0) { close(p[0]); close(p[1]); fc_env_free(envp, env_count); return FC_IO; }
-    if (!pid) {
-        setpgid(0, 0);
-        close(p[0]);
-        if (cwd && chdir(cwd)) _exit(126);
-        int input = open("/dev/null", O_RDONLY);
-        if (input >= 0) { dup2(input, STDIN_FILENO); close(input); }
-        dup2(p[1], STDOUT_FILENO);
-        dup2(p[1], STDERR_FILENO);
-        close(p[1]);
-        if (envp) {
-            execve(file, argv, envp);
-            if (errno == ENOENT || errno == EACCES) {
-                /* execve 不搜索 PATH：按注入后的 PATH 逐目录重试。 */
-                char pathv[4096];
-                pathv[0] = 0;
-                for (int i = 0; envp[i]; i++)
-                    if (!strncmp(envp[i], "PATH=", 5)) {
-                        snprintf(pathv, sizeof pathv, "%s", envp[i] + 5);
-                        break;
-                    }
-                for (char *p = pathv; *p; ) {
-                    char *semi = strchr(p, ':');
-                    size_t dlen = semi ? (size_t)(semi - p) : strlen(p);
-                    if (dlen) {
-                        char full[FC_PATH_CAP];
-                        if (snprintf(full, sizeof full, "%.*s/%s", (int)dlen, p, file)
-                            < (int)sizeof full)
-                            execve(full, argv, envp);
-                    }
-                    if (!semi) break;
-                    p = semi + 1;
-                }
-            }
-            if (errno == ENOENT) _exit(127);
-            _exit(126);
-        }
-        execvp(file, argv);
-        if (errno == ENOENT) _exit(127);
-        _exit(126);
-    }
+    if (!pid) posix_child_exec(-1, p[1], -1, cwd, file, argv, envp);
     fc_env_free(envp, env_count);
     close(p[1]);
     fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
@@ -246,6 +258,111 @@ fc_result fc_process_run(const char *file, char *const argv[], const char *cwd, 
                          int *tool_missing) {
     return fc_process_run_live(file, argv, cwd, env, output, cap, timeout_ms, exit_code, tool_missing,
                                NULL, NULL, NULL);
+}
+
+/* --- Interactive process primitive (POSIX) --------------------------------- */
+struct fc_proc {
+    pid_t pid;
+    int fd_out, fd_err, fd_in;   /* parent ends; fd_in is the write end */
+    int stdin_closed;
+    int exited, code;
+};
+
+static void posix_proc_block(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
+static void posix_proc_cloexec(int fd) { fcntl(fd, F_SETFD, FD_CLOEXEC); }
+
+fc_result fc_proc_spawn(const char *file, char *const argv[], const char *cwd,
+                        const char *env, int *tool_missing, fc_proc **out) {
+    *tool_missing = 0; *out = NULL;
+    int env_count = 0;
+    char **envp = fc_env_array(env, &env_count);
+    int po[2], pe[2], pi[2];
+    if (pipe(po)) { fc_env_free(envp, env_count); return FC_IO; }
+    if (pipe(pe)) { close(po[0]); close(po[1]); fc_env_free(envp, env_count); return FC_IO; }
+    if (pipe(pi)) { close(po[0]); close(po[1]); close(pe[0]); close(pe[1]);
+                    fc_env_free(envp, env_count); return FC_IO; }
+    for (int i = 0; i < 2; i++) { posix_proc_cloexec(po[i]); posix_proc_cloexec(pe[i]); posix_proc_cloexec(pi[i]); }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(po[0]); close(po[1]); close(pe[0]); close(pe[1]); close(pi[0]); close(pi[1]);
+        fc_env_free(envp, env_count);
+        return FC_IO;
+    }
+    if (!pid) {
+        close(po[0]); close(pe[0]); close(pi[1]);
+        posix_child_exec(pi[0], po[1], pe[1], cwd, file, argv, envp);
+    }
+    fc_env_free(envp, env_count);
+    close(po[1]); close(pe[1]); close(pi[0]);
+    struct fc_proc *p = calloc(1, sizeof *p);
+    if (!p) { kill(pid, SIGKILL); while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {} return FC_IO; }
+    p->pid = pid; p->fd_out = po[0]; p->fd_err = pe[0]; p->fd_in = pi[1];
+    posix_proc_block(p->fd_out); posix_proc_block(p->fd_err); posix_proc_block(p->fd_in);
+    *out = p;
+    return FC_OK;
+}
+
+size_t fc_proc_read(fc_proc *p, int stream, char *dst, size_t cap) {
+    if (!p || !cap) return 0;
+    dst[0] = 0;
+    ssize_t n = read(stream ? p->fd_err : p->fd_out, dst, cap - 1);
+    if (n <= 0) { dst[0] = 0; return 0; }
+    dst[n] = 0;
+    return (size_t)n;
+}
+
+int fc_proc_write(fc_proc *p, const char *data, size_t len) {
+    if (!p || p->stdin_closed) return -1;
+    ssize_t n = write(p->fd_in, data, len);
+    if (n > 0) return (int)n;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+    return -1;
+}
+
+void fc_proc_close_stdin(fc_proc *p) {
+    if (!p || p->stdin_closed) return;
+    close(p->fd_in);
+    p->fd_in = -1;
+    p->stdin_closed = 1;
+}
+
+int fc_proc_poll(fc_proc *p, int *exit_code) {
+    if (!p) return -1;
+    if (!p->exited) {
+        int status = 0;
+        pid_t w = waitpid(p->pid, &status, WNOHANG);
+        if (w == 0) return 0;
+        if (w < 0) {
+            if (errno == EINTR) return 0;
+            p->exited = 1; p->code = -1;
+            if (exit_code) *exit_code = -1;
+            return -1;
+        }
+        p->exited = 1;
+        p->code = WIFEXITED(status) ? WEXITSTATUS(status)
+                                    : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    }
+    if (exit_code) *exit_code = p->code;
+    return p->code < 0 ? -1 : 1;
+}
+
+void fc_proc_kill(fc_proc *p) {
+    if (!p || p->exited) return;
+    kill(-p->pid, SIGKILL);
+    kill(p->pid, SIGKILL);
+    int status = 0;
+    while (waitpid(p->pid, &status, 0) < 0 && errno == EINTR) {}
+    p->exited = 1;
+    p->code = 128 + SIGKILL;
+}
+
+void fc_proc_free(fc_proc *p) {
+    if (!p) return;
+    if (!p->exited) fc_proc_kill(p);
+    if (!p->stdin_closed && p->fd_in >= 0) close(p->fd_in);
+    close(p->fd_out);
+    close(p->fd_err);
+    free(p);
 }
 
 #else /* _WIN32 */
@@ -547,5 +664,189 @@ fc_result fc_process_run(const char *file, char *const argv[], const char *cwd, 
                          int *tool_missing) {
     return fc_process_run_live(file, argv, cwd, env, output, cap, timeout_ms, exit_code, tool_missing,
                                NULL, NULL, NULL);
+}
+
+/* --- Interactive process primitive (Windows) ------------------------------- */
+struct fc_proc {
+    HANDLE proc, job;
+    HANDLE rd_out, rd_err, wr_in;   /* parent ends; child ends closed after spawn */
+    int stdin_closed;
+    int exited, code;
+};
+
+static fc_result win_proc_spawn(const wchar_t *const *args, const wchar_t *cwd, const char *env,
+                                int *tool_missing, fc_proc **out) {
+    *tool_missing = 0; *out = NULL;
+    wchar_t command[FC_PATH_CAP * 3];
+    if (!fc_command(command, sizeof command / sizeof *command, args)) return FC_INVALID;
+    wchar_t found[FC_PATH_CAP];
+    const wchar_t *application = args[0];
+    DWORD n = SearchPathW(NULL, args[0], L".exe", FC_PATH_CAP, found, NULL);
+    if (!n || n >= FC_PATH_CAP) {
+        *tool_missing = 1;
+        return FC_OK; /* caller maps to FC_TOOL_MISSING, same as fc_process_run */
+    }
+    application = found;
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rd_out = NULL, wr_out = NULL, rd_err = NULL, wr_err = NULL, rd_in = NULL, wr_in = NULL;
+    fc_proc *p = calloc(1, sizeof *p);
+    if (!p) return FC_IO;
+    p->proc = p->job = INVALID_HANDLE_VALUE;
+    p->rd_out = p->rd_err = p->wr_in = INVALID_HANDLE_VALUE;
+    BOOL ok = CreatePipe(&rd_out, &wr_out, &sa, 0) &&
+              SetHandleInformation(rd_out, HANDLE_FLAG_INHERIT, 0) &&
+              CreatePipe(&rd_err, &wr_err, &sa, 0) &&
+              SetHandleInformation(rd_err, HANDLE_FLAG_INHERIT, 0) &&
+              CreatePipe(&rd_in, &wr_in, &sa, 0) &&
+              SetHandleInformation(wr_in, HANDLE_FLAG_INHERIT, 0);
+    if (!ok) goto fail;
+    STARTUPINFOW si = { 0 };
+    PROCESS_INFORMATION pi = { 0 };
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = rd_in; si.hStdOutput = wr_out; si.hStdError = wr_err;
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+        if (job) CloseHandle(job);
+        goto fail;
+    }
+    wchar_t *env_block = fc_env_block(env);
+    BOOL created = CreateProcessW(application, command, NULL, NULL, TRUE,
+                                  CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                                  env_block, cwd, &si, &pi);
+    DWORD start_error = created ? ERROR_SUCCESS : GetLastError();
+    free(env_block);
+    if (!created) {
+        CloseHandle(job);
+        if (start_error == ERROR_FILE_NOT_FOUND || start_error == ERROR_PATH_NOT_FOUND) {
+            CloseHandle(rd_out); CloseHandle(wr_out);
+            CloseHandle(rd_err); CloseHandle(wr_err);
+            CloseHandle(rd_in); CloseHandle(wr_in);
+            free(p);
+            *tool_missing = 1;
+            return FC_OK;
+        }
+        goto fail;
+    }
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(job); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        goto fail;
+    }
+    if (ResumeThread(pi.hThread) == (DWORD)-1) {
+        TerminateJobObject(job, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(job); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        goto fail;
+    }
+    CloseHandle(pi.hThread);
+    /* Child owns its ends now; the parent copies must not leak into it later. */
+    CloseHandle(wr_out); CloseHandle(wr_err); CloseHandle(rd_in);
+    p->proc = pi.hProcess; p->job = job;
+    p->rd_out = rd_out; p->rd_err = rd_err; p->wr_in = wr_in;
+    return FC_OK;
+fail:
+    if (rd_out) CloseHandle(rd_out);
+    if (wr_out) CloseHandle(wr_out);
+    if (rd_err) CloseHandle(rd_err);
+    if (wr_err) CloseHandle(wr_err);
+    if (rd_in) CloseHandle(rd_in);
+    if (wr_in) CloseHandle(wr_in);
+    free(p);
+    return FC_IO;
+}
+
+fc_result fc_proc_spawn(const char *file, char *const argv[], const char *cwd,
+                        const char *env, int *tool_missing, fc_proc **out) {
+    if (!file || !*file || !argv || !argv[0]) return FC_INVALID;
+    size_t count = 0;
+    for (char *const *a = argv; *a; ++a) count++;
+    wchar_t **wide_argv = calloc(count + 1, sizeof *wide_argv);
+    if (!wide_argv) return FC_IO;
+    wchar_t *wide_cwd = NULL;
+    fc_result result = FC_OK;
+    size_t converted = 0;
+    for (size_t i = 0; i < count; ++i) {
+        wide_argv[i] = fc_wide(argv[i]);
+        if (!wide_argv[i]) { result = FC_INVALID; break; }
+        converted++;
+    }
+    if (result == FC_OK && cwd && *cwd) {
+        wide_cwd = fc_wide(cwd);
+        if (!wide_cwd) result = FC_INVALID;
+    }
+    if (result == FC_OK)
+        result = win_proc_spawn((const wchar_t *const *)wide_argv, wide_cwd, env, tool_missing, out);
+    for (size_t i = 0; i < converted; ++i) free(wide_argv[i]);
+    free(wide_argv);
+    free(wide_cwd);
+    return result;
+}
+
+static size_t win_proc_read_pipe(HANDLE rd, char *dst, size_t cap) {
+    dst[0] = 0;
+    DWORD available = 0;
+    if (!PeekNamedPipe(rd, NULL, 0, NULL, &available, NULL)) return 0; /* broken or closed */
+    if (!available) return 0;
+    DWORD want = available < (DWORD)(cap - 1) ? available : (DWORD)(cap - 1), got = 0;
+    if (!ReadFile(rd, dst, want, &got, NULL) || !got) { dst[0] = 0; return 0; }
+    dst[got] = 0;
+    return got;
+}
+
+size_t fc_proc_read(fc_proc *p, int stream, char *dst, size_t cap) {
+    if (!p || !cap) return 0;
+    return win_proc_read_pipe(stream ? p->rd_err : p->rd_out, dst, cap);
+}
+
+/* May block while the pipe buffer is full; the run-job thread is the only
+   caller, and UI input lines are far below the 64 KiB buffer. */
+int fc_proc_write(fc_proc *p, const char *data, size_t len) {
+    if (!p || p->stdin_closed) return -1;
+    DWORD got = 0;
+    if (!WriteFile(p->wr_in, data, (DWORD)len, &got, NULL)) return -1;
+    return (int)got;
+}
+
+void fc_proc_close_stdin(fc_proc *p) {
+    if (!p || p->stdin_closed) return;
+    CloseHandle(p->wr_in);
+    p->wr_in = INVALID_HANDLE_VALUE;
+    p->stdin_closed = 1;
+}
+
+int fc_proc_poll(fc_proc *p, int *exit_code) {
+    if (!p || p->proc == INVALID_HANDLE_VALUE) return -1;
+    if (!p->exited) {
+        if (WaitForSingleObject(p->proc, 0) != WAIT_OBJECT_0) return 0;
+        DWORD code = 0;
+        if (!GetExitCodeProcess(p->proc, &code)) { p->exited = 1; p->code = -1; }
+        else { p->exited = 1; p->code = (int)code; }
+    }
+    if (exit_code) *exit_code = p->code;
+    return p->code < 0 ? -1 : 1;
+}
+
+void fc_proc_kill(fc_proc *p) {
+    if (!p || p->exited) return;
+    if (p->job != INVALID_HANDLE_VALUE) TerminateJobObject(p->job, 1);
+    else if (p->proc != INVALID_HANDLE_VALUE) TerminateProcess(p->proc, 1);
+    if (p->proc != INVALID_HANDLE_VALUE) WaitForSingleObject(p->proc, INFINITE);
+    p->exited = 1;
+    p->code = 1;
+}
+
+void fc_proc_free(fc_proc *p) {
+    if (!p) return;
+    if (!p->exited) fc_proc_kill(p);
+    if (!p->stdin_closed && p->wr_in != INVALID_HANDLE_VALUE) CloseHandle(p->wr_in);
+    if (p->rd_out != INVALID_HANDLE_VALUE) CloseHandle(p->rd_out);
+    if (p->rd_err != INVALID_HANDLE_VALUE) CloseHandle(p->rd_err);
+    if (p->job != INVALID_HANDLE_VALUE) CloseHandle(p->job);
+    if (p->proc != INVALID_HANDLE_VALUE) CloseHandle(p->proc);
+    free(p);
 }
 #endif

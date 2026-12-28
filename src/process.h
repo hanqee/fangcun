@@ -33,4 +33,43 @@ fc_result fc_process_run_live(const char *file, char *const argv[], const char *
 wchar_t *fc_wide(const char *utf8);
 #endif
 
+/* --- Interactive process primitive (0081) ---------------------------------
+   Spawn with writable stdin and separate non-blocking stdout/stderr pipes,
+   for UI-driven sessions (run with input, streaming output, stop button).
+   Every call is non-blocking and safe from a worker thread; the only
+   exception is fc_proc_write on Windows, which may block while the pipe
+   buffer is full - call it from the job thread, never from the UI loop. */
+typedef struct fc_proc fc_proc;
+
+/* argv[0] must be file. cwd/env semantics match fc_process_run. Windows
+   pre-probes with SearchPathW: a missing tool returns FC_OK with
+   *tool_missing=1 and *out=NULL. POSIX cannot probe without racing a real
+   127 exit, so it defers to the fc_process_run convention: the child exits
+   with code 127 from poll. On success *out owns all handles; release with
+   fc_proc_free. */
+fc_result fc_proc_spawn(const char *file, char *const argv[], const char *cwd,
+                        const char *env, int *tool_missing, fc_proc **out);
+
+/* Move up to cap-1 readable bytes from stream (0=stdout, 1=stderr) into dst
+   (always NUL-terminated) and return the byte count; 0 means "nothing yet or
+   closed". */
+size_t fc_proc_read(fc_proc *p, int stream, char *dst, size_t cap);
+
+/* Push to the child's stdin: returns bytes accepted (may be less than len),
+   0 when the buffer is momentarily full, -1 when stdin is closed or the
+   child is gone. Caller keeps the remainder queued. */
+int fc_proc_write(fc_proc *p, const char *data, size_t len);
+void fc_proc_close_stdin(fc_proc *p);
+
+/* 0 while running; 1 once exited (*exit_code filled, 128+signal style for
+   POSIX signals); -1 when the handle is unusable. */
+int fc_proc_poll(fc_proc *p, int *exit_code);
+
+/* Kill the whole child process group (POSIX) / job object (Windows), reap,
+   and remember the death. Idempotent; poll afterwards returns 1. */
+void fc_proc_kill(fc_proc *p);
+
+/* Kill if still running, then release every handle. Safe with NULL. */
+void fc_proc_free(fc_proc *p);
+
 #endif
