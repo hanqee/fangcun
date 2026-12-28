@@ -66,6 +66,10 @@ fc_result fc_project_build(const char *dir, const char *cmake, const char *gener
                            const fc_build_config *cfg,
                            fc_project_execution *out, int timeout_ms);
 
+/* Composes <dir>/build/<name>[.exe] into out. FC_OK or FC_TOO_LARGE; the
+   binary need not exist (callers check with fc_project_binary_exists). */
+fc_result fc_project_binary(const char *dir, const char *name, char *out, size_t cap);
+
 /* Runs the built target <name> from <dir>/build. cfg may be NULL; run_args
    extend the argument vector, run_cwd overrides the working directory (default:
    dir), run_env injects "NAME=value" environment pairs. The executable must

@@ -469,20 +469,25 @@ static int split_run_args(char *buf, const char *s, char **out, int cap) {
     return n;
 }
 
+fc_result fc_project_binary(const char *dir, const char *name, char *out, size_t cap) {
+    char build_dir[FC_PATH_CAP];
+    if (!dir || !*dir || !name || !*name) return FC_INVALID;
+    if (!join_path(build_dir, sizeof build_dir, dir, "build")) return FC_TOO_LARGE;
+#ifdef _WIN32
+    if (snprintf(out, cap, "%s\\%s.exe", build_dir, name) >= (int)cap) return FC_TOO_LARGE;
+#else
+    if (snprintf(out, cap, "%s/%s", build_dir, name) >= (int)cap) return FC_TOO_LARGE;
+#endif
+    return FC_OK;
+}
+
 fc_result fc_project_run(const char *dir, const char *name, const fc_build_config *cfg,
                          fc_project_execution *out, int timeout_ms) {
     out->run_exit = -1;
     if (!dir || !*dir || !name || !*name) return FC_INVALID;
     if (fc_project_name_valid(name) != FC_OK) return FC_INVALID;
-    char build_dir[FC_PATH_CAP], exe[FC_PATH_CAP];
-    if (!join_path(build_dir, sizeof build_dir, dir, "build")) return FC_TOO_LARGE;
-#ifdef _WIN32
-    if (snprintf(exe, sizeof exe, "%s\\%s.exe", build_dir, name) >= (int)sizeof exe)
-        return FC_TOO_LARGE;
-#else
-    if (snprintf(exe, sizeof exe, "%s/%s", build_dir, name) >= (int)sizeof exe)
-        return FC_TOO_LARGE;
-#endif
+    char exe[FC_PATH_CAP];
+    if (fc_project_binary(dir, name, exe, sizeof exe) != FC_OK) return FC_INVALID;
     char args_buf[FC_RUN_FLAGS_CAP];
     char *tokens[64];
     int nargs = split_run_args(args_buf, cfg ? cfg->run_args : NULL, tokens, 64);
