@@ -34,6 +34,7 @@
 - 2026-12-28 组装脚本 `tools/package_win_full.sh`：按 0005 §十三 出**双包不合一**——`fangcun-win-x64-full.zip`（x64 exe＋x86_64 kit）与 `fangcun-win-x86-full.zip`（i686 exe＋i686 kit）；包内 fangcun.exe / edition.json / compilers/&lt;kit-id&gt;/ / assets/fonts（Sarasa＋OFL 副本）/ config/ / README.txt（含构建日期、提交、载荷 SHA-256）。edition.json 记 kit id、abi、libc_flavor=msvcrt、来源 zip sha256、能力位（gdb 显式 false 并注明原因）、许可指针与平台前置；"每文件 sha256"细化留 R1 就绪探测实施。
 - 2026-12-28 轻量包 README 修正：删除"需装 VC++ 2015-2022 运行库"要求，改为 msvcrt 静态构建裸 Win7 可启动的表述。
 - 2026-12-28 实跑核验（macOS 侧）：脚本连续产出双包各 **160MiB**（§十三预算 ≈165MB），解压后 556MB/542MB；抽查包内 gcc/g++/cmake/ninja/mingw32-make/gdbserver.exe、字体、edition.json 可解析且 abi/kit id 正确。
+- 2026-12-28 产物位置迁移（tasks/0089）：完整版输出固定到仓库内 `dist/`，命名追加版本后缀（`fangcun-win-x64-full-v0.1.1-alpha.zip` 等）；本文件产物清单中的 `~/fangcun-payload/out/` 路径为迁移前记录，以 0089 新约定为准。
 
 ## 产物清单
 

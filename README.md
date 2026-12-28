@@ -83,6 +83,12 @@ assets/        字体许可说明（字体二进制在 SarasaFixedSC-TTF-1.0.44/
 - 应用退出时不等待运行中的任务：Windows 由 Job Object 兜底杀子进程，POSIX 子进程可能短暂存活。
 - 超大文件、无障碍支持不在当前范围。
 
+## 发行包
+
+- 打包输出固定仓库内 `dist/`（不进 Git）：轻量包 `make package-win [WINARCH=i686]`，完整版 `tools/package_win_full.sh`；文件名 `fangcun-win-<x64|x86>-<light|full>-<VERSION>.zip`，与决策 0005 §十三发布矩阵一一对应。
+- 版本唯一真源是根目录 `VERSION` 文件；功能规划全部完成前一律为 alpha 版本（当前 `v0.1.1-alpha`）。
+- `dist/` 内产物即 GitHub/Gitee/GitCode 三远端发行版上传的同一组文件，tag 与版本一致。
+
 ## 相关文档
 
 - [AGENTS.md](AGENTS.md)：产品原则、技术约束、验证要求、提交约定。

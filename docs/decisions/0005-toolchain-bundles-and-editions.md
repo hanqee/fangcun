@@ -219,14 +219,16 @@ macOS/Linux 的发行版 gdb 若链系统 Python，在各自系统上可正常�
 
 ## 十三、发布矩阵
 
+实际产物名在矩阵名后追加版本后缀（`<VERSION>` 来自仓库根 `VERSION` 文件，功能规划全部完成前一律 `-alpha`），输出固定仓库内 `dist/`：
+
 | 包 | 体积（zip） | 内容 |
 | --- | --- | --- |
-| `fangcun-win-x64-light.zip` | ≈ 28 MB | exe + Sarasa 字体 |
-| `fangcun-win-x64-full.zip` | ≈ 165 MB | + x64 msvcrt kit（gcc/g++/binutils/gdb 无Python/make/ninja/cmake 官方） |
-| `fangcun-win-x86-light.zip` | ≈ 28 MB | 32 位构建 |
-| `fangcun-win-x86-full.zip` | ≈ 165 MB | + i686 msvcrt kit（dwarf） |
+| `fangcun-win-x64-light-<VERSION>.zip` | ≈ 28 MB | exe + Sarasa 字体 |
+| `fangcun-win-x64-full-<VERSION>.zip` | ≈ 165 MB | + x64 msvcrt kit（gcc/g++/binutils/gdb 无Python/make/ninja/cmake 官方） |
+| `fangcun-win-x86-light-<VERSION>.zip` | ≈ 28 MB | 32 位构建 |
+| `fangcun-win-x86-full-<VERSION>.zip` | ≈ 165 MB | + i686 msvcrt kit（dwarf） |
 
-macOS / Linux 首发仅轻量包。
+macOS / Linux 首发仅轻量包。`dist/` 内产物即 GitHub/Gitee/GitCode 三远端发行版上传的同一组文件。
 
 ## 十四、实施顺序
 
