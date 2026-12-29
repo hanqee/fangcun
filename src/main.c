@@ -98,7 +98,7 @@ typedef struct {
     char welcome_query[FC_PATH_CAP]; /* welcome page search filter */
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
-    int welcome_nav;                 /* welcome sidebar page: 0=projects, 1=plugins, 2=learn */
+    int welcome_nav;                 /* welcome sidebar page: 0=projects, 1=plugins, 2=learn, 3=customize */
     int text_zoom_step; /* -3..5; one step = 10% */
     /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
        提交记录标签仅在工作区是 Git 仓库时可选。 */
@@ -3885,6 +3885,180 @@ static void welcome_palette_restore(cui_ctx *ui, const cui_color *save, const fl
     th->nav_pad = size_save[2]; th->radius_surface = size_save[3];
 }
 
+static void cs_heading(cui_ctx *ui, ui_text_key key) {
+    cui_text_ex(ui, fc_text(key), &(cui_text_opts){
+        .font = CUI_FONT_DISPLAY, .size = 20.0f,
+        .color = CUI_COLOR_FOREGROUND, .line_height = 1.2f });
+}
+
+static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
+    /* 1:1 复刻 IDEA 欢迎页 Customize（对参考截图 2x 像素测量，逻辑像素）：
+       内容左缘距分栏线 38（外层 pad 32 + 本列 pad_left 6）、节标题 20pt、
+       标签列宽 78、下拉框 228×33（配色方案 230、IDE 字体 100）、
+       标题到首行 24、行距 16、节间距 46、底部蓝色链接间距 14。
+       方寸C 有真实对应项的控件即时生效并持久化；暂无对应项的控件按图
+       呈现为禁用/占位（遗留清单已记）。 */
+    cui_theme *th = cui_theme_get(ui);
+    float md_save = th->control_md;
+    th->control_md = 33.0f;
+    cui_column(ui, .id = "welcome-customize", .width = CUI_FILL, .height = CUI_FILL,
+               .pad = 0, .pad_left = 6, .scroll_y = true, .clip = true, .gap = 0) {
+        cui_gap(ui, 10);
+        cs_heading(ui, UI_APPEARANCE);
+        cui_gap(ui, 24);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
+            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+                cui_label(ui, T(a, UI_CS_THEME_LBL));
+            }
+            int theme = a->prefs.preferences.theme;
+            const char *themes[] = { T(a, UI_SYSTEM), T(a, UI_LIGHT), T(a, UI_DARK) };
+            if (cui_select(ui, "cs-theme", themes, 3, &theme, .width = CUI_PX(228)))
+                change_theme(a, app, ui, (ui_theme)theme);
+            cui_box(ui, .width = CUI_PX(20), .height = CUI_PX(1)) {}
+            bool sync = a->prefs.preferences.theme == UI_THEME_SYSTEM;
+            if (cui_checkbox(ui, T(a, UI_CS_SYNC_OS), &sync))
+                change_theme(a, app, ui, sync ? UI_THEME_SYSTEM : UI_THEME_LIGHT);
+            cui_box(ui, .width = CUI_PX(16), .height = CUI_PX(1)) {}
+            if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM,
+                                .tooltip = T(a, UI_OPTIONS)))
+                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+        }
+        cui_gap(ui, 16);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+            cui_box(ui, .width = CUI_PX(39), .height = CUI_PX(1)) {}
+            cui_label(ui, T(a, UI_CS_EDITOR_SCHEME));
+            int scheme = 0;
+            const char *schemes[] = { T(a, UI_CS_EDITOR_DEFAULT) };
+            cui_select(ui, "cs-editor-scheme", schemes, 1, &scheme,
+                       .width = CUI_PX(230), .disabled = true);
+            if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM,
+                                .tooltip = T(a, UI_OPTIONS)))
+                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+        }
+        cui_gap(ui, 46);
+        cs_heading(ui, UI_CS_LANG_REGION);
+        cui_gap(ui, 24);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
+            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+                cui_label(ui, T(a, UI_CS_LANGUAGE_LBL));
+            }
+            /* 动态列表与选项对话框一致：跟随系统 + 注册表全部语言。 */
+            const fc_bundle *langs[8];
+            const char *lang_names[9];
+            int lang_n = 0;
+            lang_names[lang_n++] = T(a, UI_LANG_AUTO);
+            for (int i = 0; i < fc_bundle_count() && lang_n < (int)(sizeof lang_names / sizeof lang_names[0]); i++) {
+                const fc_bundle *b = fc_bundle_at(i);
+                langs[lang_n - 1] = b;
+                lang_names[lang_n] = b->native_name;
+                lang_n++;
+            }
+            int lang = 0;
+            const fc_bundle *cur = fc_bundle_find(a->prefs.preferences.lang_code);
+            if (cur)
+                for (int i = 0; i + 1 < lang_n; i++)
+                    if (langs[i] == cur) lang = i + 1;
+            if (cui_select(ui, "cs-language", lang_names, lang_n, &lang, .width = CUI_PX(228)))
+                change_language(a, lang ? langs[lang - 1] : NULL);
+            cui_box(ui, .width = CUI_PX(20), .height = CUI_PX(1)) {}
+            cui_text_ex(ui, T(a, UI_CS_RESTART_HINT), &(cui_text_opts){
+                .size = 14.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.2f });
+        }
+        cui_gap(ui, 16);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
+            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+                cui_label(ui, T(a, UI_CS_REGION_LBL));
+            }
+            int region = 0;
+            const char *regions[] = { T(a, UI_CS_REGION_CN) };
+            cui_select(ui, "cs-region", regions, 1, &region,
+                       .width = CUI_PX(228), .disabled = true);
+            cui_box(ui, .width = CUI_PX(20), .height = CUI_PX(1)) {}
+            cui_icon(ui, CUI_ICON_INFO, 16.0f, CUI_COLOR_TEXT_MUTED);
+        }
+        cui_gap(ui, 46);
+        cs_heading(ui, UI_CS_ACCESSIBILITY);
+        cui_gap(ui, 24);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
+            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+                cui_label(ui, T(a, UI_CS_IDE_FONT));
+            }
+            /* IDEA 的"IDE 字体"即界面字号；方寸C 以 13pt 基准 × 缩放档实现，
+               档位显示为换算后的字号，选择即生效并持久化。 */
+            static char font_items[9][8];
+            static const char *font_ptrs[9];
+            static bool font_ready = false;
+            if (!font_ready) {
+                for (int i = 0; i < 9; i++) {
+                    snprintf(font_items[i], sizeof font_items[i], "%.1f", 13.0 * (1.0 + i * 0.1));
+                    font_ptrs[i] = font_items[i];
+                }
+                font_ready = true;
+            }
+            int zoom = a->prefs.preferences.text_zoom + 3;
+            if (zoom < 0) zoom = 0;
+            if (zoom > 8) zoom = 8;
+            if (cui_select(ui, "cs-ide-font", font_ptrs, 9, &zoom, .width = CUI_PX(100))) {
+                a->prefs.preferences.text_zoom = zoom - 3;
+                set_text_zoom(a, ui, a->prefs.preferences.text_zoom);
+                persist_preferences(a);
+            }
+        }
+        cui_gap(ui, 16);
+        static bool colorblind = false;   /* 方寸C 暂无色觉缺陷配色，占位复刻（遗留） */
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+            cui_checkbox(ui, T(a, UI_CS_COLORBLIND), &colorblind, .disabled = true);
+            cui_box(ui, .width = CUI_PX(24), .height = CUI_PX(1)) {}
+            cui_link(ui, T(a, UI_CS_HOW_IT_WORKS));
+        }
+        cui_gap(ui, 10);
+        cui_row(ui, .gap = 0) {
+            cui_box(ui, .width = CUI_PX(33), .height = CUI_PX(1)) {}
+            cui_text_ex(ui, T(a, UI_CS_RESTART_DETAIL), &(cui_text_opts){
+                .size = 14.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.2f });
+        }
+        cui_gap(ui, 46);
+        cs_heading(ui, UI_CS_KEYMAP);
+        cui_gap(ui, 24);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 35) {
+            int keymap = 0;
+#if defined(_WIN32)
+            const char *keymaps[] = { "Windows" };
+#elif defined(__APPLE__)
+            const char *keymaps[] = { "macOS" };
+#else
+            const char *keymaps[] = { "Linux" };
+#endif
+            cui_select(ui, "cs-keymap", keymaps, 1, &keymap,
+                       .width = CUI_PX(228), .disabled = true);
+            if (cui_link(ui, T(a, UI_CS_CONFIGURE)))
+                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+        }
+        cui_gap(ui, 40);
+        if (cui_link(ui, T(a, UI_CS_IMPORT))) {
+            char path[FC_PATH_CAP];
+            if (fc_file_dialog(&(cui_file_dialog_opts){
+                    .kind = CUI_FILE_OPEN, .title = T(a, UI_CS_IMPORT) },
+                    path, sizeof path)) {
+                ui_settings backup = a->prefs.preferences;
+                if (ui_load_settings(path, &a->prefs.preferences)) {
+                    change_theme(a, app, ui, a->prefs.preferences.theme);
+                    change_language(a, fc_bundle_find(a->prefs.preferences.lang_code));
+                    set_text_zoom(a, ui, a->prefs.preferences.text_zoom);
+                    persist_preferences(a);
+                } else {
+                    a->prefs.preferences = backup;
+                }
+            }
+        }
+        cui_gap(ui, 14);
+        if (cui_link(ui, T(a, UI_CS_ALL_SETTINGS)))
+            a->dlg.open[FC_DIALOG_OPTIONS] = true;
+        cui_gap(ui, 24);
+    }
+    th->control_md = md_save;
+}
+
 static void draw_welcome_page(cui_ctx *ui, app_state *a) {
     cui_color palette_save[5];
     float palette_sizes[4];
@@ -3912,8 +4086,8 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             cui_gap(ui, 30);
             if (cui_nav_item(ui, T(a, UI_NAV_PROJECTS), .selected = a->ui.welcome_nav == 0,
                              .group = "welcome-nav")) a->ui.welcome_nav = 0;
-            if (cui_nav_item(ui, T(a, UI_NAV_CUSTOMIZE), .group = "welcome-nav"))
-                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+            if (cui_nav_item(ui, T(a, UI_NAV_CUSTOMIZE), .selected = a->ui.welcome_nav == 3,
+                             .group = "welcome-nav")) a->ui.welcome_nav = 3;
             if (cui_nav_item(ui, T(a, UI_NAV_PLUGINS), .selected = a->ui.welcome_nav == 1,
                              .group = "welcome-nav")) a->ui.welcome_nav = 1;
             if (cui_nav_item(ui, T(a, UI_NAV_LEARN), .selected = a->ui.welcome_nav == 2,
@@ -3926,7 +4100,10 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
         }
         cui_column(ui, .id = "welcome-content", .width = CUI_FILL, .height = CUI_FILL,
                    .pad = 32, .gap = 0) {
-            if (a->ui.welcome_nav != 0) {
+            if (a->ui.welcome_nav == 3) {
+                /* 自定义：右侧内嵌设置页（IDEA Customize 口径，0104 第三轮）。 */
+                draw_welcome_customize(ui, a);
+            } else if (a->ui.welcome_nav != 0) {
                 /* 插件／学习：占位页（0104 口径）。 */
                 cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                            .gap = 0) {

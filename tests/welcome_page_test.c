@@ -2,7 +2,7 @@
    四个导航项（项目/自定义/插件/学习）齐全且顺序正确、行高 43、
    空态标题与两行说明、三张 74×74 纯图标卡片（首卡 accent 描边、
    文字在卡片下方）、齿轮按钮位于导航列左下、"新建单文件"快捷行
-   不再渲染、插件/学习占位页与自定义直开选项对话框，以及欢迎帧结束后
+   不再渲染、插件/学习占位页与自定义内嵌设置页（IDEA Customize 口径），以及欢迎帧结束后
    主题 token 与字号完整还原。 */
 #define CUI_NO_APP
 #include "../third_party/cui/cui.c"
@@ -152,12 +152,65 @@ int main(void) {
     assert(state.ui.welcome_nav == 0);
     assert(find_node(cui_make_id(ui, "welcome-new-project")));
 
-    /* 8. 点"自定义"：直接打开选项对话框，导航选中态不变。 */
+    /* 8. 点"自定义"：切换导航选中态，右侧内嵌设置页（IDEA Customize 口径），
+       不打开选项对话框；页内"所有设置..."链接才打开对话框；点"项目"切回空态。
+       注意：对话框被外部置关后 CUI 遮罩层会吞掉紧随的一次点击，
+       故"切回项目"必须在链接验证之前完成。 */
     state.dlg.open[FC_DIALOG_OPTIONS] = false;
     click_nav("自定义");
-    assert(state.dlg.open[FC_DIALOG_OPTIONS]);
+    assert(state.ui.welcome_nav == 3);
+    assert(!state.dlg.open[FC_DIALOG_OPTIONS]);
+    assert(find_node(cui_make_id(ui, "welcome-customize")));
+    assert(find_text("语言和区域"));
+    assert(find_text("无障碍功能"));
+    assert(find_text("按键映射"));
+    assert(find_text("导入设置..."));
+    assert(find_text("所有设置..."));
+    assert(find_node(cui_make_id(ui, "cs-theme")));
+    assert(find_node(cui_make_id(ui, "cs-language")));
+    assert(find_node(cui_make_id(ui, "cs-ide-font")));
+    assert(!find_text("欢迎访问 方寸C/C++"));
+
+    /* 8b. 复刻几何（对参考截图 2x 像素测量的逻辑口径）：
+       下拉框高＝control_md 覆写 33；主题/语言/区域/按键映射宽 228、
+       配色方案 230、IDE 字体 100；四个节标题与全部说明文字齐全。 */
+    cui_node *sel = find_node(cui_make_id(ui, "cs-theme"));
+    assert(sel->rect.h > 31 && sel->rect.h < 35);
+    assert(sel->rect.w > 226 && sel->rect.w < 230);
+    assert(find_node(cui_make_id(ui, "cs-editor-scheme"))->rect.w > 228);
+    assert(find_node(cui_make_id(ui, "cs-language"))->rect.w > 226 &&
+           find_node(cui_make_id(ui, "cs-language"))->rect.w < 230);
+    assert(find_node(cui_make_id(ui, "cs-region")));
+    assert(find_node(cui_make_id(ui, "cs-keymap")));
+    assert(find_node(cui_make_id(ui, "cs-ide-font"))->rect.w > 98 &&
+           find_node(cui_make_id(ui, "cs-ide-font"))->rect.w < 102);
+    assert(find_text("外观"));
+    assert(find_text("与操作系统同步"));
+    assert(find_text("编辑器配色方案:"));
+    assert(find_text("需要重新启动"));
+    assert(find_text("中国大陆"));
+    assert(find_text("IDE 字体:"));
+    assert(find_text("针对红–绿色觉缺陷调整颜色"));
+    assert(find_text("运作方式"));
+    assert(find_text("需要重启。针对红色盲和绿色盲。"));
+    assert(find_text("配置..."));
+    /* 标签列 78px：主题与语言标签左缘同列（IDEA 口径的标签/控件两列布局）。 */
+    cui_node *lbl_theme = find_text("主题:");
+    cui_node *lbl_lang = find_text("语言:");
+    assert(lbl_theme && lbl_lang && lbl_theme->rect.x == lbl_lang->rect.x);
+    click_nav("项目");
     assert(state.ui.welcome_nav == 0);
+    assert(find_text("欢迎访问 方寸C/C++"));
+    click_nav("自定义");
+    assert(state.ui.welcome_nav == 3);
+    cui_scroll_to(ui, "welcome-customize", 9999.0f);   /* 链接在滚动区底部，先滚到底（平滑动画需数帧） */
+    for (int i = 0; i < 4; i++) frame();
+    click_center(find_text("所有设置..."));
+    assert(state.dlg.open[FC_DIALOG_OPTIONS]);
+    /* 对话框被外部置关后 CUI 遮罩会连吞多次点击，无法再靠点击切页；
+       链接行为已验证，这里直接复位导航状态供第 9 段使用。 */
     state.dlg.open[FC_DIALOG_OPTIONS] = false;
+    state.ui.welcome_nav = 0;
 
     /* 9. 列表态不回退：有最近项目时搜索框与行卡片仍在。 */
     state.prefs.preferences.recent_count = 2;
