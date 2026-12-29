@@ -27,12 +27,16 @@
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
 | src/mi_parse.h / .c | MI2 记录/值结构解析（纯函数） | 首批完成 |
-| src/debugger.h / .c | fc_debug_state 会话状态机 | 首批完成；第二批补 varobj |
+| src/debugger.h / .c | fc_debug_state 会话状态机 | 首批完成；第二批补 varobj；第三批补 eval/完成计数 |
 | tests/mi_parse_test.c | 罐头 MI 文本断言 | 首批完成 |
-| tests/debugger_test.c | 假 gdb 脚本驱动会话行为 | 两批均扩充 |
+| tests/debugger_test.c | 假 gdb 脚本驱动会话行为 | 三批均扩充 |
 | src/stl_render.h / .c | STL 渲染层 P-a（§十一） | 第二批完成 |
 | tests/stl_render_test.c | 罐头类型串＋成员行断言 | 第二批完成 |
-| Makefile / .temp/run_tests2.sh | 新模块规则与测试接线 | 两批同步 |
+| src/debug_ui.h / .c | 调试 UI 层：worker 会话、变量树展开机、断点双表 | 第三批完成 |
+| tests/debug_ui_test.c | 假 gdb＋真 worker 线程的行为断言 | 第三批完成 |
+| third_party/cui/cui.h/.c | 本地补丁：行号槽断点红点与槽位点击回执 | 第三批完成 |
+| src/main.c 等接线 | 底部调试标签、工具栏/菜单/快捷键、线号槽喂入 | 第三批完成 |
+| Makefile / .temp/run_tests2.sh | 新模块规则与测试接线 | 三批同步 |
 
 ## 实施记录
 
@@ -51,16 +55,31 @@
 - `tests/debugger_test.c`：假 gdb 增 `-var-create/-var-list-children/-var-delete` 罐头回显；新增流程 create→两级 children→叶子行直喂 `fc_stl_render` 得到 `*(int*)0x555555559000 @ 4` 并可再作 varobj 送出→级联删除清零；非法名/非法表达式判 FC_INVALID。
 - `Makefile`：`stl_render.o` 规则并入链接清单；`.temp/run_tests2.sh` OBJS 与测试列表同步。
 
+第三批（UI 层：变量视图／调用栈／断点标记，0005 §十 3）：
+
+- `src/debug_ui.h/c`：§10.3 红线执行——新代码全部落在本模块，main.c 只留接线。模块独占一个 `fc_debug_session` 与常驻 worker 线程（20ms 一拍持全局锁整段泵送＋发布快照，UI 线程绝不触泵，绕开 Windows `fc_proc_write` 阻塞）。命令完成判定用会话层新增的 `st.cmd_done` 计数协议（发送前记录、结果超旧值即回执），会话命令天然串行故一次自增即本任务回执。变量树定容节点池 192（key 单调、跨帧稳定；`parent/first/next/last` 链＋平行 `cui_tree_node` 数组）。展开机分级：WAIT_CREATE（`dv<key>`）→BFS（先列根直接子级，再后代扫描补链，至多 12 条命令）→SIZE（`sizeof(T)` 求元素宽）→`fc_stl_render`→ARRAY_EXPR 成功则建 `va<key>` 伪数组挂元素，否则 RAW 子级回落；任一阶段失败或超时（约 6 秒）标退避态，用户再点即重试。容器类局部变量在停止重建时急展开（≤24 个）自动展开显示，其余懒展开；折叠只关开合态不清数据。恢复运行/会话终止整池作废。断点双表：预置表（未启动会话即可点线号槽设断，READY 后自动下推）与会话表合并去重（`fc_dbgui_bkpt_lines`，基名等价比对、升序）。绘制本体：控制行（继续/步过/步入/停止＋状态文本）＋水平分栏，左变量两列树表（`tree_gen` 交替表 id 防旧开合态残留）、右调用栈列表；树展开/折叠/激活与栈点击回投模块。
+- `src/debugger.h/c`：补 `fc_debug_eval`（`-data-evaluate-expression`，结果落 `st.eval_value/eval_state`）与 `st.cmd_done`（每条匹配结果与随 `*stopped`/`*running` 终结的执行命令各＋1）；`FC_DBG_MAX_VAROS` 48→128；断点回填改 fullname 优先、无则 file，upsert 与删除按"全等→基名等价"匹配且命中时保留本地全路径（UI 下断点为绝对路径，gdb 回执常给基名）。
+- CUI 本地补丁（`third_party/cui/cui.h/c`）：编辑器 opts 增 `bkpts/bkpt_count`（1-based 行号表，线号槽红点，优先于诊断点绘制）、result 增 `gutter_click/gutter_line`（点在行号槽区时回传 1-based 行）；共六处改动，新增字段依赖既有 memset 清零分配路径默认安全。
+- `src/main.c` 接线：底部工具窗口标签改 `0=构建 1=运行 2=调试 3=提交记录`（调试固定 index 2，提交记录相关判断全部移 3；旧快照存的 2 下次进入自然覆盖，无害）；工具栏第二组增 CUI_ICON_BUG 启动按钮；执行菜单增启动调试/继续 F8/步过 F10/步入 F11/停止 Shift+F5；编辑器右键菜单增"设置／移除断点"；draw_editor 喂 `bkpt_lines` 并消费 `gutter_click` 切换断点；`close_folder`/`apply_workspace` 先 `fc_dbgui_stop`；`debug_start_action` 解析 kit gdb（无则提示）与产物：项目模式 `fc_project_binary(_exists)`、单文件模式当前标签 `execution.build_dir`＋`program[.exe]`，均未构建时提示先编译运行。
+- `src/shortcuts.h/c`：增 `FC_ACTION_DEBUG_*` 五枚举与 F8/F10/F11/Shift+F5 绑定（启动不设快捷键——需已构建产物，误触即提示）。
+- `src/i18n_keys.inl`＋`src/i18n_en.c`：新增 26 个调试文案键（标签、按钮、状态、停止原因、错误提示）。
+- `tests/debug_ui_test.c`：假 gdb 罐头脚本按 varobj 名动态回显（`dv*` 列 `_M_impl`、`*_M_impl` 列起止指针、`va*` 列 `.[i]` 元素、eval 回 4）驱动真实 worker：预置断点表与命令拒绝、启动→READY 自动下推且合并去重、运行→STOPPED 后栈/根重建、vector 急展开全链（value→"size=4"＋4 元素挂载）、折叠不丢数据、非法 key 拒绝、切帧、断点删除两侧同步归零、停止收尾 alive=0。
+- `tests/debugger_test.c`：假 gdb 补 eval 分支；新增 5c 段——`sizeof(int)` 成功落 `eval_value="4"`（state 1→2）、`boom(x)` 走 `^error`（state→3）、含引号/空串判 FC_INVALID。
+- 测试暴露的实现/脚本修正：① 假脚本 `printf 'name="%2"'` 非法格式符致 varobj 名回显为空、急展开链卡在 WAIT_CREATE——改 `%s` 传参；② 假脚本 `^error` 文案里的 `\"` 被 sh printf 吞成裸引号，MI 记录解析错位令牌不匹配——改 `\\"` 输出合法 MI 转义；③ 断点回填按全等匹配在 UI 绝对路径口径下重复登记且删除失配——upsert/删除改基名等价并保留本地路径。
+- `Makefile`：`debug_ui.o` 规则（`-I$(CUI) -pthread`）并入链接清单、`main.o` 依赖补 `debug_ui.h/debugger.h/stl_render.h`；`.temp/run_tests2.sh` 含 CUI 链接组加 `debug_ui.o`、测试列表加 `debug_ui_test`。
+
 ## 验证结果
 
-- 全量 `make`：通过，新模块零警告（重编 `mi_parse.o/debugger.o` 复核）。
-- 回归套件（.temp/run_tests2.sh）：首批 **22 PASS / 2 FAIL**；第二批（stl_render＋varobj）后 **23 PASS / 2 FAIL**——基线 20/2 不劣化，新增 `mi_parse_test`、`debugger_test`、`stl_render_test` 均 PASS。
+- 全量 `make`：通过，新模块零警告（重编 `mi_parse.o/debugger.o` 复核；第三批重编 `debug_ui.o/debugger.o/main.o` 复核）。
+- 回归套件（.temp/run_tests2.sh）：首批 **22 PASS / 2 FAIL**；第二批（stl_render＋varobj）后 **23 PASS / 2 FAIL**；第三批后测试数增至 26：**23 PASS / 2 FAIL＋1 项随修随过**——`panel_close_id_test` 因提交记录标签 index 2→3 断言失效，改测试常量后单独以同链接行重跑 PASS（该轮日志里记的是修正前的旧源编译结果）；FAIL 仍为基线既有的 `i18n_test`、`ui_settings_test`。新增 `debug_ui_test` PASS。
+- `debug_ui_test` 为假 gdb＋真实 worker 线程的行为等价断言：预置断点、READY 自动下推、STOPPED 重建、vector 急展开全链（size=4＋4 元素）、折叠不丢数据、断点删除双侧同步、停止收尾；`debugger_test` 新增 eval 成功/^error/非法表达式三断言。测试暴露并修复：假脚本 printf `%2` 非法格式符、^error 文案 `\"` 被吞致记录错位、断点回填基名等价匹配（见实施记录）。
 - 会话测试为假 gdb 驱动的行为等价断言（macOS，无真 gdb）；`FC_DBG_EXITED/FAILED` 双路径、短写续写、队满拒绝均覆盖。
-- 未执行：真 gdb 会话（macOS 未装 gdb；Windows 实机断点命中属门禁③）；stl_render 的真 gdb 取值链（`sizeof(T)` 求值、伪数组 varobj 实际展开）待 UI 批联调；UI 消费 `fc_debug_state`（后续批次）；`make CROSS=win` 交叉构建（本批未跑，见遗留）。
+- 未执行：真 gdb 会话（macOS 未装 gdb；Windows 实机断点命中属门禁③）；stl_render 的真 gdb 取值链（`sizeof(T)` 求值、伪数组 varobj 实际展开）已在假 gdb 下闭环，真 gdb 行为待联调；UI 批消费 `fc_debug_state` 已完成接线，`fc_dbgui_draw_body` 与线号槽红点的实际渲染效果本机未跑界面 smoke（无头测试仅覆盖数据链）；`make CROSS=win` 交叉构建（本批未跑，见遗留）。
 
 ## 遗留问题与下一步
 
-- UI 批（变量视图/调用栈/断点标记消费 fc_debug_state，衔接 varobj 表＋stl_render 视图）在本记录后续批次续写；渲染层所需的元素 `sizeof` 由该批经 `-data-evaluate-expression "sizeof(T)"` 取得。
+- UI 批已落地（第三批）：变量视图/调用栈/断点标记经 debug_ui 消费 fc_debug_state 与 stl_render；界面渲染效果与真 gdb 联调待 VM 批次。
+- map/set 容器展开现依赖 `_M_node_count` 规模摘要（P-b 红黑树中序未做）；unordered 家族回落原始成员视图；伪数组元素名若为 gdb 方括号形态（`va1.[0]`）已兼容，其他方言形态未测。
 - stl_render P-b：map/set 红黑树 `_M_header` 中序逐节点 `_M_value_field` 展开、unordered 家族桶链、deque 分段映射，均未做（现按回落/仅摘要处理）。
 - 调试要求 `-g` 构建联动（§10.4 构建配置概念）未在本批。
 - 本批各新模块未跑 `make CROSS=win` 交叉编译验证（纯 C99 无平台代码，风险低），随下一批补核。
