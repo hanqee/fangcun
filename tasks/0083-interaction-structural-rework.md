@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：S1 已完成（2026-12-29）；S2–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
+状态：S1、S2 已完成（2026-12-29）；S3–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
 
 ## 决策记录
 
@@ -96,11 +96,21 @@
 - 页脚三钮：取消／应用／确定（`UI_COMPILER_OK`，zh"确定"／en "OK"，与决策口径一致）；确定＝应用成功才关窗。重建确认弹窗按 `UI_AGENT_REBUILD_TITLE/MSG` 渲染，"取消"＝中止本次应用、选项窗与草稿保留；新弹窗纳入快捷键抑制名单。
 - 测试：新增 `tests/options_draft_test.c`（取消零回写／应用落盘／模型未变不碰 Agent 哨兵／校验失败零回写／模型变更确认挂起／确定关窗全链路）；`dialog_layout_test` 页脚断言改三钮口径；`startup_last_project_test` 外观页改按草稿语义驱动真实点击；`ui_settings_test` 补 `ui_validate_settings` 断言；`workspace_tabs_test` 散字段迁移。`.temp/run_tests2.sh` 用例清单纳入新测试。
 
+### S2 欢迎页 IDEA 两阶段生命周期（2026-12-29 完成）
+
+- 内嵌欢迎层删除：`app_ui.welcome_page` 字段、`draw_frame` 欢迎分支、`FC_ACTION_TOGGLE_WELCOME`（枚举与视图菜单项）、`UI_WELCOME_PAGE` 双语言键全部拆除；`welcome_choice` 静态变量及其 9 处写入点删除。
+- 帧回调三分：`draw_shared_dialogs()`（两阶段共用弹层尾段，相对顺序维持 P3 分层约束）、`draw_welcome_frame()`（job_pump＋欢迎页本体＋共用弹层，无菜单栏/快捷键轮询）、`draw_frame()`（纯主界面）。
+- `fangcun_main` 重排为阶段循环：`create_app_window()` 统一建窗配方（摆放/主题/字体/缩放/帧回调，快捷键仅挂主窗）；`run_welcome_window()` 以 `session.workspace` 落定为唯一出口（新建/打开/克隆/最近全部在欢迎窗内完成，取消对话框留在循环＝0080 口径）；`run_workspace_phase()` 返回 0 退出／1 回欢迎／-1 致命；"打开上次项目"与 `FC_SMOKE_WORKSPACE` 直达工作区阶段；回欢迎销毁主窗前 Win32 先 `ShowWindow(SW_HIDE)` 防黑缝（沿用重建路径做法）。
+- "关闭文件夹"＝`close_folder()` 置 `session.back_to_welcome`，主循环帧后检测、销毁主窗、重入欢迎窗；状态复位仍走 `close_folder` 单入口。
+- 测试适配（版式冻结断言未动）：`welcome_page_test` 帧泵整体切 `draw_welcome_frame`；`panel_close_id_test` 帧内加 `welcome_mode` 分发；`startup_last_project_test` 删 `welcome_page` 标志断言 3 行；`workspace_context_menu_test` 关闭文件夹后改断 `back_to_welcome`＋手动一帧欢迎回调验证标题。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
-| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1 设置草稿管线已落地；S2–S6 待开工 |
+| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1 设置草稿管线、S2 两阶段生命周期已落地；S3–S6 待开工 |
+| src/shortcuts.h | 删 `FC_ACTION_TOGGLE_WELCOME` 枚举项 | 已验证（无键表持久化，索引不残留） |
+| src/i18n_keys.inl / i18n_en.c | 删 `UI_WELCOME_PAGE` 键（zh 随 inl 同源） | 已验证（i18n_test 双表一致性） |
 | src/ui_settings.c/.h | `ui_validate_settings()` 预检提为公开 API | 已验证（ui_settings_test 断言） |
 | src/i18n_keys.inl / i18n_en.c | 重建确认标题/文案、校验失败提示、页脚"确定"键 | 已验证（zh/en 双键） |
 | tests/options_draft_test.c | S1 草稿管线回归 | 绿 |
@@ -122,13 +132,19 @@
 | 页脚三钮在四种窗口×两档缩放可见 | `dialog_layout_test` 三钮断言 | 通过 | 套件 PASS |
 | 外观页开关随"应用/确定"生效 | `startup_last_project_test` 真实鼠标点击链路 | 通过 | 套件 PASS |
 | `ui_validate_settings` 口径与保存一致 | `ui_settings_test` 新增越界/model 断言 | 通过 | 套件 PASS |
-| 全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-29） | 通过 | **27 过 0 失败**（基线 26＋新增 options_draft_test） |
-| Windows 7/10/11 草稿管线 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
+| S2 冷启动停独立欢迎窗、无菜单栏 | macOS 实机 `CUI_SCREENSHOT` 冒烟（临时 HOME） | 通过 | `/tmp/fc_s2_welcome.png`：1100×720 欢迎版式 |
+| S2 关闭文件夹回欢迎窗（闭环出口） | macOS 实机 `FC_SMOKE_WORKSPACE`＋`FC_SMOKE_CLOSE_FOLDER` 截图冒烟 | 通过 | `/tmp/fc_s2_backwelcome.png`：回欢迎窗且最近列表含刚关闭目录 |
+| S2 直达工作区阶段主窗无欢迎残留 | macOS 实机 `FC_SMOKE_WORKSPACE` 截图冒烟 | 通过 | `/tmp/fc_s2_main.png`：菜单栏/工具条/状态栏齐全 |
+| S2 欢迎窗内最近行点击开工作区 | `panel_close_id_test` `welcome_mode` 帧真实点击 | 通过 | 套件 PASS |
+| S2 关闭文件夹→回欢迎请求接线 | `workspace_context_menu_test` 右键菜单真实链路 | 通过 | 套件 PASS |
+| S2 欢迎页版式冻结守卫 | `welcome_page_test` 全量几何断言原样通过 | 通过 | 套件 PASS |
+| 全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-29，S2 后重跑） | 通过 | **27 过 0 失败** |
+| Windows 7/10/11 草稿管线与两阶段生命周期 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
 
 ## 遗留问题与下一步
 
-- S1 已落地；下一步按 S2 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
-- 若发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
+- S1、S2 已落地；下一步按 S3 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
+- S2 手工闭环中"新建向导/克隆对话框在欢迎窗内点完进主窗"路径由无头测试覆盖接线、实机点击未逐项复验（版式冻结项除外）；发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
 
 ## 外部参考（如适用）
 
