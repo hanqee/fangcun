@@ -22,6 +22,9 @@
 ## 实施记录
 
 - 2026-12-29：方案定稿。关键发现：`cui_card_opts` 上游已带 `selected`（accent 描边）与 `bg/border_color` 选项，卡片选中态无需 CUI 本地补丁；配色用 `CUI_RGB` 显式色按 `cui_get_theme_mode` 分流浅/深，不改主题 token，欢迎帧外零副作用。版本号经 Makefile `-DFC_VERSION_STRING` 注入（唯一真源仍是 VERSION 文件）。
+- 2026-12-29（第二轮细节修正）：用户比对后指出三处不达标——齿轮位置、文字大小、卡片风格。对 IDEA 参考截图（1994×1624，2x，逻辑 997×812）做像素测量（自写 stdlib PNG 解码脚本），定稿逻辑像素口径：导航列宽 276、导航行高 43、导航文字缩进 30、字号（标题 32／导航·说明·卡片标签 15／品牌 16／版本 13）、卡片 74×74 纯图标＋文字在卡片下缘外（间距 16）、卡片间距约 78、空态块顶部锚定（距内容顶约 141）、配色 #F7F8F9（导航列与卡片底）／#D2DFFB（选中高亮）／#4276E8（图标与选中描边）。
+- 第二轮同时新增 CUI 本地补丁（`/* Fangcun patch */` 标记）：`cui_theme` 增加 `nav_h`/`nav_pad` 两字段（默认 32/10 保持上游行为），`cui_nav_item_ex` 行高与左缩进改读主题字段；欢迎帧内经 `welcome_palette` 覆写为 43/30 并在帧尾还原，深色主题不受影响。字号经主题 `text_body`/显式 `cui_text_opts.size` 控制，未再动 CUI。
+- 用户追加四张参考图（中英文空态、中英文"自定义"页）：后两张确认"自定义"未来要改为切换导航选中态并在右侧内嵌设置页（IDEA 口径）。本轮仍按已确认口径（自定义→直开选项对话框、选中态不变），内嵌设置页列入遗留问题。
 
 ## 验证记录
 
@@ -32,6 +35,9 @@
 | 回归 | `i18n_test`（425 键完整性）、`panel_close_id_test`、`startup_last_project_test`、`workspace_context_menu_test` | 通过 | 四项均 PASS |
 | 全量构建 | `make -j8`（含 `-DFC_VERSION_STRING` 注入） | 通过 | 无警告无错误 |
 | Windows 7 兼容 | 无对应环境 | 未测试 | 待实机验证欢迎窗口 1100×720 与导航交互 |
+| 第二轮：几何与还原断言 | macOS，`tests/welcome_page_test.c` 更新后重跑 | 通过 | PASS：276px 导航列、四导航项行高 43、三张 74×74 纯图标卡片（首卡 #4276E8 描边、标签在卡片下缘外）、齿轮在导航列左下角、单文件行仍不渲染、插件/学习占位与自定义直开对话框不变、欢迎帧后 5 色＋4 字号（text_body/nav_h/nav_pad/radius_surface）原样还原 |
+| 第二轮：回归 | `i18n_test`、`panel_close_id_test`、`startup_last_project_test`、`workspace_context_menu_test`（含 CUI 补丁后全量重编） | 通过 | 四项均 PASS；`make -j8` 无错误 |
+| 第二轮：像素比对 | macOS 实机干净副本截图（2200×1496，2x）与 IDEA 参考同法测量 | 通过 | 导航列 274/276、pill x12 w252 h43.5（参考 x12 w250 h43）、标题 h31.5 顶部 y171.5（参考 h30.5 y169）、卡片 74×73.5 y343（参考 74×74 y344.5）、标签 y437.5（参考 y437.5）、齿轮左 23 下缘留白约 22（参考 26/27）、导航列底与卡片底色实测 #F7F8F9 |
 
 ## 产物清单
 
@@ -40,15 +46,18 @@
 | `src/main.c` | 欢迎页重绘（导航列/空态/占位页）、`app_ui.welcome_nav`、启动窗口几何 | 已验证（macOS） |
 | `src/i18n_keys.inl` / `src/i18n_en.c` | 标题与说明改写、导航与占位新键（末尾追加） | 已验证 |
 | `Makefile` | 注入 `FC_VERSION_STRING` | 已验证 |
-| `tests/welcome_page_test.c` | 新欢迎页几何与交互断言 | 已验证 |
+| `tests/welcome_page_test.c` | 新欢迎页几何与交互断言 | 已验证（macOS） |
+| `third_party/cui/cui.h` / `third_party/cui/cui.c` | Fangcun patch：主题新增 `nav_h`/`nav_pad`，`cui_nav_item_ex` 行高与缩进改读主题字段（默认值不变） | 已验证（macOS，欢迎页与其余界面回归通过） |
 
-## 验证记录
+## 交付提交
 
-| 项目 | 方法与环境 | 结果 | 证据 |
-| --- | --- | --- | --- |
-| （待填） | | | |
+- 首轮（前次会话）：b171dbd `feat(welcome): 欢迎页 1:1 复刻 IDEA 空态布局与配色（0104）`
+- 第二轮：efe8fd5 `feat(cui): 主题新增 nav_h 与 nav_pad 字段支持导航行高缩进可调`；5ecabae `fix(welcome): 第二轮按 IDEA 参考像素测量复刻导航、卡片与齿轮细节`
+- 工作区无未提交的 0104 相关文件。
 
 ## 遗留问题
 
 - Logo 正式素材待用户提供。
 - 两套欢迎页并存（启动窗口 vs 主窗口内嵌）未在本次统一，归 0083；本次保证新视觉两处渲染一致。
+- "自定义"页未来改为 IDEA 口径：切换导航选中态并在右侧内嵌设置页（用户 2026-12-29 追加参考图确认方向），本轮仍为直开选项对话框。
+- Windows 7 实机验证未做（无对应环境）。
