@@ -1,6 +1,7 @@
 /* 0103（0005 §十）：GDB/MI 会话状态机。见 debugger.h 约定说明。
    无 malloc；每 tick 一次 pump 推进；命令按令牌串行发送。 */
 #include "debugger.h"
+#include <ctype.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -11,7 +12,9 @@ enum {
     CMD_EXEC,   /* -exec-run / -exec-continue / -exec-next / -exec-step */
     CMD_FRAMES,
     CMD_LOCALS,
-    CMD_EXIT
+    CMD_EXIT,
+    CMD_VARCREATE,
+    CMD_VARCHILDREN
 };
 
 static int phase_live(fc_debug_phase p) {
@@ -135,6 +138,7 @@ static void dbg_apply_stack(fc_debug_session *s, const fc_mi_record *r,
 static void dbg_apply_vars(fc_debug_session *s, const fc_mi_record *r,
                            const fc_mi_node *vars) {
     s->st.var_count = 0;
+    s->st.varo_count = 0; /* 新一批局部变量：旧 varobj 行全部作废 */
     for (const fc_mi_node *el = fc_mi_first_child(r, vars); el;
          el = fc_mi_next_sibling(r, el)) {
         const fc_mi_node *v = el; /* 元素即 {name=…,value=…,type=…} 元组 */
@@ -144,6 +148,31 @@ static void dbg_apply_vars(fc_debug_session *s, const fc_mi_record *r,
         dbg_field_text(r, v, "type", va->type, sizeof va->type);
         dbg_field_text(r, v, "value", va->value, sizeof va->value);
     }
+}
+
+/* varobj 表按 name 主键 upsert；满表丢弃新行（UI 侧以现有行渲染）。 */
+static fc_debug_varobj *dbg_varo_slot(fc_debug_session *s, const char *name) {
+    for (int i = 0; i < s->st.varo_count; i++)
+        if (!strcmp(s->st.varos[i].name, name)) return &s->st.varos[i];
+    if (s->st.varo_count >= FC_DBG_MAX_VAROS) return NULL;
+    fc_debug_varobj *v = &s->st.varos[s->st.varo_count++];
+    memset(v, 0, sizeof *v);
+    snprintf(v->name, sizeof v->name, "%s", name);
+    v->numchild = -1;
+    return v;
+}
+
+static void dbg_varo_apply(fc_debug_session *s, const fc_mi_record *r,
+                           const fc_mi_node *o) {
+    char name[FC_DBG_VARO_NAME] = "";
+    dbg_field_text(r, o, "name", name, sizeof name);
+    if (!name[0]) return;
+    fc_debug_varobj *v = dbg_varo_slot(s, name);
+    if (!v) return;
+    dbg_field_text(r, o, "type", v->type, sizeof v->type);
+    dbg_field_text(r, o, "value", v->value, sizeof v->value);
+    int nc = fc_mi_number(r, fc_mi_find(r, o, "numchild"), -1);
+    if (nc >= 0) v->numchild = nc;
 }
 
 static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
@@ -187,6 +216,28 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
             } else if (kind == CMD_BREAK && root) {
                 const fc_mi_node *bk = fc_mi_find(r, root, "bkpt");
                 if (bk) dbg_apply_bkpt_tuple(s, r, bk);
+            } else if (kind == CMD_VARCREATE && root) {
+                dbg_varo_apply(s, r, root);
+            } else if (kind == CMD_VARCHILDREN && root) {
+                if (fc_mi_find(r, root, "name")) {
+                    dbg_varo_apply(s, r, root); /* 结果自带父名 */
+                } else {
+                    int nc = fc_mi_number(r, fc_mi_find(r, root, "numchild"),
+                                          -1);
+                    if (nc >= 0 && s->varo_focus[0]) {
+                        fc_debug_varobj *pv =
+                            dbg_varo_slot(s, s->varo_focus);
+                        if (pv) pv->numchild = nc;
+                    }
+                }
+                const fc_mi_node *ch = fc_mi_find(r, root, "children");
+                if (ch) {
+                    for (const fc_mi_node *el = fc_mi_first_child(r, ch); el;
+                         el = fc_mi_next_sibling(r, el)) {
+                        const fc_mi_node *c = fc_mi_find(r, el, "child");
+                        dbg_varo_apply(s, r, c ? c : el);
+                    }
+                }
             }
             return;
         }
@@ -204,6 +255,7 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
                 const fc_mi_node *fr = fc_mi_find(r, root, "frame");
                 s->st.frame_count = 0;
                 s->st.var_count = 0;
+                s->st.varo_count = 0; /* 新停止点：varobj 快照作废 */
                 if (fr) {
                     fc_debug_frame *top = &s->st.frames[0];
                     s->st.frame_count = 1;
@@ -223,6 +275,7 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
                 s->st.phase = FC_DBG_RUNNING;
                 s->st.frame_count = 0;
                 s->st.var_count = 0;
+                s->st.varo_count = 0;
             }
             return;
         }
@@ -407,6 +460,64 @@ fc_result fc_debug_refresh_locals(fc_debug_session *s, int frame) {
              "-stack-list-variables --thread 1 --frame %d --simple-values",
              frame);
     return dbg_enqueue(s, cmd, CMD_LOCALS);
+}
+
+/* varobj 名：字母数字下划线点横杠（子节点形如 "v0._M_impl"）。 */
+static int varo_name_ok(const char *n) {
+    if (!n || !n[0] || strlen(n) >= FC_DBG_VARO_NAME) return 0;
+    for (const char *p = n; *p; p++)
+        if (!isalnum((unsigned char)*p) && *p != '_' && *p != '.' && *p != '-')
+            return 0;
+    return 1;
+}
+
+/* 表达式整体加引号送出，故内容不得含引号/反斜杠/控制字符。 */
+static int varo_exp_ok(const char *e) {
+    if (!e || !e[0]) return 0;
+    for (const char *p = e; *p; p++)
+        if (*p == '"' || *p == '\\' || (unsigned char)*p < 32) return 0;
+    return strlen(e) < FC_DBG_CMD_CAP;
+}
+
+fc_result fc_debug_var_create(fc_debug_session *s, const char *name,
+                              const char *exp) {
+    if (!varo_name_ok(name) || !varo_exp_ok(exp)) return FC_INVALID;
+    char cmd[FC_DBG_CMD_CAP];
+    int l = snprintf(cmd, sizeof cmd, "-var-create %s auto \"%s\"", name, exp);
+    if (l < 0 || l >= (int)sizeof cmd) return FC_TOO_LARGE;
+    return dbg_enqueue(s, cmd, CMD_VARCREATE);
+}
+
+fc_result fc_debug_var_children(fc_debug_session *s, const char *name) {
+    if (!varo_name_ok(name)) return FC_INVALID;
+    char cmd[FC_DBG_CMD_CAP];
+    int l = snprintf(cmd, sizeof cmd, "-var-list-children --all-values %s",
+                     name);
+    if (l < 0 || l >= (int)sizeof cmd) return FC_TOO_LARGE;
+    fc_result r = dbg_enqueue(s, cmd, CMD_VARCHILDREN);
+    if (r == FC_OK)
+        snprintf(s->varo_focus, sizeof s->varo_focus, "%s", name);
+    return r;
+}
+
+fc_result fc_debug_var_delete(fc_debug_session *s, const char *name) {
+    if (!varo_name_ok(name)) return FC_INVALID;
+    char cmd[FC_DBG_CMD_CAP];
+    int l = snprintf(cmd, sizeof cmd, "-var-delete %s", name);
+    if (l < 0 || l >= (int)sizeof cmd) return FC_TOO_LARGE;
+    /* 本地级联：name 自身与 "name." 后代行一并移走，结果不依赖 ^done */
+    size_t nl = strlen(name);
+    int w = 0;
+    for (int i = 0; i < s->st.varo_count; i++) {
+        const char *rn = s->st.varos[i].name;
+        if (strlen(rn) >= nl && !strncmp(rn, name, nl) &&
+            (rn[nl] == '\0' || rn[nl] == '.'))
+            continue;
+        if (w != i) s->st.varos[w] = s->st.varos[i];
+        w++;
+    }
+    s->st.varo_count = w;
+    return dbg_enqueue(s, cmd, CMD_GENERIC);
 }
 
 void fc_debug_terminate(fc_debug_session *s) {

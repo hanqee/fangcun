@@ -1,6 +1,8 @@
 /* 0103：调试会话层行为等价测试——假 gdb（/bin/sh 罐头脚本）驱动，
-   不依赖真 gdb；断言覆盖 READY/断点回填/运行停止/栈与局部表/删除/终止。 */
+   不依赖真 gdb；断言覆盖 READY/断点回填/运行停止/栈与局部表/varobj
+   展开与 stl_render 衔接/删除/终止。 */
 #include "../src/debugger.h"
+#include "../src/stl_render.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +41,21 @@ static const char *FAKE_GDB =
     "      printf '%s^done,variables=[{name=\"i\",numchild=\"0\",type=\"int\","
     "value=\"4\"},{name=\"p\",type=\"int *\",value=\"<unavailable>\"}]"
     "\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-var-create \"*)\n"
+    "      printf '%s^done,name=\"v0\",numchild=\"1\",value=\"{...}\","
+    "type=\"std::vector<int, std::allocator<int> >\"\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-var-list-children --all-values v0\")\n"
+    "      printf '%s^done,numchild=\"1\",children=[child={name=\"v0._M_impl\","
+    "numchild=\"2\",value=\"{...}\",type=\"std::_Vector_impl\"}]\\n(gdb) \\n'"
+    " \"$tok\" ;;\n"
+    "    \"-var-list-children --all-values v0._M_impl\")\n"
+    "      printf '%s^done,numchild=\"2\",children=["
+    "child={name=\"v0._M_impl._M_start\",numchild=\"0\",value="
+    "\"0x555555559000\",type=\"int *\"},"
+    "child={name=\"v0._M_impl._M_finish\",numchild=\"0\",value="
+    "\"0x555555559010\",type=\"int *\"}]\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-var-delete \"*)\n"
+    "      printf '%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
     "    *) printf '%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
     "  esac\n"
     "done\n";
@@ -60,6 +77,13 @@ static const char *FAKE_GDB =
             exit(1);                                             \
         }                                                        \
     } while (0)
+
+static const fc_debug_varobj *varo_get(const fc_debug_session *s,
+                                       const char *name) {
+    for (int i = 0; i < s->st.varo_count; i++)
+        if (!strcmp(s->st.varos[i].name, name)) return &s->st.varos[i];
+    return NULL;
+}
 
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "/tmp";
@@ -109,6 +133,47 @@ int main(int argc, char **argv) {
     assert(!strcmp(s.st.vars[0].name, "i"));
     assert(!strcmp(s.st.vars[0].value, "4"));
     assert(!strcmp(s.st.vars[1].value, "<unavailable>"));
+
+    /* 5b. varobj 展开链：create → 子级 → 叶子 → stl_render 衔接 → 级联删除 */
+    assert(fc_debug_var_create(&s, "v0", "v") == FC_OK);
+    WAIT(&s, varo_get(&s, "v0") != NULL);
+    assert(varo_get(&s, "v0")->numchild == 1);
+    assert(!strcmp(varo_get(&s, "v0")->type,
+                   "std::vector<int, std::allocator<int> >"));
+    assert(fc_debug_var_children(&s, "v0") == FC_OK);
+    WAIT(&s, varo_get(&s, "v0._M_impl") != NULL);
+    assert(!strcmp(varo_get(&s, "v0._M_impl")->value, "{...}"));
+    assert(fc_debug_var_children(&s, "v0._M_impl") == FC_OK);
+    WAIT(&s, varo_get(&s, "v0._M_impl._M_finish") != NULL);
+    assert(varo_get(&s, "v0._M_impl")->numchild == 2); /* 结果无父名走 focus 回填 */
+    assert(!strcmp(varo_get(&s, "v0._M_impl._M_start")->value, "0x555555559000"));
+
+    /* §十一衔接：把 varobj 表行直接喂渲染层，得到伪数组表达式 */
+    fc_stl_member rows[2];
+    const fc_debug_varobj *a = varo_get(&s, "v0._M_impl._M_start");
+    const fc_debug_varobj *b = varo_get(&s, "v0._M_impl._M_finish");
+    snprintf(rows[0].name, sizeof rows[0].name, "%s", a->name);
+    snprintf(rows[0].value, sizeof rows[0].value, "%s", a->value);
+    snprintf(rows[1].name, sizeof rows[1].name, "%s", b->name);
+    snprintf(rows[1].value, sizeof rows[1].value, "%s", b->value);
+    fc_stl_view view;
+    assert(fc_stl_render(varo_get(&s, "v0")->type, rows, 2, 4, &view) == FC_OK);
+    assert(view.kind == FC_STL_VECTOR && view.ok == 1 && view.count == 4);
+    assert(!strcmp(view.summary, "size=4"));
+    assert(!strcmp(view.expr, "*(int*)0x555555559000 @ 4"));
+
+    /* 伪数组可再作为 varobj 送出（表达式字符集校验通过、入队成功）。
+       假 gdb 对任何 -var-create 都回显 v0 行，故以队列排空为完成判据。 */
+    assert(fc_debug_var_create(&s, "va", view.expr) == FC_OK);
+    WAIT(&s, s.out_token == -1 && s.q_len == 0);
+
+    assert(fc_debug_var_delete(&s, "v0") == FC_OK);
+    assert(s.st.varo_count == 0); /* 后代行级联移除 */
+
+    /* 非法参数：名含空白／表达式含引号 */
+    assert(fc_debug_var_create(&s, "a b", "v") == FC_INVALID);
+    assert(fc_debug_var_create(&s, "a", "v\"x") == FC_INVALID);
+    assert(fc_debug_var_children(&s, "") == FC_INVALID);
 
     /* 6. 删除断点：通知驱动移除 */
     assert(fc_debug_delete_breakpoint(&s, "t.c", 7) == FC_OK);

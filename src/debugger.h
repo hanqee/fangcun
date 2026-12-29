@@ -24,6 +24,10 @@ typedef enum {
 #define FC_DBG_MAX_BKPTS 64
 #define FC_DBG_MAX_FRAMES 64
 #define FC_DBG_MAX_VARS 64
+#define FC_DBG_MAX_VAROS 48
+#define FC_DBG_VARO_NAME 96
+#define FC_DBG_VARO_TYPE 96
+#define FC_DBG_VARO_VAL 160
 #define FC_DBG_CMDQ 16
 #define FC_DBG_CMD_CAP 192
 #define FC_DBG_CONSOLE_CAP 2048
@@ -48,6 +52,15 @@ typedef struct {
     char value[256];
 } fc_debug_var;
 
+/* varobj 行（§十一子节点展开的底座）：-var-create/-var-list-children
+   的结果按 name 主键入表；停止/刷新局部表/恢复运行时整表作废。 */
+typedef struct {
+    char name[FC_DBG_VARO_NAME]; /* varobj 名，如 "loc0._M_impl._M_start" */
+    char type[FC_DBG_VARO_TYPE];
+    char value[FC_DBG_VARO_VAL];
+    int numchild;                /* -1＝gdb 未给出 */
+} fc_debug_varobj;
+
 typedef struct {
     fc_debug_phase phase;
     char error_msg[256];   /* 最近一次 ^error 或启动失败说明 */
@@ -59,6 +72,8 @@ typedef struct {
     int frame_count;
     fc_debug_var vars[FC_DBG_MAX_VARS];
     int var_count;         /* 0＝未拉取或空作用域 */
+    fc_debug_varobj varos[FC_DBG_MAX_VAROS];
+    int varo_count;
     char console[FC_DBG_CONSOLE_CAP]; /* ~/@ 流合并缓冲，溢出丢最旧 */
     int console_len;
 } fc_debug_state;
@@ -82,6 +97,7 @@ typedef struct {
     int out_kind;
     int next_token;
     int killed;            /* 已请求终止 */
+    char varo_focus[FC_DBG_VARO_NAME]; /* 最近一次 children 命令的父名（回填 numchild 用） */
 } fc_debug_session;
 
 /* spawn `gdb --interpreter=mi2 -q [exe]`。gdb 缺失/起不来返回 FC_TOOL_MISSING
@@ -105,6 +121,17 @@ fc_result fc_debug_step_over(fc_debug_session *s);
 fc_result fc_debug_step_into(fc_debug_session *s);
 fc_result fc_debug_refresh_stack(fc_debug_session *s);
 fc_result fc_debug_refresh_locals(fc_debug_session *s, int frame);
+
+/* varobj 命令（供 stl_render 取成员行与挂伪数组表达式）：
+   var_create 以固定 name 建对象、exp 为求值表达式（伪数组
+   "*(T*)0x.. @ n" 由调用方拼好）；var_children 拉直接子节点入表；
+   var_delete 本地连同 "name." 前缀的后代行一起删。name/exp 含空白、
+   引号等 MI 特殊字符返回 FC_INVALID（表达式整体加引号送出）。
+   结果回填与 -var-list-children 的子行都进 st.varos。 */
+fc_result fc_debug_var_create(fc_debug_session *s, const char *name,
+                              const char *exp);
+fc_result fc_debug_var_children(fc_debug_session *s, const char *name);
+fc_result fc_debug_var_delete(fc_debug_session *s, const char *name);
 
 /* 请求退出：写 `-gdb-exit`；若会话已死或队列不可用则直接杀进程组。 */
 void fc_debug_terminate(fc_debug_session *s);
