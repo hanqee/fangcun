@@ -577,6 +577,7 @@ typedef struct cui_theme {
     float radius_surface;   /* cards, dialogs                 (default 18) */
 
     float control_sm, control_md, control_lg;   /* control heights (30/36/44) */
+    float nav_h, nav_pad;     /* Fangcun patch: sidebar nav item height / leading text inset (default 32/10) */
     float text_xs, text_sm, text_body, text_lg; /* 11/12/13/15 */
     float heading[4];                           /* h1..h4: 36/28/22/17 */
 

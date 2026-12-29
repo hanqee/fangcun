@@ -9259,8 +9259,8 @@ bool cui_nav_item_ex(cui_ctx *ui, const char *label, const cui_nav_opts *o) {
     }
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 10;
-    n->h = CUI_PX(32);
-    n->pad[1] = 10; n->pad[3] = 10;
+    n->h = CUI_PX(ui->theme.nav_h > 0 ? ui->theme.nav_h : 32);   /* Fangcun patch: nav_h */
+    n->pad[1] = ui->theme.nav_pad > 0 ? ui->theme.nav_pad : 10; n->pad[3] = 10;   /* Fangcun patch: nav_pad */
     n->w = CUI_FILL;
     n->self_align = CUI_ALIGN_STRETCH;
     n->radius = CUI_CORNERS(CUI__R_ITEM(ui));
@@ -67565,6 +67565,7 @@ void cui__theme_build(cui_theme *t, cui_theme_mode mode, cui_accent accent) {
     t->control_sm = 30;
     t->control_md = 36;
     t->control_lg = 44;
+    t->nav_h = 32; t->nav_pad = 10;   /* Fangcun patch */
     t->text_xs = 11;
     t->text_sm = 12;
     t->text_body = 13;
