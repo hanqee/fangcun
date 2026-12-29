@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：S1、S2 已完成（2026-12-29）；S3–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
+状态：S1、S2、S3 已完成（2026-12-29）；S4–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
 
 ## 决策记录
 
@@ -104,6 +104,18 @@
 - "关闭文件夹"＝`close_folder()` 置 `session.back_to_welcome`，主循环帧后检测、销毁主窗、重入欢迎窗；状态复位仍走 `close_folder` 单入口。
 - 测试适配（版式冻结断言未动）：`welcome_page_test` 帧泵整体切 `draw_welcome_frame`；`panel_close_id_test` 帧内加 `welcome_mode` 分发；`startup_last_project_test` 删 `welcome_page` 标志断言 3 行；`workspace_context_menu_test` 关闭文件夹后改断 `back_to_welcome`＋手动一帧欢迎回调验证标题。
 
+### S3 顶层菜单重排（2026-12-29 完成）
+
+- `draw_menubar` 重排为 文件／编辑／视图／运行／Git／工具／帮助 七个顶层菜单；"窗口"菜单删除（标签切换项并入视图），`UI_WINDOW_MENU`、`UI_EXECUTE_MENU` 两键拆除（未用键删除，非改值）。
+- 新增"编辑"菜单：撤销/重做/剪切/复制/粘贴/粘贴为纯文本/全选/查找，全部经 `perform_action` 挂起 `ui.edit_cmd`/`ui.edit_find`、由 `draw_editor` 在编辑器 id 作用域内回投消费，与右键菜单同路径；撤销/重做禁用态取上一帧 `cui_code_editor_can_undo/redo` 快照（`ui.editor_can_undo/redo`）。新增 `FC_ACTION_EDIT_*` 八个枚举与 `FC_ACTION_TOGGLE_AGENT`。
+- Git 六项自"工具"菜单平移为顶层，禁用/选中条件原样保留；"工具"只剩选项。
+- 重复项归一：关标签/关全部仅存于文件菜单；"显示输出/隐藏输出"合并为运行菜单单切换项（`FC_ACTION_TOGGLE_OUTPUT`），`FC_ACTION_SHOW_OUTPUT/HIDE_OUTPUT` 死动作连同 perform_action 分支删除（`UI_SHOW_OUTPUT/UI_HIDE_OUTPUT` 键保留作动态标签）。
+- 文件菜单补"最近打开"区：禁用表头＋空列表占位＋全路径直开（`open_workspace` 单入口）；菜单项无 tooltip 能力，故用全路径行保证可辨。**"另存为"未做**：键表无此键且方寸C 已定不支持另存为（功能边界），跳过留痕。
+- 文案平台化：`Ctrl PageUp/Down` 改走 `build_action_hints` 主修饰键分支（`hint_tab_next/prev`）；键位同步改 `CUI_MOD_PRIMARY`（翻页组合无系统冲突；`Ctrl Tab` 因 Cmd+Tab 系统切换器保留 Ctrl）。
+- 旁路收编：工具栏输出钮改帧内局部镜像 `toggle` 显示＋点击回投 `FC_ACTION_TOGGLE_OUTPUT`；左侧窄条四钮（项目面板/Git面板/Git历史/Agent）全部改经 `perform_action`。
+- 双路径抽测 8 项留痕（菜单点击与键盘均汇入 `perform_action` 同一 `fc_action`，键盘侧由 `shortcuts_test` 断键→动作，菜单侧由 `menus_rework_test` 断点击→状态变化）：①新建C `Cmd N`↔文件→新建C文件 ②打开文件 `Cmd O`↔文件→打开文件 ③保存 `Cmd S`↔文件→保存 ④关标签 `Cmd W`↔文件→关闭标签 ⑤输出 `Cmd J`↔运行→显示/隐藏输出（兼工具栏钮） ⑥编译 `F9`↔运行→编译 ⑦构建运行 `F5`↔运行→构建并运行 ⑧下一标签 `Cmd Tab`/`Cmd PageDown`↔视图→下一标签。
+- 新增 `tests/menus_rework_test.c`（A 顶层结构七菜单横排且"窗口"消失、B 编辑菜单条目与禁用项点击无效、C 全选→剪切→撤销全链路回投、D 查找标志、E 输出单切换项标签翻转、F Git 顶层禁用态、G 工具瘦身、H 视图承接标签切换与 Cmd 文案、I 文件最近项目区）；`shortcuts_test` 翻页两例行改 `CUI_MOD_PRIMARY`；`i18n_test`/`ui_settings_test` 的 `UI_EXECUTE_MENU`"执行"断言改 `UI_RUN_MENU`"运行"（前者补 en "Run"）。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
@@ -119,6 +131,11 @@
 | tests/ui_settings_test.c | 补 `ui_validate_settings` 用例 | 绿 |
 | tests/workspace_tabs_test.c | 散草稿字段迁移至 draft | 绿 |
 | .temp/run_tests2.sh | 用例清单纳入 options_draft_test | 已改（.temp 不入库） |
+| src/main.c | S3：`draw_menubar` 七菜单重排、编辑菜单延后命令回投、Git 顶层化、输出单切换、最近项目区、窄条四钮与工具栏输出钮收编 | 已验证（套件） |
+| src/shortcuts.h / shortcuts.c | S3：`FC_ACTION_EDIT_*`＋`FC_ACTION_TOGGLE_AGENT` 枚举；删 SHOW/HIDE 死动作；翻页键改主修饰键 | 已验证（shortcuts_test） |
+| src/i18n_keys.inl / i18n_en.c | S3：删 `UI_EXECUTE_MENU`/`UI_WINDOW_MENU`，追加 `UI_EDIT_MENU`/`UI_RUN_MENU`/`UI_GIT_MENU` | 已验证（i18n_test） |
+| tests/menus_rework_test.c | S3 菜单重排无头回归（九段） | 绿 |
+| tests/shortcuts_test.c / i18n_test.c / ui_settings_test.c | S3 断言适配 | 绿 |
 
 ## 验证结果
 
@@ -139,12 +156,20 @@
 | S2 关闭文件夹→回欢迎请求接线 | `workspace_context_menu_test` 右键菜单真实链路 | 通过 | 套件 PASS |
 | S2 欢迎页版式冻结守卫 | `welcome_page_test` 全量几何断言原样通过 | 通过 | 套件 PASS |
 | 全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-29，S2 后重跑） | 通过 | **27 过 0 失败** |
+| S3 七顶层菜单结构与编辑菜单回投链路 | macOS 无头：`menus_rework_test` 九段真实鼠标点击注入 | 通过 | 套件 PASS |
+| S3 菜单点击与快捷键双路径等价 8 项 | `shortcuts_test`（键→动作）＋`menus_rework_test`（菜单→状态）＋`perform_action` 单入口 | 通过 | 见 S3 实施记录留痕清单 |
+| S3 主窗菜单栏实机截图 | macOS 应用内 `CUI_SCREENSHOT` 钩子（临时 HOME，英文界面） | 通过 | `/tmp/fc_s3_menubar.png`：File/Edit/View/Run/Git/Tools/Help 七项、无 Window |
+| S3 系统级 `screencapture` 复验 | 本机屏幕锁定期间 `screencapture` 报 could not create image from display | 未执行（受阻） | 已由应用内截图替代；解锁后可补 |
 | Windows 7/10/11 草稿管线与两阶段生命周期 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
+| Windows 7/10/11 菜单重排与翻页键位 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
+| S3 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-29，含新增 menus_rework_test） | 通过 | **28 过 0 失败** |
 
 ## 遗留问题与下一步
 
-- S1、S2 已落地；下一步按 S3 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
+- S1、S2、S3 已落地；下一步按 S4 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
 - S2 手工闭环中"新建向导/克隆对话框在欢迎窗内点完进主窗"路径由无头测试覆盖接线、实机点击未逐项复验（版式冻结项除外）；发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
+- S3 已知边界：菜单项无 tooltip，最近项目以全路径行呈现；"另存为"因功能边界不做；编辑器撤销/重做禁用态取上一帧快照，首帧菜单若被立即点击可能偏差一帧（与右键菜单既有行为一致）。
+- S3 的 `screencapture` 系统级截图在本机锁屏期间不可用，实机复验以应用内 `CUI_SCREENSHOT` 为准；中文界面菜单截图待屏幕可用时补。
 
 ## 外部参考（如适用）
 
