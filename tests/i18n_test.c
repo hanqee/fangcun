@@ -43,7 +43,8 @@ int main(void) {
     /* 2. 迁移后语义与旧表一致（抽查原位置数组的对应值） */
     assert(!strcmp(ui_text(UI_ZH_CN, UI_FILE), "文件"));
     assert(!strcmp(ui_text(UI_EN, UI_FILE), "File"));
-    assert(!strcmp(ui_text(UI_ZH_CN, UI_EXECUTE_MENU), "执行"));
+    assert(!strcmp(ui_text(UI_ZH_CN, UI_RUN_MENU), "运行"));
+    assert(!strcmp(ui_text(UI_EN, UI_RUN_MENU), "Run"));
     assert(!strcmp(ui_text(UI_EN, UI_TOOLS_MENU), "Tools"));
     assert(!strcmp(ui_text(UI_ZH_CN, UI_COMPILER_DIR), "编译器目录"));
     assert(!strcmp(ui_text(UI_EN, UI_GIT_AUTO_HINT),

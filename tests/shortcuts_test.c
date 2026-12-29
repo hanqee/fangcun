@@ -40,8 +40,9 @@ int main(void) {
         { CUI_KEY_0, CUI_MOD_PRIMARY, FC_ACTION_ZOOM_RESET },
         { CUI_KEY_TAB, CUI_MOD_CTRL, FC_ACTION_TAB_NEXT },
         { CUI_KEY_TAB, CUI_MOD_CTRL | CUI_MOD_SHIFT, FC_ACTION_TAB_PREV },
-        { CUI_KEY_PAGE_DOWN, CUI_MOD_CTRL, FC_ACTION_TAB_NEXT },
-        { CUI_KEY_PAGE_UP, CUI_MOD_CTRL, FC_ACTION_TAB_PREV }
+        /* 0083 S3：翻页组合跟随平台主修饰键 */
+        { CUI_KEY_PAGE_DOWN, CUI_MOD_PRIMARY, FC_ACTION_TAB_NEXT },
+        { CUI_KEY_PAGE_UP, CUI_MOD_PRIMARY, FC_ACTION_TAB_PREV }
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         assert(press(ui, &state, cases[i].key, cases[i].mods, false) == cases[i].action);

@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(ui_result_text(UI_EN, FC_COMPILE_FAILED), "Compilation or linking failed; program not run"));
     assert(!strcmp(ui_result_text(UI_ZH_CN, FC_CMAKE_MISSING), "未找到 CMake；请在 工具 → 选项 中配置路径"));
     assert(!strcmp(ui_result_text(UI_EN, FC_CMAKE_MISSING), "CMake missing; configure its path in Tools > Options"));
-    assert(!strcmp(ui_text(UI_ZH_CN, UI_EXECUTE_MENU), "执行"));
+    assert(!strcmp(ui_text(UI_ZH_CN, UI_RUN_MENU), "运行"));
     assert(!strcmp(ui_text(UI_EN, UI_TOOLS_MENU), "Tools"));
     assert(!strcmp(ui_text(UI_ZH_CN, UI_COMPILE), "编译"));
     assert(!strcmp(ui_text(UI_EN, UI_CLOSE_ALL_MENU), "Close All Tabs"));
