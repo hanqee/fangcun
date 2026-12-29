@@ -93,6 +93,7 @@
   - `tests/debug_ui_test.c`：假 gdb 增 map 局部 `m`、`nb*` 平名回表（四地址树）、`_M_header` 叶子行、按 dv 编号记录 kind（vector/map/pair）分表输出；新断言覆盖 STAGED 不预挂、点开后中序 `[0][1][2]`、[1] 点开经值域 varobj 出 first/second。首跑暴露三处假脚本缺陷（响应行尾引号缺失、pair 模式引号交替错配、无 `_M_header` 分支致急展开递归歧途）逐一修正后通过。
   - 已知名令冗余：CHILDREN 形态（pair）BFS 列根后 `expand_render` 会再列一次同 dv，一次额外往返，语义无害。
   - 验证：stl_render_test／debug_ui_test 单跑通过；全量回归 `.temp/run_tests2.sh` **26 PASS / 0 FAIL**（macOS，假 gdb 驱动）。真 gdb 与 Win7 行为未测，随 VM 批次。
+  - 提交与推送：按 `feat(stl_render)`／`feat(debug_ui)`／`fix(process)`／`docs(tasks)` 四组提交（`3eed8f0`、`aa323f9`、`5a1bddb`、`dd122b7`），2026-12-29 三端 `main` 均快进 `4de5508..dd122b7` 成功（origin／gitee／gitcode）。
 
 - UI 批已落地（第三批）：变量视图/调用栈/断点标记经 debug_ui 消费 fc_debug_state 与 stl_render；界面渲染效果与真 gdb 联调待 VM 批次。
 - map/set 已走红黑树中序展开（第四批 P-b 首段，用户点开触发）；unordered 家族回落原始成员视图；伪数组元素名若为 gdb 方括号形态（`va1.[0]`）已兼容，其他方言形态未测。
