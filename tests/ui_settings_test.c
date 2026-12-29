@@ -183,6 +183,22 @@ int main(int argc, char **argv) {
         assert(!ui_save_settings(path, zoom_bad));
     }
     assert(!ui_save_settings(path, (ui_settings){ .theme = (ui_theme)9 }));
+    /* 0083 S1：范围预检独立可测，与 ui_save_settings 的拒绝口径一致。 */
+    ui_settings valid = ui_default_settings();
+    assert(ui_validate_settings(&valid));
+    {
+        ui_settings tab_bad = ui_default_settings();
+        tab_bad.tab_size = 0;
+        assert(!ui_validate_settings(&tab_bad));
+        ui_settings model_bad = ui_default_settings();
+        model_bad.model_count = 1;
+        model_bad.default_model = 0;
+        assert(!ui_validate_settings(&model_bad)); /* provider=NONE 非法 */
+        model_bad.models[0].provider = FC_AGENT_OPENAI;
+        assert(ui_validate_settings(&model_bad));
+        model_bad.default_model = 1;
+        assert(!ui_validate_settings(&model_bad)); /* 默认项越出列表 */
+    }
     /* JSON escapes newlines, so they round-trip instead of being refused. */
     ui_settings evil = ui_default_settings();
     snprintf(evil.generator, sizeof evil.generator, "Ninja\n0 0");

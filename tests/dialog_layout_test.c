@@ -95,9 +95,12 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     int interactive_bad = 0, body_scrolls = 0, footer_ok = 0;
     int opened_suite_popup = 0;
     const char *cancel = fc_text(UI_CANCEL);
-    /* The new page footer offers 创建, the options pages offer 应用. */
-    const char *confirm = fc_text(kind >= 0 ? UI_CREATE : UI_COMPILER_APPLY);
-    float cancel_bottom = 0, confirm_bottom = 0;
+    /* 0083 S1：新建页页脚仍是 取消／创建；选项页改为 IDEA 三钮
+       取消／应用／确定，三颗都必须在面板内可见。 */
+    const char *confirm = fc_text(kind >= 0 ? UI_CREATE : UI_COMPILER_OK);
+    const char *apply = fc_text(UI_COMPILER_APPLY);
+    int footer_need = kind >= 0 ? 3 : 7;
+    float cancel_bottom = 0, apply_bottom = 0, confirm_bottom = 0;
     float clip_excess = 0;
     int panel = -1, scroll_col = -1;
     for (int frame = 0; frame < 6; frame++) {
@@ -156,6 +159,7 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         }
         if (n->text && !strcmp(n->text, cancel)) { cancel_bottom = n->rect.y + n->rect.h; footer_ok |= 1; }
         if (n->text && !strcmp(n->text, confirm)) { confirm_bottom = n->rect.y + n->rect.h; footer_ok |= 2; }
+        if (kind < 0 && n->text && !strcmp(n->text, apply)) { apply_bottom = n->rect.y + n->rect.h; footer_ok |= 4; }
     }
     /* A vertical scroll area cannot fix horizontal overflow: its own bounds
        and un-clipped controls must remain within the actual dialog panel. */
@@ -208,8 +212,9 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         } else interactive_bad++;
     }
     /* The footer must exist and sit fully inside the viewport. */
-    if (footer_ok != 3) interactive_bad++;
-    else if (cancel_bottom > vh + 0.5f || confirm_bottom > vh + 0.5f) interactive_bad++;
+    if ((footer_ok & footer_need) != footer_need) interactive_bad++;
+    else if (cancel_bottom > vh + 0.5f || apply_bottom > vh + 0.5f ||
+             confirm_bottom > vh + 0.5f) interactive_bad++;
     assert(body_scrolls == 1);       /* exactly one adaptive body column */
     if (panel >= 0) {
         cui_node *pn = &ui->nodes[panel];
@@ -218,8 +223,10 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
                    kind, zoom, vw, vh, pn->rect.h, vh - 48);
             interactive_bad++;
         }
-        if (footer_ok == 3 && (cancel_bottom > pn->rect.y + pn->rect.h + 0.5f ||
-                               confirm_bottom > pn->rect.y + pn->rect.h + 0.5f)) {
+        if ((footer_ok & footer_need) == footer_need &&
+            (cancel_bottom > pn->rect.y + pn->rect.h + 0.5f ||
+             apply_bottom > pn->rect.y + pn->rect.h + 0.5f ||
+             confirm_bottom > pn->rect.y + pn->rect.h + 0.5f)) {
             printf("kind=%d zoom=%d window %.0fx%.0f: footer past panel edge\n", kind, zoom, vw, vh);
             interactive_bad++;
         }

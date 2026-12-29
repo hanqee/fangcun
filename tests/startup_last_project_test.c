@@ -149,6 +149,7 @@ int main(int argc, char **argv) {
     state.ui.welcome_page = true;
     state.dlg.open[FC_DIALOG_OPTIONS] = true;
     state.dlg.options_page = 0;
+    state.dlg.draft = state.prefs.preferences; /* open_options 的整表快照等价 */
     assert(ui_save_settings(cfg, state.prefs.preferences));
 
     cui_ctx_desc d = {0};
@@ -162,16 +163,27 @@ int main(int argc, char **argv) {
     assert(section.w > 0 && section.h > 0 && sw.w > 0 && sw.h > 0);
     assert(sw.y >= section.y && sw.y - section.y < 60.0f); /* 开关位于“启动”分段下 */
 
+    /* 0083 S1 草稿式：点开关只动草稿，prefs 与文件都不回写 */
     click_rect(sw);
-    assert(state.prefs.preferences.open_last_project == 0);
+    assert(state.dlg.draft.open_last_project == 0);
+    assert(state.prefs.preferences.open_last_project == 1);
     ui_settings loaded;
-    assert(ui_load_settings(cfg, &loaded) && loaded.open_last_project == 0);
+    assert(ui_load_settings(cfg, &loaded) && loaded.open_last_project == 1);
 
+    /* “应用”＝回写＋落盘一次，窗口保持打开 */
+    click_rect(label_rect(T(&state, UI_COMPILER_APPLY)));
+    assert(state.prefs.preferences.open_last_project == 0);
+    assert(ui_load_settings(cfg, &loaded) && loaded.open_last_project == 0);
+    assert(state.dlg.open[FC_DIALOG_OPTIONS]);
+
+    /* 再拨回开关，“确定”＝应用成功才关窗 */
     click_rect(label_rect(T(&state, UI_OPEN_LAST_PROJECT)));
+    click_rect(label_rect(T(&state, UI_COMPILER_OK)));
+    assert(!state.dlg.open[FC_DIALOG_OPTIONS]);
     assert(state.prefs.preferences.open_last_project == 1);
     assert(ui_load_settings(cfg, &loaded) && loaded.open_last_project == 1);
 
     cui_destroy(ui);
-    puts("PASS: startup opens last existing project and restores workspace state, falls back on disabled/missing/non-directory, and options switch toggles and persists");
+    puts("PASS: startup opens last existing project and restores workspace state, falls back on disabled/missing/non-directory, and options draft toggles apply/OK with cancel-safe persistence");
     return 0;
 }

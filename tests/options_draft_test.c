@@ -1,0 +1,136 @@
+/* 0083 S1 选项对话框草稿管线 headless 回归：
+   1) 取消＝零回写：草稿改动不落 prefs、不落盘；
+   2) 应用＝校验通过后整表回写并落盘一次，窗口保持打开；
+   3) 模型未变更＝不触发 Agent 重建（哨兵指针原样保留）；
+   4) 校验失败＝提示且不回写；
+   5) 模型真实变更且会话在跑＝应用被重建确认挂起；无会话＝直接提交；
+   6) 确定＝提交成功才关窗。
+   编译（macOS，先 make 出对象；自带 CUI_NO_APP 打桩，故不得链 build/cui.o）：
+   见 .temp/run_tests2.sh 的 NO_CUI 分支。
+   运行：build/t_options_draft_test <临时目录> */
+#define CUI_NO_APP
+#include "../third_party/cui/cui.c"
+cui_app *cui_app_create(const cui_app_desc *d) { (void)d; return NULL; }
+void cui_app_destroy(cui_app *a) { (void)a; }
+bool cui_app_file_dialog(cui_app *a, const cui_file_dialog_opts *o, char *p, size_t c) { (void)a; (void)o; (void)p; (void)c; return false; }
+void cui_app_follow_system_theme(cui_app *a, bool f) { (void)a; (void)f; }
+bool cui_app_frame(cui_app *a) { (void)a; return true; }
+void cui_app_quit(cui_app *a) { (void)a; }
+void cui_app_set_frame_callback(cui_app *a, void (*fn)(cui_ctx *, void *), void *d) { (void)a; (void)fn; (void)d; }
+void cui_app_set_title(cui_app *a, const char *t) { (void)a; (void)t; }
+cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
+#define main fangcun_app_main
+#include "../src/main.c"
+#undef main
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* 哨兵：非 NULL 即“有活会话”。模型未变更路径必须不碰它；模型变更且要提交时
+   先清 NULL，避免对假指针调 fc_agent_destroy。 */
+#define AGENT_SENTINEL ((fc_agent_session *)(uintptr_t)0xBADF00D)
+
+int main(int argc, char **argv) {
+    assert(argc > 1);
+    char cfg[FC_PATH_CAP];
+    snprintf(cfg, sizeof cfg, "%s/ui-settings.json", argv[1]);
+    remove(cfg);
+
+    cui_ctx_desc desc;
+    memset(&desc, 0, sizeof desc);
+    cui_ctx *ui = cui_create(&desc);
+    assert(ui);
+    cui_set_viewport(ui, 1200, 780, 1.0f);
+
+    memset(&state, 0, sizeof state);
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    /* 预置探测结果，令 open_options 跳过真实工具链重扫（环境无关）。 */
+    strcpy(state.session.toolchains.kits[0].cc, "/usr/bin/cc");
+    strcpy(state.session.toolchains.kits[0].cxx, "/usr/bin/c++");
+    strcpy(state.session.toolchains.kits[0].version, "stub 1.0");
+    strcpy(state.session.toolchains.cmake, "/usr/bin/cmake");
+    state.session.toolchains.count = 1;
+    snprintf(state.prefs.preferences_path, sizeof state.prefs.preferences_path, "%s", cfg);
+    state.prefs.preferences_ready = true;
+    ui_settings baseline = state.prefs.preferences;
+
+    /* 1) 取消零回写 */
+    open_options(&state);
+    state.dlg.draft.tab_size = 2;
+    snprintf(state.dlg.draft.generator, sizeof state.dlg.draft.generator, "%s", "Ninja");
+    snprintf(state.dlg.draft.git_path, sizeof state.dlg.draft.git_path, "%s", "/usr/bin/git");
+    options_cancel(&state);
+    assert(!state.dlg.open[FC_DIALOG_OPTIONS]);
+    assert(state.prefs.preferences.tab_size == baseline.tab_size);
+    assert(state.prefs.preferences.generator[0] == 0);
+    assert(state.prefs.preferences.git_path[0] == 0);
+    ui_settings disk;
+    assert(!ui_load_settings(cfg, &disk));   /* 取消不得落盘 */
+
+    /* 2+3+6) 应用回写落盘、Agent 哨兵不碰、确定才关窗 */
+    open_options(&state);
+    state.dlg.draft.tab_size = 2;
+    snprintf(state.dlg.draft.generator, sizeof state.dlg.draft.generator, "%s", "Ninja");
+    state.agent.agent = AGENT_SENTINEL;
+    options_apply(&state, ui, false);
+    assert(state.dlg.open[FC_DIALOG_OPTIONS]);        /* “应用”不关窗 */
+    assert(state.prefs.preferences.tab_size == 2);
+    assert(!strcmp(state.prefs.preferences.generator, "Ninja"));
+    assert(state.agent.agent == AGENT_SENTINEL);      /* 模型未变不重建 */
+    assert(ui_load_settings(cfg, &disk) && disk.tab_size == 2);
+    assert(!strcmp(disk.generator, "Ninja"));
+    options_apply(&state, ui, true);                  /* 无改动再点“确定” */
+    assert(!state.dlg.open[FC_DIALOG_OPTIONS]);       /* 提交成功才关窗 */
+    assert(state.agent.agent == AGENT_SENTINEL);
+
+    /* 4) 校验失败＝零回写、保持开窗 */
+    open_options(&state);
+    state.dlg.draft.tab_size = 99;                    /* 越界，触发预检失败 */
+    state.prefs.preferences.tab_size = 3;             /* 失败后必须保持此值 */
+    options_apply(&state, ui, true);
+    assert(state.dlg.open[FC_DIALOG_OPTIONS]);
+    assert(state.dlg.open[FC_DIALOG_AGENT_REBUILD] == false);
+    assert(state.prefs.preferences.tab_size == 3);
+
+    /* 5) 模型变更：有活会话＝确认挂起，取消确认则草稿保留、prefs 不动 */
+    state.prefs.preferences.model_count = 0;
+    state.prefs.preferences.default_model = -1;
+    open_options(&state);
+    state.dlg.draft.model_count = 1;
+    state.dlg.draft.default_model = 0;
+    fc_model *m = &state.dlg.draft.models[0];
+    snprintf(m->name, sizeof m->name, "%s", "t-model");
+    m->provider = FC_AGENT_OPENAI;
+    snprintf(m->base_url, sizeof m->base_url, "%s", "https://api.invalid.test/v1");
+    snprintf(m->api_key, sizeof m->api_key, "%s", "k");
+    snprintf(m->model, sizeof m->model, "%s", "gpt-test");
+    state.agent.agent = AGENT_SENTINEL;
+    options_apply(&state, ui, true);
+    assert(state.dlg.open[FC_DIALOG_AGENT_REBUILD]);  /* 先弹重建确认 */
+    assert(state.dlg.options_pending_close);          /* “确定”路径：确认后顺带关窗 */
+    assert(state.prefs.preferences.model_count == 0); /* 提交被挂起 */
+    /* 确认框“取消”＝中止本次应用，选项窗与草稿保留 */
+    state.dlg.open[FC_DIALOG_AGENT_REBUILD] = false;
+    state.dlg.options_pending_close = false;
+    assert(state.dlg.open[FC_DIALOG_OPTIONS]);
+    assert(state.dlg.draft.model_count == 1);
+    assert(state.agent.agent == AGENT_SENTINEL);
+    /* 确认时假哨兵会喂给 fc_agent_destroy；按对话框语义（fc_agent_destroy
+       后重建），测试以 NULL 会话验证“确定”续做提交。 */
+    state.agent.agent = NULL;
+    options_commit(&state, ui, true);
+    assert(state.prefs.preferences.model_count == 1);
+    assert(!strcmp(state.prefs.preferences.models[0].name, "t-model"));
+    assert(!state.dlg.open[FC_DIALOG_OPTIONS]);
+    assert(ui_load_settings(cfg, &disk) && disk.model_count == 1);
+    assert(disk.default_model == 0);
+
+    puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes");
+    cui_destroy(ui);
+    return 0;
+}

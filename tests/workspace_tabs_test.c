@@ -235,12 +235,17 @@ int main(int argc, char **argv) {
     strcpy(o->session.toolchains.kits[0].cxx, "/usr/bin/clang++");
     strcpy(o->session.toolchains.cmake, "/opt/homebrew/bin/cmake");
     o->session.toolchains.count = 1;
+    /* 0083 S1：下拉索引判定改读草稿（open_options 打开时整表快照）。
+       这里直接复刻"快照＋同步"两步，验证 prefs→draft→choice 贯通。 */
+    o->dlg.draft = o->prefs.preferences;
     sync_dialog_choices(o);
     assert(o->dlg.dialog_cmake_choice == 0); /* 未配置 = 自动 */
     strcpy(o->prefs.preferences.cmake_path, "/usr/local/bin/cmake");
+    o->dlg.draft = o->prefs.preferences;
     sync_dialog_choices(o);
     assert(o->dlg.dialog_cmake_choice == 2); /* manual is the last item */
     strcpy(o->prefs.preferences.cmake_path, "/opt/homebrew/bin/cmake");
+    o->dlg.draft = o->prefs.preferences;
     sync_dialog_choices(o);
     assert(o->dlg.dialog_cmake_choice == 1); /* the detected entry */
     /* 全部保存消息走 save_all 的既有路径；关闭全部走 dirty 确认门。 */
@@ -278,7 +283,7 @@ int main(int argc, char **argv) {
         state.dlg.options_page = pass == 5;
         state.dlg.open[FC_DIALOG_NEW_PAGE] = pass < 4;
         state.dlg.new_kind = pass;
-        if (pass == 5) strcpy(state.dlg.dialog_compiler_root, "/opt/homebrew");
+        if (pass == 5) strcpy(state.dlg.draft.compiler_root, "/opt/homebrew");
         for (int frame = 0; frame < 3; frame++) {
             cui_app_frame(app);
             draw_frame(cui_app_ui(app), NULL);
