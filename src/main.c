@@ -98,6 +98,7 @@ typedef struct {
     char welcome_query[FC_PATH_CAP]; /* welcome page search filter */
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
+    int welcome_nav;                 /* welcome sidebar page: 0=projects, 1=plugins, 2=learn */
     int text_zoom_step; /* -3..5; one step = 10% */
     /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
        提交记录标签仅在工作区是 Git 仓库时可选。 */
@@ -869,6 +870,7 @@ static void close_folder(app_state *a) {
     a->session.has_result_message = false;
     a->session.last_message_key = UI_TEXT_COUNT;
     a->ui.welcome_page = true;
+    a->ui.welcome_nav = 0;
 }
 
 static void request_close_folder(app_state *a) {
@@ -3743,7 +3745,7 @@ static void remove_recent_folder(app_state *a, int index) {
     welcome_refresh_branches(a);
 }
 
-static int welcome_choice = -1; /* -1=none, 0=new C, 1=new C++, 2=new MD, 3=open folder, 4=new project, 5=open recent */
+static int welcome_choice = -1; /* -1=none, 3=open folder, 4=new project, 5=open recent（0104 起 0/1/2 新建单文件出口已移除） */
 
 static bool path_exists(const char *p) {
 #ifdef _WIN32
@@ -3847,21 +3849,65 @@ static void welcome_start_clone(app_state *a) {
     a->dlg.clone_cancelling = false;
 }
 
-/* IDEA-style welcome page (layout and flow studied from OpenIDEA's
-   WelcomeView/ProjectsPage, rewritten for Fangcun's C/C++ scope): brand column
-   on the left, recent projects with search on the right, landing actions when
-   the list is empty. */
+/* 0104：欢迎页按 IDEA 2026.1 空态截图 1:1 对齐布局与配色。浅色主题下在
+   本帧内覆写少量主题 token（离开函数即还原），深色主题沿用现有 token；
+   结构＝左 280px 导航列（品牌＋项目/自定义/插件/学习＋底部齿轮）＋右内容区。 */
+#ifndef FC_VERSION_STRING
+#define FC_VERSION_STRING "dev"
+#endif
+
+static const cui_token FC_WELCOME_TOKENS[5] = { CUI_TOKEN_BACKGROUND, CUI_TOKEN_SURFACE,
+                                                CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_ACTIVE,
+                                                CUI_TOKEN_ACCENT };
+
+static void welcome_palette(cui_ctx *ui, cui_color *save, bool *on) {
+    *on = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
+    if (!*on) return;
+    cui_theme *th = cui_theme_get(ui);
+    cui_color cols[5];
+    cols[0] = CUI_RGB(0xFFFFFF); /* 右内容区：纯白 */
+    cols[1] = CUI_RGB(0xF4F5F7); /* 操作卡片底 */
+    cols[2] = CUI_RGB(0xF2F3F5); /* 左导航列底 */
+    cols[3] = CUI_RGB(0xDCE6F8); /* 导航选中高亮 */
+    cols[4] = CUI_RGB(0x3574F0); /* JetBrains 蓝：图标与选中描边 */
+    for (int i = 0; i < 5; i++) { save[i] = th->colors[FC_WELCOME_TOKENS[i]]; th->colors[FC_WELCOME_TOKENS[i]] = cols[i]; }
+}
+
+static void welcome_palette_restore(cui_ctx *ui, const cui_color *save, bool on) {
+    if (!on) return;
+    cui_theme *th = cui_theme_get(ui);
+    for (int i = 0; i < 5; i++) th->colors[FC_WELCOME_TOKENS[i]] = save[i];
+}
+
 static void draw_welcome_page(cui_ctx *ui, app_state *a) {
+    cui_color palette_save[5];
+    bool palette_on;
+    welcome_palette(ui, palette_save, &palette_on);
     cui_row(ui, .id = "welcome-root", .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(230), .height = CUI_FILL,
-                   .pad = 20, .gap = 6, .bg = CUI_COLOR_SURFACE_MUTED) {
-            cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
-                cui_icon(ui, CUI_ICON_CODE, 26.0f, CUI_COLOR_ACCENT);
+        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(280), .height = CUI_FILL,
+                   .pad = 16, .gap = 4, .bg = CUI_COLOR_SURFACE_MUTED) {
+            cui_row(ui, .gap = 12, .align = CUI_ALIGN_CENTER) {
+                /* Logo 占位：正式素材到位后仅替换此块为 fc_tex_get + 图片绘制。 */
+                cui_box(ui, .width = CUI_PX(56), .height = CUI_PX(56), .dir = CUI_COLUMN,
+                        .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
+                        .bg = CUI_RGB(0xE9EEF7), .radius = 12) {
+                    cui_icon(ui, CUI_ICON_CODE, 28.0f, CUI_COLOR_ACCENT);
+                }
                 cui_column(ui, .gap = 0) {
                     cui_heading(ui, fc_brand_title(), 3);
-                    cui_muted(ui, T(a, UI_WELCOME_TAGLINE));
+                    cui_text_ex(ui, FC_VERSION_STRING, &(cui_text_opts){
+                        .size = 13.0f, .color = CUI_COLOR_TEXT_MUTED });
                 }
             }
+            cui_gap(ui, 18);
+            if (cui_nav_item(ui, T(a, UI_NAV_PROJECTS), .selected = a->ui.welcome_nav == 0,
+                             .group = "welcome-nav")) a->ui.welcome_nav = 0;
+            if (cui_nav_item(ui, T(a, UI_NAV_CUSTOMIZE), .group = "welcome-nav"))
+                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+            if (cui_nav_item(ui, T(a, UI_NAV_PLUGINS), .selected = a->ui.welcome_nav == 1,
+                             .group = "welcome-nav")) a->ui.welcome_nav = 1;
+            if (cui_nav_item(ui, T(a, UI_NAV_LEARN), .selected = a->ui.welcome_nav == 2,
+                             .group = "welcome-nav")) a->ui.welcome_nav = 2;
             cui_spacer(ui);
             cui_row(ui, .width = CUI_FILL) {
                 cui_spacer(ui);
@@ -3871,18 +3917,28 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
         }
         cui_column(ui, .id = "welcome-content", .width = CUI_FILL, .height = CUI_FILL,
                    .pad = 32, .gap = 0) {
-            if (a->prefs.preferences.recent_count == 0) {
+            if (a->ui.welcome_nav != 0) {
+                /* 插件／学习：占位页（0104 口径）。 */
+                cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                           .gap = 0) {
+                    cui_spacer(ui);
+                    cui_muted(ui, T(a, UI_COMING_SOON));
+                    cui_spacer(ui);
+                }
+            } else if (a->prefs.preferences.recent_count == 0) {
                 /* Landing: centered heading plus three action cards. */
                 cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                            .gap = 0) {
                     cui_spacer(ui);
                     cui_heading(ui, T(a, UI_WELCOME_TITLE), 1);
+                    cui_gap(ui, 8);
                     cui_muted(ui, T(a, UI_WELCOME_DESC));
+                    cui_muted(ui, T(a, UI_WELCOME_DESC2));
                     cui_gap(ui, 28);
                     cui_row(ui, .gap = 14, .align = CUI_ALIGN_CENTER) {
                         bool clicked = cui_card_begin(ui, &(cui_card_opts){
-                            .id = "welcome-new-project", .hoverable = true,
-                            .width = CUI_PX(132), .height = CUI_PX(104),
+                            .id = "welcome-new-project", .hoverable = true, .selected = true,
+                            .width = CUI_PX(140), .height = CUI_PX(112),
                             .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
                             .gap = 8, .pad = 12 });
                         cui_icon(ui, CUI_ICON_PLUS, 22.0f, CUI_COLOR_ACCENT);
@@ -3894,7 +3950,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                         }
                         clicked = cui_card_begin(ui, &(cui_card_opts){
                             .id = "welcome-open", .hoverable = true,
-                            .width = CUI_PX(132), .height = CUI_PX(104),
+                            .width = CUI_PX(140), .height = CUI_PX(112),
                             .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
                             .gap = 8, .pad = 12 });
                         cui_icon(ui, CUI_ICON_FOLDER_OPEN, 22.0f, CUI_COLOR_ACCENT);
@@ -3907,35 +3963,13 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                         }
                         clicked = cui_card_begin(ui, &(cui_card_opts){
                             .id = "welcome-clone", .hoverable = true,
-                            .width = CUI_PX(132), .height = CUI_PX(104),
+                            .width = CUI_PX(140), .height = CUI_PX(112),
                             .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
                             .gap = 8, .pad = 12 });
                         cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f, CUI_COLOR_ACCENT);
                         cui_label(ui, T(a, UI_CLONE_REPO));
                         cui_card_end(ui);
                         if (clicked) a->dlg.open[FC_DIALOG_CLONE] = true;
-                    }
-                    cui_gap(ui, 22);
-                    cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
-                        cui_muted(ui, T(a, UI_QUICK_SINGLE));
-                        if (cui_button(ui, T(a, UI_NEW_C), .size = CUI_SIZE_SM,
-                                       .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE)) {
-                            welcome_choice = 0;
-                            new_file(a, FC_C);
-                            a->ui.welcome_page = false;
-                        }
-                        if (cui_button(ui, T(a, UI_NEW_CPP), .size = CUI_SIZE_SM,
-                                       .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE)) {
-                            welcome_choice = 1;
-                            new_file(a, FC_CPP);
-                            a->ui.welcome_page = false;
-                        }
-                        if (cui_button(ui, T(a, UI_NEW_MD), .size = CUI_SIZE_SM,
-                                       .variant = CUI_BUTTON_GHOST, .icon = CUI_ICON_FILE_TEXT)) {
-                            welcome_choice = 2; /* 与新建 C/C++ 同轨：直接进主窗口（1.4） */
-                            new_file(a, FC_MD);
-                            a->ui.welcome_page = false;
-                        }
                     }
                     cui_spacer(ui);
                 }
@@ -4011,6 +4045,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             }
         }
     }
+    welcome_palette_restore(ui, palette_save, palette_on);
 }
 
 /* VSCode-style sections: 0=staged (index), 1=worktree changes, 2=untracked.
@@ -5852,7 +5887,7 @@ static int fangcun_main(void) {
     }
 
     /* === Welcome phase: separate small window, no menu bar ===
-       The user picks an action (new file, open file/folder, recent project);
+       The user picks an action (new project, open folder, recent project, clone);
        the welcome window closes and the main IDE opens with the result.
        Screenshot smoke runs skip it and open a folder straight into the IDE. */
     if (getenv("FC_SMOKE_WORKSPACE")) {
@@ -5867,7 +5902,7 @@ static int fangcun_main(void) {
         state.ui.welcome_page = false;
     } else {
         cui_window_placement wpl;
-        compute_window_geometry(&wpl, 960, 640, 640, 420);
+        compute_window_geometry(&wpl, 1100, 720, 760, 520);
         cui_app *wapp = cui_app_create(&(cui_app_desc){
             .title = fc_brand_title(),
             .placement = &wpl,

@@ -17,7 +17,7 @@ $(error AGENT_BACKEND=adam 暂不支持 Windows（决策 0002 门禁③ curl＋m
 endif
 endif
 CC = clang
-CFLAGS = -std=c99 -O2 -Wall -Wextra
+CFLAGS = -std=c99 -O2 -Wall -Wextra -DFC_VERSION_STRING=\"$(FC_VERSION)\"
 CUI = third_party/cui
 ADAM = third_party/adam
 
