@@ -193,6 +193,10 @@ typedef struct {
     char dialog_cmake[FC_PATH_CAP], dialog_generator[UI_GENERATOR_MAX];
     char dialog_git[FC_PATH_CAP], dialog_compiler_root[FC_PATH_CAP];
     int dialog_cmake_choice; /* dropdown index inside 选项 */
+    /* 0101：kit 卡片选择与高级区手动覆盖的暂存，随对话框应用提交。 */
+    char dialog_kit_id[FC_KIT_ID_MAX];
+    char dialog_cc[FC_PATH_CAP], dialog_cxx[FC_PATH_CAP];
+    bool dialog_advanced;
     bool confirm_close_all;
     bool confirm_close_folder;   /* unsaved-tabs prompt before closing the folder */
     bool confirm_ws_switch;      /* unsaved-tabs prompt before opening another workspace */
@@ -2534,6 +2538,10 @@ static void open_options(app_state *a) {
     snprintf(a->dlg.dialog_compiler_root, sizeof a->dlg.dialog_compiler_root,
              "%s", a->prefs.preferences.compiler_root);
     snprintf(a->dlg.dialog_generator, sizeof a->dlg.dialog_generator, "%s", a->prefs.preferences.generator);
+    snprintf(a->dlg.dialog_kit_id, sizeof a->dlg.dialog_kit_id, "%s", a->prefs.preferences.kit_id);
+    snprintf(a->dlg.dialog_cc, sizeof a->dlg.dialog_cc, "%s", a->prefs.preferences.cc_path);
+    snprintf(a->dlg.dialog_cxx, sizeof a->dlg.dialog_cxx, "%s", a->prefs.preferences.cxx_path);
+    a->dlg.dialog_advanced = false;
     memcpy(a->dlg.dialog_models, a->prefs.preferences.models, sizeof a->dlg.dialog_models);
     a->dlg.dialog_model_count = a->prefs.preferences.model_count;
     a->dlg.dialog_default = a->prefs.preferences.default_model;
@@ -4869,6 +4877,9 @@ static void draw_options_dialog(cui_ctx *ui) {
                         if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
                                          .selected = state.dlg.options_page == 4))
                             state.dlg.options_page = 4;
+                        if (cui_nav_item(ui, T(&state, UI_GIT_PAGE), .icon = CUI_ICON_GIT_BRANCH,
+                                         .selected = state.dlg.options_page == 5))
+                            state.dlg.options_page = 5;
                     }
                     cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
                         if (state.dlg.options_page == 0) {
@@ -4928,13 +4939,9 @@ static void draw_options_dialog(cui_ctx *ui) {
                             cui_text_ex(ui, T(&state, UI_TOOLCHAIN_HINT),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
-                            cui_row(ui, .id = "opt-compiler", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                            cui_row(ui, .id = "opt-compiler", .gap = 6, .width = CUI_FILL,
+                                    .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_COMPILER_DIR));
-                                cui_spacer(ui);
-                                if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM))
-                                    rescan_toolchains(&state);
-                            }
-                            cui_row(ui, .id = "compiler-root", .gap = 6, .width = CUI_FILL) {
                                 cui_input(ui, "dialog-compiler-root", state.dlg.dialog_compiler_root,
                                           sizeof state.dlg.dialog_compiler_root, .size = 13.0f,
                                           .width = CUI_FILL, .placeholder = "C:\\mingw64");
@@ -4964,35 +4971,104 @@ static void draw_options_dialog(cui_ctx *ui) {
                                         rescan_toolchains(&state);
                                     }
                                 }
+                                cui_push_id(ui, "rescan-toolchains");
+                                if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM))
+                                    rescan_toolchains(&state);
+                                cui_pop_id(ui);
                             }
-                            /* 只读展示探测结果；列表按扫描优先级排序，
-                               第一套即「自动」解析使用的套件。gcc/g++/make
-                               同目录，合并为一行控制页高。 */
-                            cui_label(ui, T(&state, UI_DETECTED));
-                            if (!state.session.toolchains.count) cui_muted(ui, "-");
-                            for (int i = 0; i < state.session.toolchains.count && i < 6; i++) {
-                                const fc_kit *s = &state.session.toolchains.kits[i];
-                                char line[FC_PATH_CAP + 96];
-                                snprintf(line, sizeof line, "%s%s%s", s->version,
-                                         s->target[0] ? " · " : "", s->target);
-                                cui_text_ex(ui, line, &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                    .size = 13.0f, .nowrap = true, .width = CUI_FILL });
-                                char dir[FC_PATH_CAP];
-                                snprintf(dir, sizeof dir, "%s", s->cc);
-                                char *sep = strrchr(dir, '/'), *back = strrchr(dir, '\\');
-                                if (back && (!sep || back > sep)) sep = back;
-                                if (sep) *sep = 0;
-                                int cl = !strcmp(s->family, "Clang");
-                                snprintf(line, sizeof line,
-                                         "%s%s%s%s%s: %s",
-                                         cl ? "clang" : "gcc",
-                                         s->cxx[0] ? (cl ? "/clang++" : "/g++") : "",
-                                         s->make[0] ? "/make" : " (no make)",
-                                         s->ninja[0] ? "/ninja" : "",
-                                         s->gdb[0] ? "/gdb" : "",
-                                         dir);
-                                cui_text_ex(ui, line, &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                    .size = 13.0f, .nowrap = true, .width = CUI_FILL });
+                            /* 0101（0005 §P3）：kit 卡片列表替代只读探测行。
+                               首卡「自动」＝kit_id 留空（手动覆盖 → 环境 → 首个
+                               探测 kit 的回退链）；其余每 kit 一卡，徽标标来源，
+                               描述给成员可用性与 root。columns=1 控制页高。 */
+                            {
+                                int shown = state.session.toolchains.count;
+                                if (shown > 6) shown = 6;
+                                cui_choice kit_cards[7];
+                                static char kit_title[7][128];
+                                static char kit_desc[7][FC_PATH_CAP + 128];
+                                static char kit_badge[7][32];
+                                int cur = 0;
+                                for (int i = 0; i < shown; i++) {
+                                    const fc_kit *s = &state.session.toolchains.kits[i];
+                                    if (state.dlg.dialog_kit_id[0] &&
+                                        !strcmp(state.dlg.dialog_kit_id, s->id))
+                                        cur = i + 1;
+                                }
+                                snprintf(kit_title[0], sizeof kit_title[0], "%s",
+                                         T(&state, UI_KIT_AUTO));
+                                snprintf(kit_desc[0], sizeof kit_desc[0], "%s",
+                                         T(&state, UI_KIT_AUTO_DESC));
+                                kit_badge[0][0] = 0;
+                                kit_cards[0] = (cui_choice){ kit_title[0], kit_desc[0],
+                                    CUI_ICON_SETTINGS, NULL };
+                                for (int i = 0; i < shown; i++) {
+                                    const fc_kit *s = &state.session.toolchains.kits[i];
+                                    int t = i + 1;
+                                    /* 标题只用带点的版本号（如 14.2.0）：banner 太长
+                                       放不进卡片一行，裸数字段又易撞上 x86_64 里的数字，
+                                       找不到点分版本就只显示系列名＋位宽。 */
+                                    char vnum[32] = "";
+                                    for (const char *p = s->version; *p; p++) {
+                                        if (*p < '0' || *p > '9') continue;
+                                        const char *q = p;
+                                        size_t n = 0;
+                                        while (n + 1 < sizeof vnum &&
+                                               ((*q >= '0' && *q <= '9') ||
+                                                (*q == '.' && q[1] >= '0' && q[1] <= '9')))
+                                            vnum[n++] = *q++;
+                                        vnum[n] = 0;
+                                        if (strchr(vnum, '.')) break;
+                                        vnum[0] = 0;
+                                    }
+                                    snprintf(kit_title[t], sizeof kit_title[0],
+                                             "%s%s%s (%d-bit)%s%s", s->family,
+                                             vnum[0] ? " " : "", vnum,
+                                             s->abi,
+                                             s->probe_state == FC_KIT_PROBE_FAILED
+                                                 ? " · " : "",
+                                             s->probe_state == FC_KIT_PROBE_FAILED
+                                                 ? T(&state, UI_KIT_PROBE_FAILED) : "");
+                                    snprintf(kit_desc[t], sizeof kit_desc[0],
+                                             "%s · cc%s cxx%s make%s ninja%s gdb%s · %s",
+                                             s->target,
+                                             s->cc[0] ? "✓" : "✗",
+                                             s->cxx[0] ? "✓" : "✗",
+                                             s->make[0] ? "✓" : "✗",
+                                             s->ninja[0] ? "✓" : "✗",
+                                             s->gdb[0] ? "✓" : "✗",
+                                             s->root[0] ? s->root : s->cc);
+                                    snprintf(kit_badge[t], sizeof kit_badge[0], "%s",
+                                             s->origin == FC_KIT_BUNDLED
+                                                 ? T(&state, UI_KIT_ORIGIN_BUNDLED)
+                                                 : s->origin == FC_KIT_PINNED
+                                                     ? T(&state, UI_KIT_ORIGIN_PINNED)
+                                                     : T(&state, UI_KIT_ORIGIN_SYSTEM));
+                                    kit_cards[t] = (cui_choice){ kit_title[t], kit_desc[t],
+                                        CUI_ICON_TERMINAL, kit_badge[t] };
+                                }
+                                if (cui_radio_cards(ui, "kit-cards", kit_cards, shown + 1,
+                                                    &cur, .columns = 1)) {
+                                    if (cur <= 0) state.dlg.dialog_kit_id[0] = 0;
+                                    else snprintf(state.dlg.dialog_kit_id,
+                                                  sizeof state.dlg.dialog_kit_id, "%s",
+                                                  state.session.toolchains.kits[cur - 1].id);
+                                }
+                                /* 高级区：手动覆盖仅在没有选中 kit 时参与解析
+                                   （compiler_cc/cxx 的 kitId 优先语义）。 */
+                                cui_tree(ui, T(&state, UI_KIT_ADVANCED),
+                                         &state.dlg.dialog_advanced) {
+                                    cui_text_ex(ui, T(&state, UI_KIT_ADVANCED_HINT),
+                                                &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                    .size = 12.0f, .width = CUI_FILL });
+                                    cui_label(ui, T(&state, UI_KIT_CC));
+                                    cui_input(ui, "dialog-cc", state.dlg.dialog_cc,
+                                              sizeof state.dlg.dialog_cc, .size = 13.0f,
+                                              .width = CUI_FILL, .placeholder = "gcc");
+                                    cui_label(ui, T(&state, UI_KIT_CXX));
+                                    cui_input(ui, "dialog-cxx", state.dlg.dialog_cxx,
+                                              sizeof state.dlg.dialog_cxx, .size = 13.0f,
+                                              .width = CUI_FILL, .placeholder = "g++");
+                                }
                             }
                             cui_row(ui, .id = "opt-cmake", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_CMAKE_TOOL_LABEL));
@@ -5021,35 +5097,12 @@ static void draw_options_dialog(cui_ctx *ui) {
                                                            state.dlg.dialog_cmake, sizeof state.dlg.dialog_cmake);
                                 }
                             }
-                            cui_label(ui, T(&state, UI_GENERATOR));
-                            cui_input(ui, "dialog-generator", state.dlg.dialog_generator,
-                                      sizeof state.dlg.dialog_generator, .size = 13.0f);
-                            /* Git path */
-                            cui_row(ui, .id = "opt-git", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                cui_label(ui, "Git");
-                                cui_spacer(ui);
-                                if (state.session.toolchains.git[0]) {
-                                    char found[FC_PATH_CAP + 32];
-                                    snprintf(found, sizeof found, "%s", state.session.toolchains.git);
-                                    cui_text_ex(ui, found, &(cui_text_opts){
-                                        .color = CUI_COLOR_TEXT_MUTED, .size = 13.0f,
-                                        .nowrap = true, .width = CUI_FILL
-                                    });
-                                }
-                            }
-                            cui_row(ui, .id = "manual-git", .gap = 6, .width = CUI_FILL) {
-                                /* 留空＝自动（环境变量 → 常见安装目录），不再把
-                                   探测结果回填成固化配置。 */
-                                cui_input(ui, "dialog-git", state.dlg.dialog_git, sizeof state.dlg.dialog_git,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .placeholder = T(&state, UI_GIT_AUTO_HINT));
-                                cui_push_id(ui, "browse-git");
-                                bool browse_git = cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM);
-                                cui_pop_id(ui);
-                                if (browse_git)
-                                    fc_browse_tool_dir(T(&state, UI_GIT_PICK_GIT),
-                                                       (const char *[]){ "git" }, 1,
-                                                       state.dlg.dialog_git, sizeof state.dlg.dialog_git);
+                            cui_row(ui, .id = "opt-generator", .gap = 6, .width = CUI_FILL,
+                                    .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_GENERATOR));
+                                cui_input(ui, "dialog-generator", state.dlg.dialog_generator,
+                                          sizeof state.dlg.dialog_generator, .size = 13.0f,
+                                          .width = CUI_FILL);
                             }
                         } else if (state.dlg.options_page == 2) {
                             /* 编辑器页：改动即生效并持久化，与外观页同一模式。
@@ -5340,6 +5393,38 @@ static void draw_options_dialog(cui_ctx *ui) {
                                             .size = 12.0f, .width = CUI_FILL });
                                 }
                             }
+                        } else if (state.dlg.options_page == 5) {
+                            /* 0101：Git 从工具链页拆出独立导航页，控制工具链页
+                               内容高度（默认窗口零裁剪约束）。 */
+                            cui_text_ex(ui, T(&state, UI_GIT_PAGE_HINT),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            cui_row(ui, .id = "opt-git", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, "Git");
+                                cui_spacer(ui);
+                                if (state.session.toolchains.git[0]) {
+                                    char found[FC_PATH_CAP + 32];
+                                    snprintf(found, sizeof found, "%s", state.session.toolchains.git);
+                                    cui_text_ex(ui, found, &(cui_text_opts){
+                                        .color = CUI_COLOR_TEXT_MUTED, .size = 13.0f,
+                                        .nowrap = true, .width = CUI_FILL
+                                    });
+                                }
+                            }
+                            cui_row(ui, .id = "manual-git", .gap = 6, .width = CUI_FILL) {
+                                /* 留空＝自动（环境变量 → 常见安装目录），不再把
+                                   探测结果回填成固化配置。 */
+                                cui_input(ui, "dialog-git", state.dlg.dialog_git, sizeof state.dlg.dialog_git,
+                                          .size = 13.0f, .width = CUI_FILL,
+                                          .placeholder = T(&state, UI_GIT_AUTO_HINT));
+                                cui_push_id(ui, "browse-git");
+                                bool browse_git = cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM);
+                                cui_pop_id(ui);
+                                if (browse_git)
+                                    fc_browse_tool_dir(T(&state, UI_GIT_PICK_GIT),
+                                                       (const char *[]){ "git" }, 1,
+                                                       state.dlg.dialog_git, sizeof state.dlg.dialog_git);
+                            }
                         }
                     }
                 }
@@ -5358,9 +5443,17 @@ static void draw_options_dialog(cui_ctx *ui) {
                                      state.dlg.dialog_compiler_root);
                             rescan_toolchains(&state);
                         }
-                        /* 手动 cc/cxx 入口已移除：应用即清除旧的固化路径，回到自动探测。 */
-                        state.prefs.preferences.cc_path[0] = 0;
-                        state.prefs.preferences.cxx_path[0] = 0;
+                        /* 0101：kit 卡片与高级区覆盖随应用提交。未选 kit（自动）
+                           时手动 cc/cxx 参与解析；留空即回退自动探测。 */
+                        snprintf(state.prefs.preferences.kit_id,
+                                 sizeof state.prefs.preferences.kit_id, "%s",
+                                 state.dlg.dialog_kit_id);
+                        snprintf(state.prefs.preferences.cc_path,
+                                 sizeof state.prefs.preferences.cc_path, "%s",
+                                 state.dlg.dialog_cc);
+                        snprintf(state.prefs.preferences.cxx_path,
+                                 sizeof state.prefs.preferences.cxx_path, "%s",
+                                 state.dlg.dialog_cxx);
                         snprintf(state.prefs.preferences.cmake_path, sizeof state.prefs.preferences.cmake_path, "%s", cmake);
                         snprintf(state.prefs.preferences.git_path, sizeof state.prefs.preferences.git_path, "%s", state.dlg.dialog_git);
                         snprintf(state.prefs.preferences.generator, sizeof state.prefs.preferences.generator,
