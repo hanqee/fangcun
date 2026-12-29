@@ -206,6 +206,7 @@ typedef struct {
     ui_settings draft;
     bool draft_preview_rescan;       /* 预览重扫用过 draft.compiler_root，取消须按 prefs 还原 */
     bool options_pending_close;      /* 重建确认通过后是否顺带关闭选项窗 */
+    int agent_switch_pending;        /* 0083 S4（7.2）：Agent 面板模型切换待确认（sel+1，0=无） */
     int dialog_cmake_choice; /* dropdown index inside 选项 */
     bool dialog_advanced;
     bool confirm_close_all;
@@ -2567,6 +2568,7 @@ static void open_options(app_state *a) {
     a->dlg.draft = a->prefs.preferences;
     a->dlg.draft_preview_rescan = false;
     a->dlg.options_pending_close = false;
+    a->dlg.agent_switch_pending = 0;
     a->dlg.dialog_advanced = false;
     a->dlg.dialog_edit_index = -1;
     a->dlg.dialog_model_err[0] = 0;
@@ -3202,6 +3204,16 @@ static void agent_new_session(app_state *a) {
     a->agent.agent_input[0] = 0;
 }
 
+/* 0083 S4（7.2）：面板模型切换的落地动作。会话绑定单一模型，切换即重建；
+   消息块与 sid 同步清空（原路径漏清 block_count，旧对话残留）。 */
+static void agent_switch_apply(app_state *a, int sel) {
+    if (a->agent.agent) { fc_agent_destroy(a->agent.agent); a->agent.agent = NULL; }
+    a->agent.agent_busy = false;
+    a->agent.agent_model_sel = sel;
+    a->agent.agent_block_count = 0;
+    a->agent.agent_sid[0] = 0; /* 会话与新模型无关，保存另起一条 */
+}
+
 /* 历史浮层里删除任意一条：命中的正是当前会话时同时断开 sid 关联。 */
 static void agent_delete_saved(app_state *a, int idx) {
     if (idx < 0 || idx >= a->agent.agent_sess_count) return;
@@ -3705,7 +3717,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                       .placeholder = T(a, UI_AGENT_INPUT), .height = 30,
                       .disabled = !can_chat);
             cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-                const char *modes[2] = { "Chat", "Agent" };
+                const char *modes[2] = { T(a, UI_AGENT_MODE_CHAT), T(a, UI_AGENT_MODE_AGENT) };
                 int m = a->agent.agent_mode;
                 if (cui_select(ui, "agent-mode-pick", modes, 2, &m,
                                .disabled = a->prefs.preferences.model_count <= 0)) {
@@ -3726,12 +3738,14 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                     if (sel < 0) sel = 0;
                     if (cui_select(ui, "agent-model-pick", names, a->prefs.preferences.model_count, &sel)) {
                         if (sel != a->agent.agent_model_sel) {
-                            /* the session is bound to one model: rebuild on switch */
-                            fc_agent_destroy(a->agent.agent);
-                            a->agent.agent = NULL;
-                            a->agent.agent_busy = false;
-                            a->agent.agent_model_sel = sel;
-                            a->agent.agent_sid[0] = 0; /* 会话与新模型无关，保存另起一条 */
+                            /* 0083 S4（7.2）：有活会话先弹重建确认，确认后才切换；
+                               无会话直接落地。 */
+                            if (a->agent.agent) {
+                                a->dlg.agent_switch_pending = sel + 1;
+                                a->dlg.open[FC_DIALOG_AGENT_REBUILD] = true;
+                            } else {
+                                agent_switch_apply(a, sel);
+                            }
                         }
                     }
                 }
@@ -5817,7 +5831,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                                                 } else {
                                                     snprintf(state.dlg.dialog_model_err,
                                                              sizeof state.dlg.dialog_model_err, "%s",
-                                                             "check start failed");
+                                                             T(&state, UI_CHECK_START_FAILED));
                                                 }
                                             }
                                         }
@@ -5847,7 +5861,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
                             cui_row(ui, .id = "opt-git", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-                                cui_label(ui, "Git");
+                                cui_label(ui, T(&state, UI_GIT_MENU));
                                 cui_spacer(ui);
                                 if (state.session.toolchains.git[0]) {
                                     char found[FC_PATH_CAP + 32];
@@ -5888,19 +5902,28 @@ static void draw_options_dialog(cui_ctx *ui) {
             }
         }
         /* 模型变更触发的重建确认压在选项窗之上：确定＝续做本次应用，
-           取消＝中止应用、选项窗与草稿原样保留。 */
+           取消＝中止应用、选项窗与草稿原样保留。
+           0083 S4（7.2）：Agent 面板的模型切换复用本弹窗，文案与落地动作分流。 */
+        int switch_pending = state.dlg.agent_switch_pending;
         cui_dialog(ui, T(&state, UI_AGENT_REBUILD_TITLE), &state.dlg.open[FC_DIALOG_AGENT_REBUILD],
-                   .description = T(&state, UI_AGENT_REBUILD_MSG)) {
+                   .description = T(&state, switch_pending ? UI_AGENT_SWITCH_MSG
+                                                           : UI_AGENT_REBUILD_MSG)) {
             cui_dialog_footer(ui) {
                 if (cui_button(ui, T(&state, UI_CANCEL))) {
                     state.dlg.open[FC_DIALOG_AGENT_REBUILD] = false;
                     state.dlg.options_pending_close = false;
+                    state.dlg.agent_switch_pending = 0;
                 }
                 if (cui_button(ui, T(&state, UI_COMPILER_OK), .variant = CUI_BUTTON_PRIMARY)) {
-                    bool close = state.dlg.options_pending_close;
                     state.dlg.open[FC_DIALOG_AGENT_REBUILD] = false;
-                    state.dlg.options_pending_close = false;
-                    options_commit(&state, ui, close);
+                    if (switch_pending) {
+                        state.dlg.agent_switch_pending = 0;
+                        agent_switch_apply(&state, switch_pending - 1);
+                    } else {
+                        bool close = state.dlg.options_pending_close;
+                        state.dlg.options_pending_close = false;
+                        options_commit(&state, ui, close);
+                    }
                 }
             }
         }
@@ -6216,7 +6239,7 @@ static int fangcun_main(void) {
     state.ui.sidebar_ratio = 0.22f;
     state.ui.bottom_ratio = 0.68f; /* content-v split: fraction of the top pane */
     state.ui.agent_ratio = 0.70f; /* editor:agent split; ratio is the editor pane's share */
-    state.ui.agent_panel_visible = true;
+    state.ui.agent_panel_visible = false;   /* 0083 S4（7.1）：默认收起，工作区状态可覆盖 */
     state.ui.project_panel_visible = true;
     state.ui.git_panel_visible = false;
     state.ui.bottom_visible = false;

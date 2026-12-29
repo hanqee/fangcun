@@ -451,4 +451,8 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_EDIT_MENU] = "Edit",
     [UI_RUN_MENU] = "Run",
     [UI_GIT_MENU] = "Git",
+    [UI_AGENT_MODE_CHAT] = "Chat",
+    [UI_AGENT_MODE_AGENT] = "Agent",
+    [UI_CHECK_START_FAILED] = "check start failed",
+    [UI_AGENT_SWITCH_MSG] = "Model switched. The current Agent session will be rebuilt and the chat history cleared. Continue?",
 };
