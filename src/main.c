@@ -3860,46 +3860,56 @@ static const cui_token FC_WELCOME_TOKENS[5] = { CUI_TOKEN_BACKGROUND, CUI_TOKEN_
                                                 CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_ACTIVE,
                                                 CUI_TOKEN_ACCENT };
 
-static void welcome_palette(cui_ctx *ui, cui_color *save, bool *on) {
+static void welcome_palette(cui_ctx *ui, cui_color *save, float *size_save, bool *on) {
     *on = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
     if (!*on) return;
     cui_theme *th = cui_theme_get(ui);
     cui_color cols[5];
     cols[0] = CUI_RGB(0xFFFFFF); /* 右内容区：纯白 */
-    cols[1] = CUI_RGB(0xF4F5F7); /* 操作卡片底 */
-    cols[2] = CUI_RGB(0xF2F3F5); /* 左导航列底 */
-    cols[3] = CUI_RGB(0xDCE6F8); /* 导航选中高亮 */
-    cols[4] = CUI_RGB(0x3574F0); /* JetBrains 蓝：图标与选中描边 */
+    cols[1] = CUI_RGB(0xF7F8F9); /* 操作卡片底 */
+    cols[2] = CUI_RGB(0xF7F8F9); /* 左导航列底 */
+    cols[3] = CUI_RGB(0xD2DFFB); /* 导航选中高亮 */
+    cols[4] = CUI_RGB(0x4276E8); /* JetBrains 蓝：图标与选中描边 */
     for (int i = 0; i < 5; i++) { save[i] = th->colors[FC_WELCOME_TOKENS[i]]; th->colors[FC_WELCOME_TOKENS[i]] = cols[i]; }
+    size_save[0] = th->text_body; th->text_body = 15.0f;           /* 导航项与卡片标题 */
+    size_save[1] = th->nav_h;     th->nav_h = 43.0f;               /* 导航行高（Fangcun patch） */
+    size_save[2] = th->nav_pad;   th->nav_pad = 30.0f;             /* 导航文字缩进（Fangcun patch） */
+    size_save[3] = th->radius_surface; th->radius_surface = 12.0f; /* 卡片圆角 */
 }
 
-static void welcome_palette_restore(cui_ctx *ui, const cui_color *save, bool on) {
+static void welcome_palette_restore(cui_ctx *ui, const cui_color *save, const float *size_save, bool on) {
     if (!on) return;
     cui_theme *th = cui_theme_get(ui);
     for (int i = 0; i < 5; i++) th->colors[FC_WELCOME_TOKENS[i]] = save[i];
+    th->text_body = size_save[0]; th->nav_h = size_save[1];
+    th->nav_pad = size_save[2]; th->radius_surface = size_save[3];
 }
 
 static void draw_welcome_page(cui_ctx *ui, app_state *a) {
     cui_color palette_save[5];
+    float palette_sizes[4];
     bool palette_on;
-    welcome_palette(ui, palette_save, &palette_on);
+    welcome_palette(ui, palette_save, palette_sizes, &palette_on);
     cui_row(ui, .id = "welcome-root", .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(280), .height = CUI_FILL,
-                   .pad = 16, .gap = 4, .bg = CUI_COLOR_SURFACE_MUTED) {
-            cui_row(ui, .gap = 12, .align = CUI_ALIGN_CENTER) {
+        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(276), .height = CUI_FILL,
+                   .pad = 12, .gap = 0, .bg = CUI_COLOR_SURFACE_MUTED) {
+            cui_gap(ui, 29);
+            cui_row(ui, .gap = 14, .align = CUI_ALIGN_CENTER) {
                 /* Logo 占位：正式素材到位后仅替换此块为 fc_tex_get + 图片绘制。 */
-                cui_box(ui, .width = CUI_PX(56), .height = CUI_PX(56), .dir = CUI_COLUMN,
+                cui_box(ui, .width = CUI_PX(36), .height = CUI_PX(36), .dir = CUI_COLUMN,
                         .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
-                        .bg = CUI_RGB(0xE9EEF7), .radius = 12) {
-                    cui_icon(ui, CUI_ICON_CODE, 28.0f, CUI_COLOR_ACCENT);
+                        .bg = CUI_RGB(0xE9EEF7), .radius = 8) {
+                    cui_icon(ui, CUI_ICON_CODE, 18.0f, CUI_COLOR_ACCENT);
                 }
-                cui_column(ui, .gap = 0) {
-                    cui_heading(ui, fc_brand_title(), 3);
+                cui_column(ui, .gap = 2) {
+                    cui_text_ex(ui, fc_brand_title(), &(cui_text_opts){
+                        .font = CUI_FONT_MEDIUM, .size = 16.0f,
+                        .color = CUI_COLOR_FOREGROUND, .line_height = 1.2f });
                     cui_text_ex(ui, FC_VERSION_STRING, &(cui_text_opts){
-                        .size = 13.0f, .color = CUI_COLOR_TEXT_MUTED });
+                        .size = 13.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.2f });
                 }
             }
-            cui_gap(ui, 18);
+            cui_gap(ui, 30);
             if (cui_nav_item(ui, T(a, UI_NAV_PROJECTS), .selected = a->ui.welcome_nav == 0,
                              .group = "welcome-nav")) a->ui.welcome_nav = 0;
             if (cui_nav_item(ui, T(a, UI_NAV_CUSTOMIZE), .group = "welcome-nav"))
@@ -3910,7 +3920,6 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                              .group = "welcome-nav")) a->ui.welcome_nav = 2;
             cui_spacer(ui);
             cui_row(ui, .width = CUI_FILL) {
-                cui_spacer(ui);
                 if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = T(a, UI_OPTIONS)))
                     a->dlg.open[FC_DIALOG_OPTIONS] = true;
             }
@@ -3926,52 +3935,60 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                     cui_spacer(ui);
                 }
             } else if (a->prefs.preferences.recent_count == 0) {
-                /* Landing: centered heading plus three action cards. */
+                /* Landing: IDEA 空态为顶部锚定（距内容顶约 141pt），
+                   标题 32pt，说明 15pt，三张 74×74 纯图标卡片、文字在卡片下方。 */
                 cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                            .gap = 0) {
-                    cui_spacer(ui);
-                    cui_heading(ui, T(a, UI_WELCOME_TITLE), 1);
-                    cui_gap(ui, 8);
-                    cui_muted(ui, T(a, UI_WELCOME_DESC));
-                    cui_muted(ui, T(a, UI_WELCOME_DESC2));
-                    cui_gap(ui, 28);
-                    cui_row(ui, .gap = 14, .align = CUI_ALIGN_CENTER) {
-                        bool clicked = cui_card_begin(ui, &(cui_card_opts){
-                            .id = "welcome-new-project", .hoverable = true, .selected = true,
-                            .width = CUI_PX(140), .height = CUI_PX(112),
-                            .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
-                            .gap = 8, .pad = 12 });
-                        cui_icon(ui, CUI_ICON_PLUS, 22.0f, CUI_COLOR_ACCENT);
-                        cui_label(ui, T(a, UI_NEW_PROJECT));
-                        cui_card_end(ui);
-                        if (clicked) {
-                            welcome_choice = 4;
-                            open_new_page(a, 2);
+                    cui_gap(ui, 109);
+                    cui_text_ex(ui, T(a, UI_WELCOME_TITLE), &(cui_text_opts){
+                        .font = CUI_FONT_DISPLAY, .size = 32.0f,
+                        .color = CUI_COLOR_FOREGROUND, .line_height = 1.15f });
+                    cui_gap(ui, 30);
+                    cui_text_ex(ui, T(a, UI_WELCOME_DESC), &(cui_text_opts){
+                        .size = 15.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.3f });
+                    cui_gap(ui, 12);
+                    cui_text_ex(ui, T(a, UI_WELCOME_DESC2), &(cui_text_opts){
+                        .size = 15.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.3f });
+                    cui_gap(ui, 58);
+                    cui_row(ui, .gap = 78, .align = CUI_ALIGN_START) {
+                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+                            bool clicked = cui_card_begin(ui, &(cui_card_opts){
+                                .id = "welcome-new-project", .hoverable = true, .selected = true,
+                                .width = CUI_PX(74), .height = CUI_PX(74),
+                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 });
+                            cui_icon(ui, CUI_ICON_PLUS, 22.0f, CUI_COLOR_ACCENT);
+                            cui_card_end(ui);
+                            cui_label(ui, T(a, UI_NEW_PROJECT));
+                            if (clicked) {
+                                welcome_choice = 4;
+                                open_new_page(a, 2);
+                            }
                         }
-                        clicked = cui_card_begin(ui, &(cui_card_opts){
-                            .id = "welcome-open", .hoverable = true,
-                            .width = CUI_PX(140), .height = CUI_PX(112),
-                            .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
-                            .gap = 8, .pad = 12 });
-                        cui_icon(ui, CUI_ICON_FOLDER_OPEN, 22.0f, CUI_COLOR_ACCENT);
-                        cui_label(ui, T(a, UI_OPEN));
-                        cui_card_end(ui);
-                        if (clicked) {
-                            open_folder(a);
-                            /* 取消选择文件夹时留在欢迎页，不再静默退出（1.2）。 */
-                            if (a->session.workspace[0]) welcome_choice = 3;
+                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+                            bool clicked = cui_card_begin(ui, &(cui_card_opts){
+                                .id = "welcome-open", .hoverable = true,
+                                .width = CUI_PX(74), .height = CUI_PX(74),
+                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 });
+                            cui_icon(ui, CUI_ICON_FOLDER_OPEN, 22.0f, CUI_COLOR_ACCENT);
+                            cui_card_end(ui);
+                            cui_label(ui, T(a, UI_OPEN));
+                            if (clicked) {
+                                open_folder(a);
+                                /* 取消选择文件夹时留在欢迎页，不再静默退出（1.2）。 */
+                                if (a->session.workspace[0]) welcome_choice = 3;
+                            }
                         }
-                        clicked = cui_card_begin(ui, &(cui_card_opts){
-                            .id = "welcome-clone", .hoverable = true,
-                            .width = CUI_PX(140), .height = CUI_PX(112),
-                            .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER,
-                            .gap = 8, .pad = 12 });
-                        cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f, CUI_COLOR_ACCENT);
-                        cui_label(ui, T(a, UI_CLONE_REPO));
-                        cui_card_end(ui);
-                        if (clicked) a->dlg.open[FC_DIALOG_CLONE] = true;
+                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+                            bool clicked = cui_card_begin(ui, &(cui_card_opts){
+                                .id = "welcome-clone", .hoverable = true,
+                                .width = CUI_PX(74), .height = CUI_PX(74),
+                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 });
+                            cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f, CUI_COLOR_ACCENT);
+                            cui_card_end(ui);
+                            cui_label(ui, T(a, UI_CLONE_REPO));
+                            if (clicked) a->dlg.open[FC_DIALOG_CLONE] = true;
+                        }
                     }
-                    cui_spacer(ui);
                 }
             } else {
                 cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
@@ -4045,7 +4062,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             }
         }
     }
-    welcome_palette_restore(ui, palette_save, palette_on);
+    welcome_palette_restore(ui, palette_save, palette_sizes, palette_on);
 }
 
 /* VSCode-style sections: 0=staged (index), 1=worktree changes, 2=untracked.
