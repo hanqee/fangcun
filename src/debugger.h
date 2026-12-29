@@ -24,7 +24,7 @@ typedef enum {
 #define FC_DBG_MAX_BKPTS 64
 #define FC_DBG_MAX_FRAMES 64
 #define FC_DBG_MAX_VARS 64
-#define FC_DBG_MAX_VAROS 48
+#define FC_DBG_MAX_VAROS 128
 #define FC_DBG_VARO_NAME 96
 #define FC_DBG_VARO_TYPE 96
 #define FC_DBG_VARO_VAL 160
@@ -76,6 +76,12 @@ typedef struct {
     int varo_count;
     char console[FC_DBG_CONSOLE_CAP]; /* ~/@ 流合并缓冲，溢出丢最旧 */
     int console_len;
+    /* 命令完成计数：每条已匹配结果（含 ^error）与随 *stopped 或 *running
+       终结的执行命令各 +1。调用方在发送前记录、发送后轮询超过旧值即得
+       "我这条命令已回执"，供 debug_ui 的展开机判定步进完成。 */
+    unsigned long cmd_done;
+    char eval_value[256];      /* 最近一次 -data-evaluate-expression 的值 */
+    unsigned char eval_state;  /* 0＝从未求值, 1＝在途, 2＝成功, 3＝^error */
 } fc_debug_state;
 
 typedef struct {
@@ -132,6 +138,11 @@ fc_result fc_debug_var_create(fc_debug_session *s, const char *name,
                               const char *exp);
 fc_result fc_debug_var_children(fc_debug_session *s, const char *name);
 fc_result fc_debug_var_delete(fc_debug_session *s, const char *name);
+
+/* 标量求值（stl_render 取 sizeof(T) 等）：-data-evaluate-expression 整串
+   加引号送出，字符集校验同 var_create 的 exp。结果落 st.eval_value／
+   st.eval_state；同一时刻只应有一个在途求值（会话命令本就串行）。 */
+fc_result fc_debug_eval(fc_debug_session *s, const char *expr);
 
 /* 请求退出：写 `-gdb-exit`；若会话已死或队列不可用则直接杀进程组。 */
 void fc_debug_terminate(fc_debug_session *s);

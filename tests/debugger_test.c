@@ -56,6 +56,11 @@ static const char *FAKE_GDB =
     "\"0x555555559010\",type=\"int *\"}]\\n(gdb) \\n' \"$tok\" ;;\n"
     "    \"-var-delete \"*)\n"
     "      printf '%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-data-evaluate-expression \"*sizeof*)\n"
+    "      printf '%s^done,value=\"4\"\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-data-evaluate-expression \"*boom*)\n"
+    "      printf '%s^error,msg=\"No symbol \\\\\"boom\\\\\" in current context.\""
+    "\\n(gdb) \\n' \"$tok\" ;;\n"
     "    *) printf '%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
     "  esac\n"
     "done\n";
@@ -166,6 +171,16 @@ int main(int argc, char **argv) {
        假 gdb 对任何 -var-create 都回显 v0 行，故以队列排空为完成判据。 */
     assert(fc_debug_var_create(&s, "va", view.expr) == FC_OK);
     WAIT(&s, s.out_token == -1 && s.q_len == 0);
+
+    /* 5c. 标量求值：成功落 eval_value／^error 置 3；非法表达式拒收 */
+    assert(fc_debug_eval(&s, "sizeof(int)") == FC_OK);
+    assert(s.st.eval_state == 1);
+    WAIT(&s, s.st.eval_state == 2);
+    assert(!strcmp(s.st.eval_value, "4"));
+    assert(fc_debug_eval(&s, "boom(x)") == FC_OK);
+    WAIT(&s, s.st.eval_state == 3);
+    assert(fc_debug_eval(&s, "a\"b") == FC_INVALID);
+    assert(fc_debug_eval(&s, "") == FC_INVALID);
 
     assert(fc_debug_var_delete(&s, "v0") == FC_OK);
     assert(s.st.varo_count == 0); /* 后代行级联移除 */

@@ -14,7 +14,8 @@ enum {
     CMD_LOCALS,
     CMD_EXIT,
     CMD_VARCREATE,
-    CMD_VARCHILDREN
+    CMD_VARCHILDREN,
+    CMD_EVAL
 };
 
 static int phase_live(fc_debug_phase p) {
@@ -62,12 +63,27 @@ static void dbg_console(fc_debug_session *s, const fc_mi_record *r,
     s->st.console_len += (int)n;
 }
 
-/* 按 file:line 主键 upsert 断点表。number<0 表示登记 pending。 */
+/* UI 以工作区全路径下断点，gdb 回执的 file= 常只给基名（fullname 也可能是
+   相对路径）：比对先全等，再退到基名＋行号。同名不同目录的极端并发场景按
+   旧条目优先，与 debug_ui 侧的合并口径一致。 */
+static const char *dbg_path_base(const char *p) {
+    const char *s = strrchr(p, '/'), *b = strrchr(p, '\\');
+    if (b && (!s || b > s)) s = b;
+    return s ? s + 1 : p;
+}
+
+static int dbg_file_same(const char *a, const char *b) {
+    if (!strcmp(a, b)) return 1;
+    return !strcmp(dbg_path_base(a), dbg_path_base(b));
+}
+
+/* 按 file:line 主键 upsert 断点表。number<0 表示登记 pending。
+   命中既有条目（含基名等价）时保留本地登记的文件写法。 */
 static void dbg_bkpt_upsert(fc_debug_session *s, const char *file, int line,
                             int number, int pending) {
     for (int i = 0; i < s->st.bkpt_count; i++) {
         fc_debug_bkpt *b = &s->st.bkpts[i];
-        if (b->line == line && !strcmp(b->file, file)) {
+        if (b->line == line && dbg_file_same(b->file, file)) {
             if (number >= 0) b->number = number;
             b->pending = (unsigned char)pending;
             return;
@@ -102,7 +118,10 @@ static void dbg_field_text(const fc_mi_record *r, const fc_mi_node *o,
 static void dbg_apply_bkpt_tuple(fc_debug_session *s, const fc_mi_record *r,
                                  const fc_mi_node *bkpt) {
     char file[FC_DBG_FILE_CAP] = "";
-    dbg_field_text(r, bkpt, "file", file, sizeof file);
+    /* 绝对路径优先：UI 以 workspace 下的全路径下断点，gdb 的 file= 往往只
+       给基名，fullname= 才是能对上的那份。无 fullname 时退回 file=。 */
+    dbg_field_text(r, bkpt, "fullname", file, sizeof file);
+    if (!file[0]) dbg_field_text(r, bkpt, "file", file, sizeof file);
     if (!file[0]) return; /* 函数断点等：本批不回填 */
     int number = fc_mi_number(r, fc_mi_find(r, bkpt, "number"), -1);
     int line = fc_mi_number(r, fc_mi_find(r, bkpt, "line"), 0);
@@ -193,7 +212,9 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
             int kind = s->out_kind;
             s->out_token = -1;
             s->out_kind = -1;
+            s->st.cmd_done++;
             if (r->res == FC_MI_R_ERROR) {
+                if (kind == CMD_EVAL) s->st.eval_state = 3;
                 if (root) dbg_field_text(r, root, "msg", s->st.error_msg,
                                          sizeof s->st.error_msg);
                 return;
@@ -238,6 +259,10 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
                         dbg_varo_apply(s, r, c ? c : el);
                     }
                 }
+            } else if (kind == CMD_EVAL && root) {
+                dbg_field_text(r, root, "value", s->st.eval_value,
+                               sizeof s->st.eval_value);
+                s->st.eval_state = 2;
             }
             return;
         }
@@ -251,6 +276,7 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
                 if (s->out_kind == CMD_EXEC) {
                     s->out_token = -1; /* 异步模式：停止即该命令终结 */
                     s->out_kind = -1;
+                    s->st.cmd_done++;
                 }
                 const fc_mi_node *fr = fc_mi_find(r, root, "frame");
                 s->st.frame_count = 0;
@@ -271,6 +297,7 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
                 if (s->out_kind == CMD_EXEC) {
                     s->out_token = -1;
                     s->out_kind = -1;
+                    s->st.cmd_done++;
                 }
                 s->st.phase = FC_DBG_RUNNING;
                 s->st.frame_count = 0;
@@ -419,7 +446,8 @@ fc_result fc_debug_delete_breakpoint(fc_debug_session *s, const char *file,
                                      int line) {
     int idx = -1, number = -1;
     for (int i = 0; i < s->st.bkpt_count; i++) {
-        if (s->st.bkpts[i].line == line && !strcmp(s->st.bkpts[i].file, file)) {
+        if (s->st.bkpts[i].line == line &&
+            dbg_file_same(s->st.bkpts[i].file, file)) {
             idx = i;
             number = s->st.bkpts[i].number;
             break;
@@ -518,6 +546,17 @@ fc_result fc_debug_var_delete(fc_debug_session *s, const char *name) {
     }
     s->st.varo_count = w;
     return dbg_enqueue(s, cmd, CMD_GENERIC);
+}
+
+fc_result fc_debug_eval(fc_debug_session *s, const char *expr) {
+    if (!varo_exp_ok(expr)) return FC_INVALID;
+    char cmd[FC_DBG_CMD_CAP];
+    int l = snprintf(cmd, sizeof cmd, "-data-evaluate-expression \"%s\"",
+                     expr);
+    if (l < 0 || l >= (int)sizeof cmd) return FC_TOO_LARGE;
+    fc_result r = dbg_enqueue(s, cmd, CMD_EVAL);
+    if (r == FC_OK) s->st.eval_state = 1;
+    return r;
 }
 
 void fc_debug_terminate(fc_debug_session *s) {
