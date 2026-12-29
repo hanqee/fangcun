@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
     state.session.active = state.session.pending_close = -1;
     state.session.last_message_key = UI_TEXT_COUNT;
     state.ui.welcome_page = true;
-    state.dlg.options_dialog_open = true;
+    state.dlg.open[FC_DIALOG_OPTIONS] = true;
     state.dlg.options_page = 0;
     assert(ui_save_settings(cfg, state.prefs.preferences));
 

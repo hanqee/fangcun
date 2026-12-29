@@ -42,11 +42,11 @@ int main(int argc, char **argv) {
     cui_app_destroy(zoom_app);
 
     perform_action(a, NULL, FC_ACTION_NEW_C);
-    assert(a->dlg.new_page_open && a->dlg.new_kind == 0 && a->session.count == 0);
+    assert(a->dlg.open[FC_DIALOG_NEW_PAGE] && a->dlg.new_kind == 0 && a->session.count == 0);
     create_from_page(a);
-    assert(!a->dlg.new_page_open && a->session.count == 1 && a->session.tabs[0]->doc.language == FC_C);
+    assert(!a->dlg.open[FC_DIALOG_NEW_PAGE] && a->session.count == 1 && a->session.tabs[0]->doc.language == FC_C);
     perform_action(a, NULL, FC_ACTION_NEW_CPP);
-    assert(a->dlg.new_page_open && a->dlg.new_kind == 1);
+    assert(a->dlg.open[FC_DIALOG_NEW_PAGE] && a->dlg.new_kind == 1);
     create_from_page(a);
     assert(a->session.count == 2 && a->session.tabs[1]->doc.language == FC_CPP);
     perform_action(a, NULL, FC_ACTION_CLOSE_TAB);
@@ -145,12 +145,12 @@ int main(int argc, char **argv) {
     p->prefs.preferences = ui_default_settings();
     p->session.last_message_key = UI_TEXT_COUNT;
     open_new_page(p, 2);
-    assert(p->dlg.new_page_open && !p->dlg.wizard_name[0] && p->dlg.new_kind == 2);
+    assert(p->dlg.open[FC_DIALOG_NEW_PAGE] && !p->dlg.wizard_name[0] && p->dlg.new_kind == 2);
     snprintf(p->dlg.wizard_dir, sizeof p->dlg.wizard_dir, "%s", argv[1]);
     snprintf(p->dlg.wizard_name, sizeof p->dlg.wizard_name, "projapp");
     p->dlg.wizard_lang = FC_CPP;
     create_from_page(p);
-    assert(!p->dlg.new_page_open && p->session.project_mode && fc_project_is_valid(p->session.workspace));
+    assert(!p->dlg.open[FC_DIALOG_NEW_PAGE] && p->session.project_mode && fc_project_is_valid(p->session.workspace));
     assert(p->session.count == 1 && p->session.tabs[0]->doc.has_path);
     assert(strstr(p->session.tabs[0]->doc.path, "src/main.cpp"));
     assert(p->session.last_message_key == UI_PROJECT_CREATED);
@@ -159,8 +159,8 @@ int main(int argc, char **argv) {
     snprintf(p->dlg.wizard_dir, sizeof p->dlg.wizard_dir, "%s", argv[1]);
     snprintf(p->dlg.wizard_name, sizeof p->dlg.wizard_name, "projapp");
     create_from_page(p);
-    assert(p->dlg.new_page_open && p->session.last_result == FC_CONFLICT);
-    p->dlg.new_page_open = false;
+    assert(p->dlg.open[FC_DIALOG_NEW_PAGE] && p->session.last_result == FC_CONFLICT);
+    p->dlg.open[FC_DIALOG_NEW_PAGE] = false;
 
     int cmake_available;
     {
@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
     p->dlg.wizard_lang = FC_C;
     p->dlg.wizard_shared = 1;
     create_from_page(p);
-    assert(!p->dlg.new_page_open && p->session.project_mode && fc_project_is_valid(p->session.workspace));
+    assert(!p->dlg.open[FC_DIALOG_NEW_PAGE] && p->session.project_mode && fc_project_is_valid(p->session.workspace));
     assert(p->session.count == 2);
     assert(strstr(p->session.tabs[0]->doc.path, "src/projlib.c"));
     assert(strstr(p->session.tabs[1]->doc.path, "examples/usage.c"));
@@ -274,9 +274,9 @@ int main(int argc, char **argv) {
     for (int pass = 0; pass < 6; pass++) {
         state.dlg.dialog_cmake_choice = pass % 3;
         state.dlg.confirm_close_all = pass == 2;
-        state.dlg.options_dialog_open = pass >= 4;
+        state.dlg.open[FC_DIALOG_OPTIONS] = pass >= 4;
         state.dlg.options_page = pass == 5;
-        state.dlg.new_page_open = pass < 4;
+        state.dlg.open[FC_DIALOG_NEW_PAGE] = pass < 4;
         state.dlg.new_kind = pass;
         if (pass == 5) strcpy(state.dlg.dialog_compiler_root, "/opt/homebrew");
         for (int frame = 0; frame < 3; frame++) {

@@ -86,10 +86,10 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     state.ui.text_zoom_step = zoom;
     if (kind == -2) state.dlg.dialog_cmake_choice = 1; /* trigger shows the long banner */
     if (kind >= 0) {
-        state.dlg.new_page_open = true;
+        state.dlg.open[FC_DIALOG_NEW_PAGE] = true;
         state.dlg.new_kind = kind;
     } else {
-        state.dlg.options_dialog_open = true;
+        state.dlg.open[FC_DIALOG_OPTIONS] = true;
         state.dlg.options_page = kind == -2;
     }
     int interactive_bad = 0, body_scrolls = 0, footer_ok = 0;

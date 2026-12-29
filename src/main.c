@@ -165,9 +165,23 @@ typedef struct {
     bool ws_restoring;             /* apply_workspace 恢复期间抑制自动落盘 */
 } app_ws;
 
+/* ---- P2 对话框注册表（决策 0004） ---- */
+enum fc_dialog_id {
+    FC_DIALOG_ABOUT,
+    FC_DIALOG_OPTIONS,
+    FC_DIALOG_NEW_PAGE,
+    FC_DIALOG_WS_NAME_FILE,
+    FC_DIALOG_WS_NAME_FOLDER,
+    FC_DIALOG_WS_RENAME,
+    FC_DIALOG_WS_DELETE,
+    FC_DIALOG_GIT_COMMIT,
+    FC_DIALOG_GIT_INIT,
+    FC_DIALOG_CLONE,
+    FC_DIALOG_COUNT
+};
+
 typedef struct {
-    bool clone_dialog_open;          /* welcome page 克隆仓库 dialog */
-    bool about_open;                 /* 帮助→关于方寸 弹窗（开发者模式连点载体） */
+    bool open[FC_DIALOG_COUNT];       /* 对话框注册表：索引即对话框编号 */
     int about_clicks;                /* 弹窗内品牌行连点的开发者模式手势计数 */
     long long about_last_ms;         /* 上一次连点时刻，超 3 秒窗口清零 */
     char clone_url[512];
@@ -176,7 +190,6 @@ typedef struct {
     fc_git_clone_job *clone_job;     /* 后台克隆任务，运行期间对话框显示进度 */
     char clone_target[FC_PATH_CAP];
     bool clone_cancelling;           /* 已请求取消，等待 worker 杀进程并清理目录 */
-    bool options_dialog_open;
     char dialog_cmake[FC_PATH_CAP], dialog_generator[UI_GENERATOR_MAX];
     char dialog_git[FC_PATH_CAP], dialog_compiler_root[FC_PATH_CAP];
     int dialog_cmake_choice; /* dropdown index inside 选项 */
@@ -189,7 +202,6 @@ typedef struct {
     int disk_conflict_tab;       /* tab index the conflict dialog acts on */
     bool confirm_reload;         /* prompt before a reload discards dirty edits */
     int reload_tab_index;        /* tab index the reload prompt acts on */
-    bool new_page_open;            /* the merged 新建 page (files + projects) */
     int new_kind;                  /* 0=C file, 1=C++ file, 2=app project, 3=library project, 4=Markdown file */
     char wizard_name[FC_PROJECT_NAME_MAX];
     char wizard_dir[FC_PATH_CAP];
@@ -205,14 +217,11 @@ typedef struct {
     char dialog_model_ctx[16];
     char dialog_model_err[256];   /* 保存前的模型校验失败原因，空为无 */
     fc_agent_check *model_check;  /* 保存模型时的后台可用性校验，NULL 为无 */
-    bool git_commit_dialog_open;
     char git_commit_msg[FC_GIT_MSG_MAX];
     char git_diff_path[FC_PATH_CAP]; /* selected file for diff preview */
     char git_diff_text[FC_OUTPUT_CAP]; /* cached diff output */
     bool git_diff_staged;          /* the selected diff is the staged (index) diff */
     bool git_diff_loaded;
-    bool git_init_dialog_open;
-    bool ws_new_file_open, ws_new_folder_open, ws_rename_open;
     char ws_name_parent[FC_PATH_CAP]; /* 新建文件/文件夹的目标目录 */
     char ws_name_target[FC_PATH_CAP]; /* 重命名的原路径 */
     char ws_name_input[300];
@@ -315,7 +324,7 @@ static void about_clicked(app_state *a) {
 }
 
 static void about_dialog(cui_ctx *ui, app_state *a) {
-    cui_dialog(ui, T(a, UI_ABOUT), &a->dlg.about_open, .width = 420) {
+    cui_dialog(ui, T(a, UI_ABOUT), &a->dlg.open[FC_DIALOG_ABOUT], .width = 420) {
         const char *brand = fc_brand_title();
         if (cui_button(ui, brand, .variant = CUI_BUTTON_LINK, .size = CUI_SIZE_LG))
             about_clicked(a);
@@ -328,7 +337,7 @@ static void about_dialog(cui_ctx *ui, app_state *a) {
             cui_text(ui, hint, .size = 13);
         }
         cui_dialog_footer(ui) {
-            if (cui_button(ui, T(a, UI_ABOUT_CLOSE))) a->dlg.about_open = false;
+            if (cui_button(ui, T(a, UI_ABOUT_CLOSE))) a->dlg.open[FC_DIALOG_ABOUT] = false;
         }
     }
 }
@@ -613,8 +622,8 @@ static int dirty_tabs(const app_state *a);
 static const char *git_tool(const app_state *a);
 
 static void ws_reset_dialogs(app_state *a) {
-    a->dlg.ws_new_file_open = a->dlg.ws_new_folder_open = a->dlg.ws_rename_open = false;
-    a->dlg.ws_delete_open = false;
+    a->dlg.open[FC_DIALOG_WS_NAME_FILE] = a->dlg.open[FC_DIALOG_WS_NAME_FOLDER] = a->dlg.open[FC_DIALOG_WS_RENAME] = false;
+    a->dlg.open[FC_DIALOG_WS_DELETE] = false;
     a->dlg.ws_name_error = a->dlg.ws_delete_error = UI_TEXT_COUNT;
     a->dlg.ws_name_parent[0] = a->dlg.ws_name_target[0] = a->dlg.ws_name_input[0] = 0;
     a->dlg.ws_delete_path[0] = 0;
@@ -1483,7 +1492,7 @@ static void git_init_repo(app_state *a) {
     char output[FC_OUTPUT_CAP];
     fc_result result = fc_git_init(git_tool(a), a->session.workspace, output, sizeof output);
     if (result != FC_OK) { status(a, result); return; }
-    a->dlg.git_init_dialog_open = false; /* 成功即关闭确认框，失败保留让用户看到状态栏报错 */
+    a->dlg.open[FC_DIALOG_GIT_INIT] = false; /* 成功即关闭确认框，失败保留让用户看到状态栏报错 */
     refresh_git(a);
     message_text(a, UI_RESULT_OK);
 }
@@ -1503,7 +1512,7 @@ static void git_do_commit(app_state *a) {
                                      output, sizeof output);
     if (result != FC_OK) { status(a, result); return; }
     a->dlg.git_commit_msg[0] = 0;
-    a->dlg.git_commit_dialog_open = false;
+    a->dlg.open[FC_DIALOG_GIT_COMMIT] = false;
     refresh_git(a);
     message_text(a, UI_RESULT_OK);
 }
@@ -1572,7 +1581,7 @@ static void compile_action(app_state *a) {
 }
 
 static void open_new_page(app_state *a, int kind) {
-    a->dlg.new_page_open = true;
+    a->dlg.open[FC_DIALOG_NEW_PAGE] = true;
     a->dlg.new_kind = kind;
     a->dlg.wizard_name[0] = 0;
     snprintf(a->dlg.wizard_dir, sizeof a->dlg.wizard_dir, "%s", a->session.workspace);
@@ -1592,7 +1601,7 @@ static void project_root(char *out, size_t cap, const char *dir, const char *nam
    kinds follow decision 0002: switch the workspace and open entry files. */
 static void create_from_page(app_state *a) {
     if (a->dlg.new_kind < 2 || a->dlg.new_kind == 4) {
-        a->dlg.new_page_open = false;
+        a->dlg.open[FC_DIALOG_NEW_PAGE] = false;
         new_file(a, a->dlg.new_kind == 0 ? FC_C : a->dlg.new_kind == 1 ? FC_CPP : FC_MD);
         a->session.message[0] = 0;
         a->session.has_result_message = false;
@@ -1615,7 +1624,7 @@ static void create_from_page(app_state *a) {
     snprintf(a->dlg.wizard_dir, sizeof a->dlg.wizard_dir, "%s", root);
     snprintf(a->dlg.wizard_name, sizeof a->dlg.wizard_name, "%s", desc.name);
     a->dlg.wizard_lang = desc.language;
-    a->dlg.new_page_open = false;
+    a->dlg.open[FC_DIALOG_NEW_PAGE] = false;
     request_switch_workspace(a, root, 1);
 }
 
@@ -2164,8 +2173,8 @@ static void ws_begin_create(app_state *a, const char *parent, bool folder) {
     a->dlg.ws_name_input[0] = 0;
     a->dlg.ws_name_error = UI_TEXT_COUNT;
     a->dlg.ws_name_epoch++;
-    if (folder) a->dlg.ws_new_folder_open = true;
-    else a->dlg.ws_new_file_open = true;
+    if (folder) a->dlg.open[FC_DIALOG_WS_NAME_FOLDER] = true;
+    else a->dlg.open[FC_DIALOG_WS_NAME_FILE] = true;
 }
 
 static void ws_begin_rename(app_state *a, const char *path) {
@@ -2173,13 +2182,13 @@ static void ws_begin_rename(app_state *a, const char *path) {
     snprintf(a->dlg.ws_name_input, sizeof a->dlg.ws_name_input, "%s", base_name(path));
     a->dlg.ws_name_error = UI_TEXT_COUNT;
     a->dlg.ws_name_epoch++;
-    a->dlg.ws_rename_open = true;
+    a->dlg.open[FC_DIALOG_WS_RENAME] = true;
 }
 
 static void ws_begin_delete(app_state *a, const char *path) {
     snprintf(a->dlg.ws_delete_path, sizeof a->dlg.ws_delete_path, "%s", path);
     a->dlg.ws_delete_error = UI_TEXT_COUNT;
-    a->dlg.ws_delete_open = true;
+    a->dlg.open[FC_DIALOG_WS_DELETE] = true;
 }
 
 static void ws_do_create(app_state *a, bool folder) {
@@ -2190,8 +2199,8 @@ static void ws_do_create(app_state *a, bool folder) {
         : fc_ws_create_file(a->session.workspace, a->dlg.ws_name_parent, a->dlg.ws_name_input,
                             created, sizeof created);
     if (r != FC_OK) { a->dlg.ws_name_error = ws_error_key(r); return; }
-    if (folder) a->dlg.ws_new_folder_open = false;
-    else a->dlg.ws_new_file_open = false;
+    if (folder) a->dlg.open[FC_DIALOG_WS_NAME_FOLDER] = false;
+    else a->dlg.open[FC_DIALOG_WS_NAME_FILE] = false;
     a->dlg.ws_name_error = UI_TEXT_COUNT;
     prune_workspace_folders(a);
     ws_expand_dir(a, a->dlg.ws_name_parent);
@@ -2207,7 +2216,7 @@ static void ws_do_rename(app_state *a) {
     fc_result r = fc_ws_rename(a->session.workspace, old_path, a->dlg.ws_name_input,
                                new_path, sizeof new_path);
     if (r != FC_OK) { a->dlg.ws_name_error = ws_error_key(r); return; }
-    a->dlg.ws_rename_open = false;
+    a->dlg.open[FC_DIALOG_WS_RENAME] = false;
     a->dlg.ws_name_error = UI_TEXT_COUNT;
     if (strcmp(old_path, new_path) != 0) {
         bool diff_changed = ws_sync_rename_state(a, old_path, new_path);
@@ -2225,7 +2234,7 @@ static void ws_do_delete(app_state *a) {
     snprintf(target, sizeof target, "%s", a->dlg.ws_delete_path);
     fc_result r = fc_ws_delete(a->session.workspace, target);
     if (r != FC_OK) { a->dlg.ws_delete_error = ws_error_key(r); return; }
-    a->dlg.ws_delete_open = false;
+    a->dlg.open[FC_DIALOG_WS_DELETE] = false;
     a->dlg.ws_delete_error = UI_TEXT_COUNT;
     ws_close_tabs_under(a, target);
     ws_clear_git_selection_under(a, target);
@@ -2421,7 +2430,7 @@ static void ws_draw_delete_dialog(cui_ctx *ui, app_state *a) {
     fc_format(desc, sizeof desc,
               is_dir ? UI_WS_DELETE_DIR_DESC : UI_WS_DELETE_FILE_DESC,
               base_name(target));
-    cui_dialog(ui, T(a, UI_WS_DELETE_TITLE), &a->dlg.ws_delete_open,
+    cui_dialog(ui, T(a, UI_WS_DELETE_TITLE), &a->dlg.open[FC_DIALOG_WS_DELETE],
                .description = desc, .width = 480) {
         int total = 0, dirty = 0;
         ws_tab_counts_under(a, target, &total, &dirty);
@@ -2441,7 +2450,7 @@ static void ws_draw_delete_dialog(cui_ctx *ui, app_state *a) {
                 .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
         }
         cui_dialog_footer(ui) {
-            if (cui_button(ui, T(a, UI_CANCEL))) a->dlg.ws_delete_open = false;
+            if (cui_button(ui, T(a, UI_CANCEL))) a->dlg.open[FC_DIALOG_WS_DELETE] = false;
             if (cui_button(ui, T(a, UI_WS_CTX_DELETE), .variant = CUI_BUTTON_DANGER))
                 ws_do_delete(a);
         }
@@ -2450,9 +2459,9 @@ static void ws_draw_delete_dialog(cui_ctx *ui, app_state *a) {
 
 static void ws_draw_dialogs(cui_ctx *ui, app_state *a) {
     about_dialog(ui, a);
-    ws_draw_name_dialog(ui, a, &a->dlg.ws_new_file_open, WS_OP_NEW_FILE);
-    ws_draw_name_dialog(ui, a, &a->dlg.ws_new_folder_open, WS_OP_NEW_FOLDER);
-    ws_draw_name_dialog(ui, a, &a->dlg.ws_rename_open, WS_OP_RENAME);
+    ws_draw_name_dialog(ui, a, &a->dlg.open[FC_DIALOG_WS_NAME_FILE], WS_OP_NEW_FILE);
+    ws_draw_name_dialog(ui, a, &a->dlg.open[FC_DIALOG_WS_NAME_FOLDER], WS_OP_NEW_FOLDER);
+    ws_draw_name_dialog(ui, a, &a->dlg.open[FC_DIALOG_WS_RENAME], WS_OP_RENAME);
     ws_draw_delete_dialog(ui, a);
 }
 
@@ -2505,7 +2514,7 @@ static void open_options(app_state *a) {
     a->dlg.dialog_default = a->prefs.preferences.default_model;
     a->dlg.dialog_edit_index = -1;
     sync_dialog_choices(a);
-    a->dlg.options_dialog_open = true;
+    a->dlg.open[FC_DIALOG_OPTIONS] = true;
 }
 
 static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    switch (action) {
@@ -3721,7 +3730,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             cui_row(ui, .width = CUI_FILL) {
                 cui_spacer(ui);
                 if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = T(a, UI_OPTIONS)))
-                    a->dlg.options_dialog_open = true;
+                    a->dlg.open[FC_DIALOG_OPTIONS] = true;
             }
         }
         cui_column(ui, .id = "welcome-content", .width = CUI_FILL, .height = CUI_FILL,
@@ -3768,7 +3777,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                         cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f, CUI_COLOR_ACCENT);
                         cui_label(ui, T(a, UI_CLONE_REPO));
                         cui_card_end(ui);
-                        if (clicked) a->dlg.clone_dialog_open = true;
+                        if (clicked) a->dlg.open[FC_DIALOG_CLONE] = true;
                     }
                     cui_gap(ui, 22);
                     cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
@@ -3811,7 +3820,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                     }
                     if (cui_button(ui, T(a, UI_CLONE_REPO), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_GIT_BRANCH))
-                        a->dlg.clone_dialog_open = true;
+                        a->dlg.open[FC_DIALOG_CLONE] = true;
                 }
                 cui_gap(ui, 10);
                 cui_scroll(ui, .id = "welcome-recent", .width = CUI_FILL, .height = CUI_FILL,
@@ -4243,9 +4252,9 @@ static int fangcun_main(void) {
     if (getenv("FC_SMOKE_PAGE")) {
         switch (getenv("FC_SMOKE_PAGE")[0]) {
         case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
-        case 'o': state.dlg.options_dialog_open = true;
+        case 'o': state.dlg.open[FC_DIALOG_OPTIONS] = true;
                   state.dlg.options_page = atoi(getenv("FC_SMOKE_PAGE") + 1); break;
-        case 'c': state.dlg.clone_dialog_open = true;
+        case 'c': state.dlg.open[FC_DIALOG_CLONE] = true;
                   snprintf(state.dlg.clone_url, sizeof state.dlg.clone_url, "%s",
                            getenv("FC_SMOKE_PAGE") + 1); break;
         case 'f': open_path(&state, getenv("FC_SMOKE_PAGE") + 1); break;
@@ -4416,9 +4425,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.confirm_close_all || state.dlg.confirm_close_folder ||
                                                state.dlg.confirm_ws_switch || state.dlg.disk_conflict ||
                                                state.dlg.confirm_reload ||
-                                               state.dlg.new_page_open || state.dlg.options_dialog_open ||
-                                               state.dlg.ws_new_file_open || state.dlg.ws_new_folder_open ||
-                                               state.dlg.ws_rename_open || state.dlg.ws_delete_open);
+                                               state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
+                                               state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
+                                               state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
         if (!state.ui.welcome_page) {
         cui_menu_bar(ui, "menubar") {
@@ -4499,7 +4508,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     toggle_git_log(&state);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_INIT_REPO), .disabled = state.git.git_state.is_repo))
-                    state.dlg.git_init_dialog_open = true;
+                    state.dlg.open[FC_DIALOG_GIT_INIT] = true;
                 if (cui_menu_item(ui, T(&state, UI_GIT_STAGE_ALL), .disabled = !state.git.git_state.is_repo || !state.git.git_state.file_count))
                     git_stage_all(&state);
                 if (cui_menu_item(ui, T(&state, UI_GIT_PUSH), .disabled = !state.git.git_state.is_repo))
@@ -4509,7 +4518,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
                 if (cui_menu_item(ui, T(&state, UI_ABOUT))) {
-                    state.dlg.about_open = true;
+                    state.dlg.open[FC_DIALOG_ABOUT] = true;
                     state.dlg.about_clicks = 0;
                 }
                 if (state.prefs.preferences.dev_mode) {
@@ -4800,11 +4809,11 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 state.dlg.clone_job = NULL;
                 state.dlg.clone_cancelling = false;
                 if (st == 3) {
-                    state.dlg.clone_dialog_open = false; /* 反悔：目录已清理，直接收场 */
+                    state.dlg.open[FC_DIALOG_CLONE] = false; /* 反悔：目录已清理，直接收场 */
                     state.dlg.clone_status[0] = 0;
-                } else if (state.dlg.clone_dialog_open) {
+                } else if (state.dlg.open[FC_DIALOG_CLONE]) {
                     if (st == 1) {
-                        state.dlg.clone_dialog_open = false;
+                        state.dlg.open[FC_DIALOG_CLONE] = false;
                         welcome_choice = 5;
                         open_workspace(&state, done_target);
                     } else {
@@ -4814,7 +4823,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
-        cui_dialog(ui, T(&state, UI_CLONE_REPO), &state.dlg.clone_dialog_open, .width = 560) {
+        cui_dialog(ui, T(&state, UI_CLONE_REPO), &state.dlg.open[FC_DIALOG_CLONE], .width = 560) {
             cui_column(ui, .gap = 8, .width = CUI_FILL) {
                 cui_label(ui, T(&state, UI_CLONE_URL));
                 cui_input(ui, "clone-url", state.dlg.clone_url, sizeof state.dlg.clone_url,
@@ -4855,7 +4864,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
             }
             cui_dialog_footer(ui) {
                 if (cui_button(ui, T(&state, UI_CANCEL), .disabled = state.dlg.clone_job != NULL))
-                    state.dlg.clone_dialog_open = false;
+                    state.dlg.open[FC_DIALOG_CLONE] = false;
                 if (state.dlg.clone_job &&
                     cui_button(ui, T(&state, state.dlg.clone_cancelling ? UI_CLONE_CANCELLING
                                                                     : UI_CLONE_CANCEL),
@@ -5020,7 +5029,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
             int vres = fc_agent_check_poll(state.dlg.model_check, verr, sizeof verr);
             if (vres) {
                 if (vres == 1) {
-                    if (state.dlg.options_dialog_open && state.dlg.dialog_edit_index >= 0)
+                    if (state.dlg.open[FC_DIALOG_OPTIONS] && state.dlg.dialog_edit_index >= 0)
                         model_form_commit(&state);
                 } else {
                     snprintf(state.dlg.dialog_model_err, sizeof state.dlg.dialog_model_err,
@@ -5028,7 +5037,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
                 fc_agent_check_free(state.dlg.model_check);
                 state.dlg.model_check = NULL;
-            } else if (!state.dlg.options_dialog_open) {
+            } else if (!state.dlg.open[FC_DIALOG_OPTIONS]) {
                 fc_agent_check_free(state.dlg.model_check);
                 state.dlg.model_check = NULL;
             }
@@ -5047,7 +5056,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
             cmake_items[cmake_count++] = T(&state, UI_SUITE_MANUAL);
             if (state.dlg.dialog_cmake_choice < 0) state.dlg.dialog_cmake_choice = cmake_count - 1;
             if (state.dlg.dialog_cmake_choice >= cmake_count) state.dlg.dialog_cmake_choice = cmake_count - 1;
-            cui_dialog(ui, T(&state, UI_OPTIONS), &state.dlg.options_dialog_open,
+            cui_dialog(ui, T(&state, UI_OPTIONS), &state.dlg.open[FC_DIALOG_OPTIONS],
                        .width = 680, .persistent = true) {
                 /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
                    (max_height) 才限高滚动，页脚常驻滚动区外。上限 = 视口−48
@@ -5546,7 +5555,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
                 }
                 cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.options_dialog_open = false;
+                    if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.open[FC_DIALOG_OPTIONS] = false;
                     if (cui_button(ui, T(&state, UI_COMPILER_APPLY), .variant = CUI_BUTTON_PRIMARY)) {
                         char cmake[FC_PATH_CAP];
                         if (state.dlg.dialog_cmake_choice == cmake_count - 1)
@@ -5579,14 +5588,14 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         state.agent.agent_block_count = 0;
                         state.agent.agent_sid[0] = 0;
                         agent_clear_attachments(&state);
-                        state.dlg.options_dialog_open = false;
+                        state.dlg.open[FC_DIALOG_OPTIONS] = false;
                     }
                 }
             }
         }
         /* 新建页同样无条件构建；kind 0/1 create untitled tabs, 2/3 run the
            project flow (0002). 计算放正文内，关闭时不做文件系统探测。 */
-        cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.dlg.new_page_open, .width = 720,
+        cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.dlg.open[FC_DIALOG_NEW_PAGE], .width = 720,
                    .persistent = true) {
             bool file_kind = state.dlg.new_kind < 2 || state.dlg.new_kind == 4;
             fc_project_type page_type = state.dlg.new_kind == 3 ? FC_PROJECT_LIB : FC_PROJECT_APP;
@@ -5734,26 +5743,26 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
             cui_dialog_footer(ui) {
-                if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.new_page_open = false;
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.open[FC_DIALOG_NEW_PAGE] = false;
                 if (cui_button(ui, T(&state, UI_CREATE),
                                .disabled = !can_create, .variant = CUI_BUTTON_PRIMARY))
                     create_from_page(&state);
             }
         }
         /* Git init dialog */
-        cui_dialog(ui, T(&state, UI_GIT_INIT_REPO), &state.dlg.git_init_dialog_open,
+        cui_dialog(ui, T(&state, UI_GIT_INIT_REPO), &state.dlg.open[FC_DIALOG_GIT_INIT],
                    .description = T(&state, UI_GIT_NO_REPO)) {
             cui_column(ui, .width = CUI_FILL, .gap = 8) {
                 cui_muted(ui, T(&state, UI_GIT_INIT_REPO));
             }
             cui_dialog_footer(ui) {
-                if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.git_init_dialog_open = false;
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.open[FC_DIALOG_GIT_INIT] = false;
                 if (cui_button(ui, T(&state, UI_GIT_INIT_REPO), .variant = CUI_BUTTON_PRIMARY))
                     git_init_repo(&state);
             }
         }
         /* Git commit dialog */
-        cui_dialog(ui, T(&state, UI_GIT_COMMIT_BTN), &state.dlg.git_commit_dialog_open,
+        cui_dialog(ui, T(&state, UI_GIT_COMMIT_BTN), &state.dlg.open[FC_DIALOG_GIT_COMMIT],
                    .description = T(&state, UI_GIT_CHANGES)) {
             cui_column(ui, .width = CUI_FILL, .gap = 8) {
                 cui_input(ui, "commit-msg-input", state.dlg.git_commit_msg, sizeof state.dlg.git_commit_msg,
@@ -5761,7 +5770,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                           .placeholder = T(&state, UI_GIT_COMMIT_MSG));
             }
             cui_dialog_footer(ui) {
-                if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.git_commit_dialog_open = false;
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.open[FC_DIALOG_GIT_COMMIT] = false;
                 if (cui_button(ui, T(&state, UI_GIT_COMMIT_BTN), .variant = CUI_BUTTON_PRIMARY))
                     git_do_commit(&state);
             }

@@ -449,7 +449,7 @@ int main(int argc, char **argv) {
 
         right_click_rect(tree_rect("ws"));
         choose_menu(T(&state, UI_WS_CTX_NEW_FOLDER));
-        assert(state.dlg.ws_new_folder_open);
+        assert(state.dlg.open[FC_DIALOG_WS_NAME_FOLDER]);
         assert(!strcmp(state.dlg.ws_name_parent, ws));
         assert(has_label(T(&state, UI_WS_NEW_FOLDER_TITLE)));
         assert(has_label(T(&state, UI_WS_NAME_LABEL)));
@@ -457,20 +457,20 @@ int main(int argc, char **argv) {
         assert(!strcmp(state.dlg.ws_name_input, "bad/name"));
         assert(has_label(T(&state, UI_WS_ERR_NAME_CHARS)));
         press_key(CUI_KEY_ENTER, 0);
-        assert(state.dlg.ws_new_folder_open);
+        assert(state.dlg.open[FC_DIALOG_WS_NAME_FOLDER]);
         assert(state.session.count == 2);
         assert(!file_exists(bad_dir));
         click_rect(menu_label_rect(T(&state, UI_CANCEL)));
-        assert(!state.dlg.ws_new_folder_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_NAME_FOLDER]);
 
         right_click_rect(tree_rect("ws"));
         choose_menu(T(&state, UI_WS_CTX_NEW_FOLDER));
-        assert(state.dlg.ws_new_folder_open);
+        assert(state.dlg.open[FC_DIALOG_WS_NAME_FOLDER]);
         assert(!state.dlg.ws_name_input[0]);
         type_text("新 建 目录");
         assert(!strcmp(state.dlg.ws_name_input, "新 建 目录"));
         press_key(CUI_KEY_ENTER, 0);
-        assert(!state.dlg.ws_new_folder_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_NAME_FOLDER]);
         assert(fc_ws_is_dir(newdir));
         assert(!state.ws.ws_root_collapsed);
         assert(has_label("新 建 目录"));
@@ -489,18 +489,18 @@ int main(int argc, char **argv) {
 
         right_click_rect(tree_rect("新 建 目录"));
         choose_menu(T(&state, UI_WS_CTX_NEW_FILE));
-        assert(state.dlg.ws_new_file_open);
+        assert(state.dlg.open[FC_DIALOG_WS_NAME_FILE]);
         assert(!strcmp(state.dlg.ws_name_parent, newdir));
         type_text("existing.c");
         press_key(CUI_KEY_ENTER, 0);
-        assert(state.dlg.ws_new_file_open);
+        assert(state.dlg.open[FC_DIALOG_WS_NAME_FILE]);
         assert(has_label(T(&state, UI_WS_ERR_EXISTS)));
         assert(state.session.count == 2);
         replace_text("新 文件.c");
         assert(!strcmp(state.dlg.ws_name_input, "新 文件.c"));
         assert(!has_label(T(&state, UI_WS_ERR_EXISTS)));
         press_key(CUI_KEY_ENTER, 0);
-        assert(!state.dlg.ws_new_file_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_NAME_FILE]);
         assert(fc_ws_exists(newfile) && !fc_ws_is_dir(newfile));
         assert(state.session.count == 3 && state.session.active == 2);
         assert(!strcmp(state.session.tabs[2]->doc.path, newfile));
@@ -519,10 +519,10 @@ int main(int argc, char **argv) {
         assert(b_state && !*b_state);
         right_click_rect(tree_rect("b"));
         choose_menu(T(&state, UI_WS_CTX_NEW_FILE));
-        assert(state.dlg.ws_new_file_open);
+        assert(state.dlg.open[FC_DIALOG_WS_NAME_FILE]);
         type_text("fresh.c");
         press_key(CUI_KEY_ENTER, 0);
-        assert(!state.dlg.ws_new_file_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_NAME_FILE]);
         assert(fc_ws_exists(fresh));
         b_state = folder_open(&state, b);
         assert(b_state && *b_state);
@@ -552,14 +552,14 @@ int main(int argc, char **argv) {
 
         right_click_rect(tree_rect("alpha.c"));
         choose_menu(T(&state, UI_WS_CTX_RENAME));
-        assert(state.dlg.ws_rename_open);
+        assert(state.dlg.open[FC_DIALOG_WS_RENAME]);
         assert(!strcmp(state.dlg.ws_name_target, alpha));
         assert(!strcmp(state.dlg.ws_name_input, "alpha.c"));
         assert(has_label(T(&state, UI_WS_RENAME_TITLE)));
         replace_text("bad/name");
         assert(!strcmp(state.dlg.ws_name_input, "bad/name"));
         press_key(CUI_KEY_ENTER, 0);
-        assert(state.dlg.ws_rename_open);
+        assert(state.dlg.open[FC_DIALOG_WS_RENAME]);
         assert(has_label(T(&state, UI_WS_ERR_NAME_CHARS)));
         assert(fc_ws_exists(alpha));
         assert(!strcmp(state.session.tabs[0]->doc.path, alpha));
@@ -567,7 +567,7 @@ int main(int argc, char **argv) {
 
         replace_text("taken.c");
         press_key(CUI_KEY_ENTER, 0);
-        assert(state.dlg.ws_rename_open);
+        assert(state.dlg.open[FC_DIALOG_WS_RENAME]);
         assert(has_label(T(&state, UI_WS_ERR_EXISTS)));
         assert(fc_ws_exists(alpha));
         assert(!strcmp(state.session.tabs[0]->doc.path, alpha));
@@ -575,7 +575,7 @@ int main(int argc, char **argv) {
         replace_text("alpha renamed.c");
         assert(!has_label(T(&state, UI_WS_ERR_EXISTS)));
         press_key(CUI_KEY_ENTER, 0);
-        assert(!state.dlg.ws_rename_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_RENAME]);
         assert(fc_ws_exists(new_alpha) && !fc_ws_exists(alpha));
         assert(state.session.tabs[0]->doc.has_path);
         assert(!strcmp(state.session.tabs[0]->doc.path, new_alpha));
@@ -602,12 +602,12 @@ int main(int argc, char **argv) {
 
         right_click_rect(tree_rect("a"));
         choose_menu(T(&state, UI_WS_CTX_RENAME));
-        assert(state.dlg.ws_rename_open);
+        assert(state.dlg.open[FC_DIALOG_WS_RENAME]);
         assert(!strcmp(state.dlg.ws_name_target, a));
         assert(!strcmp(state.dlg.ws_name_input, "a"));
         replace_text("a renamed");
         press_key(CUI_KEY_ENTER, 0);
-        assert(!state.dlg.ws_rename_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_RENAME]);
         assert(fc_ws_is_dir(new_a) && !fc_ws_exists(a));
         assert(!strcmp(state.session.tabs[1]->doc.path, new_util));
         assert(state.session.tabs[1]->doc.dirty == 1);
@@ -654,7 +654,7 @@ int main(int argc, char **argv) {
 
         right_click_rect(tree_rect("新 建 目录"));
         choose_menu(T(&state, UI_WS_CTX_DELETE));
-        assert(state.dlg.ws_delete_open);
+        assert(state.dlg.open[FC_DIALOG_WS_DELETE]);
         assert(!strcmp(state.dlg.ws_delete_path, newdir));
         char expected_desc[FC_PATH_CAP + 160], expected_tabs[192], expected_dirty[192];
         fc_format(expected_desc, sizeof expected_desc,
@@ -666,7 +666,7 @@ int main(int argc, char **argv) {
         fc_format(expected_dirty, sizeof expected_dirty, UI_WS_DELETE_TABS_DIRTY, 1);
         assert(has_label(expected_dirty));
         click_rect(menu_label_rect(T(&state, UI_CANCEL)));
-        assert(!state.dlg.ws_delete_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_DELETE]);
         assert(fc_ws_is_dir(newdir));
         assert(state.session.count == 5);
         assert(state.session.tabs[2]->doc.dirty == 1);
@@ -674,9 +674,9 @@ int main(int argc, char **argv) {
 
         right_click_rect(tree_rect("新 建 目录"));
         choose_menu(T(&state, UI_WS_CTX_DELETE));
-        assert(state.dlg.ws_delete_open);
+        assert(state.dlg.open[FC_DIALOG_WS_DELETE]);
         click_rect(bottom_label_rect(T(&state, UI_WS_CTX_DELETE)));
-        assert(!state.dlg.ws_delete_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_DELETE]);
         assert(!fc_ws_exists(newdir));
         assert(state.session.count == 3);
         for (int i = 0; i < state.session.count; i++)
@@ -703,20 +703,20 @@ int main(int argc, char **argv) {
         /* Delete a plain file: description names the file, cancel then confirm. */
         right_click_rect(tree_rect("taken.c"));
         choose_menu(T(&state, UI_WS_CTX_DELETE));
-        assert(state.dlg.ws_delete_open);
+        assert(state.dlg.open[FC_DIALOG_WS_DELETE]);
         char file_desc[FC_PATH_CAP + 160];
         fc_format(file_desc, sizeof file_desc, UI_WS_DELETE_FILE_DESC, "taken.c");
         assert(file_desc[0]);
         assert(has_label(file_desc));
         assert(!has_label(expected_tabs));
         click_rect(menu_label_rect(T(&state, UI_CANCEL)));
-        assert(!state.dlg.ws_delete_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_DELETE]);
         assert(fc_ws_exists(taken));
         right_click_rect(tree_rect("taken.c"));
         choose_menu(T(&state, UI_WS_CTX_DELETE));
-        assert(state.dlg.ws_delete_open);
+        assert(state.dlg.open[FC_DIALOG_WS_DELETE]);
         click_rect(bottom_label_rect(T(&state, UI_WS_CTX_DELETE)));
-        assert(!state.dlg.ws_delete_open);
+        assert(!state.dlg.open[FC_DIALOG_WS_DELETE]);
         assert(!fc_ws_exists(taken));
 
         /* Dirty tabs keep the close-folder menu on the existing confirmation flow. */
