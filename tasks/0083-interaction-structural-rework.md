@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
+状态：S1 已完成（2026-12-29）；S2–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
 
 ## 决策记录
 
@@ -88,23 +88,46 @@
 
 ## 实施记录
 
-- <待开工>
+### S1 设置对话框 IDEA 草稿模型（2026-12-29 完成）
+
+- 草稿基建：`app_dlg` 新增 `ui_settings draft`／`draft_preview_rescan`／`options_pending_close`；`open_options()` 整表快照，外观／编辑器／运行／工具链／模型五页控件全部改绑草稿字段，原 `dialog_compiler_root/kit_id/cc/cxx/cmake/generator/git/models/model_count/default` 散字段删除（仅留下拉索引 `dialog_cmake_choice`）。
+- 范围预检：`ui_settings.c` 的校验段提为公开 `ui_validate_settings()`，`ui_save_settings` 复用它，"应用"前对草稿预检。
+- 提交管线（main.c）：`options_preview_rescan()` 按草稿目录预览扫描、只进运行时态并记污染；`options_commit()` 按真实 diff 触发副作用（语言／主题／缩放／字体／soft_wrap／kit 各自变化才动作），模型真实变更才 `fc_agent_destroy` 重建并清 block/sid/附件，回写后 `persist_preferences()` 一次；`options_apply()`＝校验→（模型变更且有活会话）弹 `FC_DIALOG_AGENT_REBUILD` 确认挂起→否则提交；`options_cancel()`＝丢弃草稿、按污染标记还原重扫、关窗零落盘。
+- 页脚三钮：取消／应用／确定（`UI_COMPILER_OK`，zh"确定"／en "OK"，与决策口径一致）；确定＝应用成功才关窗。重建确认弹窗按 `UI_AGENT_REBUILD_TITLE/MSG` 渲染，"取消"＝中止本次应用、选项窗与草稿保留；新弹窗纳入快捷键抑制名单。
+- 测试：新增 `tests/options_draft_test.c`（取消零回写／应用落盘／模型未变不碰 Agent 哨兵／校验失败零回写／模型变更确认挂起／确定关窗全链路）；`dialog_layout_test` 页脚断言改三钮口径；`startup_last_project_test` 外观页改按草稿语义驱动真实点击；`ui_settings_test` 补 `ui_validate_settings` 断言；`workspace_tabs_test` 散字段迁移。`.temp/run_tests2.sh` 用例清单纳入新测试。
 
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
-| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | 待验证 |
+| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1 设置草稿管线已落地；S2–S6 待开工 |
+| src/ui_settings.c/.h | `ui_validate_settings()` 预检提为公开 API | 已验证（ui_settings_test 断言） |
+| src/i18n_keys.inl / i18n_en.c | 重建确认标题/文案、校验失败提示、页脚"确定"键 | 已验证（zh/en 双键） |
+| tests/options_draft_test.c | S1 草稿管线回归 | 绿 |
+| tests/dialog_layout_test.c | 页脚断言改三钮口径 | 绿 |
+| tests/startup_last_project_test.c | 外观页改按草稿语义点击断言 | 绿 |
+| tests/ui_settings_test.c | 补 `ui_validate_settings` 用例 | 绿 |
+| tests/workspace_tabs_test.c | 散草稿字段迁移至 draft | 绿 |
+| .temp/run_tests2.sh | 用例清单纳入 options_draft_test | 已改（.temp 不入库） |
 
 ## 验证结果
 
 | 验收项 | 方法与环境 | 结果 | 证据 |
 | --- | --- | --- | --- |
-| <与验收条件对应> | 待执行 | 未执行 | - |
+| S1 取消完整回退（草稿改动不落盘） | macOS 无头：`options_draft_test` 断言 prefs 与设置文件不变 | 通过 | `build/t_options_draft_test` PASS |
+| S1 应用＝校验→回写→落盘一次、不关窗 | 同上（tab/generator 改动＋哨兵指针不碰） | 通过 | 同上 |
+| S1 确定＝应用成功才关窗 | 同上（无改动确定、模型变更确认后确定两路径） | 通过 | 同上 |
+| 模型真实变更先弹确认再重建 Agent | 同上（确认挂起→取消保留草稿；无会话直接提交） | 通过 | 同上 |
+| 校验失败保持开窗零回写 | 同上（tab_size 越界） | 通过 | 同上 |
+| 页脚三钮在四种窗口×两档缩放可见 | `dialog_layout_test` 三钮断言 | 通过 | 套件 PASS |
+| 外观页开关随"应用/确定"生效 | `startup_last_project_test` 真实鼠标点击链路 | 通过 | 套件 PASS |
+| `ui_validate_settings` 口径与保存一致 | `ui_settings_test` 新增越界/model 断言 | 通过 | 套件 PASS |
+| 全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-29） | 通过 | **27 过 0 失败**（基线 26＋新增 options_draft_test） |
+| Windows 7/10/11 草稿管线 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
 
 ## 遗留问题与下一步
 
-- 实施方案已定稿（见上节），下一步按 S1 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
+- S1 已落地；下一步按 S2 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
 - 若发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
 
 ## 外部参考（如适用）
