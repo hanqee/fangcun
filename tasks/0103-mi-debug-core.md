@@ -76,6 +76,8 @@
 - 会话测试为假 gdb 驱动的行为等价断言（macOS，无真 gdb）；`FC_DBG_EXITED/FAILED` 双路径、短写续写、队满拒绝均覆盖。
 - 未执行：真 gdb 会话（macOS 未装 gdb；Windows 实机断点命中属门禁③）；stl_render 的真 gdb 取值链（`sizeof(T)` 求值、伪数组 varobj 实际展开）已在假 gdb 下闭环，真 gdb 行为待联调；UI 批消费 `fc_debug_state` 已完成接线，`fc_dbgui_draw_body` 与线号槽红点的实际渲染效果本机未跑界面 smoke（无头测试仅覆盖数据链）；`make CROSS=win` 交叉构建（本批未跑，见遗留）。
 
+- 回归套件后续收口：`.temp/run_tests2.sh` 补 CUI 链接桩（仅链给不内联 cui.c 的 `i18n_test`/`ui_settings_test`）消除两处既有 BUILD-FAIL；`ui_settings_test` 随之暴露真失败——version 断言按紧凑 JSON 匹配而 `ui_save_settings` 走 `cJSON_Print` 美化格式，改为 `strstr`＋`atoi` 格式无关校验。全量重跑 **26 PASS / 0 FAIL**。
+
 ## 遗留问题与下一步
 
 - UI 批已落地（第三批）：变量视图/调用栈/断点标记经 debug_ui 消费 fc_debug_state 与 stl_render；界面渲染效果与真 gdb 联调待 VM 批次。
