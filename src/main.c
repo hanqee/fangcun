@@ -78,6 +78,7 @@ typedef struct {
     int count, active, pending_close;
     unsigned next_id;
     bool confirm_close, confirm_exit, exit_approved;
+    bool back_to_welcome;            /* 0083 S2：关闭文件夹后回欢迎阶段 */
     char workspace[FC_PATH_CAP];
     folder_state folders[MAX_FOLDERS];
     int folder_count;
@@ -97,7 +98,6 @@ typedef struct {
     float sidebar_ratio, bottom_ratio;
     char welcome_query[FC_PATH_CAP]; /* welcome page search filter */
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
-    bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
     int welcome_nav;                 /* welcome sidebar page: 0=projects, 1=plugins, 2=learn, 3=customize */
     int text_zoom_step; /* -3..11; one step = 1pt over 13pt base (10..24pt) */
     /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
@@ -589,7 +589,6 @@ static bool startup_open_last_project(app_state *a) {
 }
 
 static void open_path(app_state *a, const char *path) {
-    a->ui.welcome_page = false;
     for (int i = 0; i < a->session.count; i++) {
         if (a->session.tabs[i]->doc.has_path && !strcmp(a->session.tabs[i]->doc.path, path)) {
             a->session.active = i;
@@ -673,7 +672,6 @@ static void apply_workspace(app_state *a, const char *path) {
     ui_note_recent_folder(&a->prefs.preferences, path);
     persist_preferences(a);
     welcome_refresh_branches(a);
-    a->ui.welcome_page = false;
 
     static fc_ws_state s; /* 约 550KB，不能放 Windows 默认 1MB 栈上 */
     fc_ws_load(path, &s);
@@ -881,8 +879,10 @@ static void close_folder(app_state *a) {
     a->session.message[0] = 0;
     a->session.has_result_message = false;
     a->session.last_message_key = UI_TEXT_COUNT;
-    a->ui.welcome_page = true;
     a->ui.welcome_nav = 0;
+    /* 0083 S2：关闭文件夹＝回欢迎阶段（IDEA Close Project），
+       由主循环销毁主窗并重开欢迎窗。 */
+    a->session.back_to_welcome = true;
 }
 
 static void request_close_folder(app_state *a) {
@@ -2637,7 +2637,6 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_ZOOM_RESET: set_text_zoom(a, ui, 0); break;
     case FC_ACTION_TAB_NEXT: switch_tab(a, 1); break;
     case FC_ACTION_TAB_PREV: switch_tab(a, -1); break;
-    case FC_ACTION_TOGGLE_WELCOME: a->ui.welcome_page = !a->ui.welcome_page; break;
     case FC_ACTION_TOGGLE_PROJECT_PANEL: toggle_project_panel(a); break;
     case FC_ACTION_TOGGLE_SOFT_WRAP: a->ui.wrap_view = wrap_active(a) ? 0 : 1; break;
     case FC_ACTION_TOGGLE_MD_PREVIEW: {
@@ -3758,7 +3757,6 @@ static void remove_recent_folder(app_state *a, int index) {
     welcome_refresh_branches(a);
 }
 
-static int welcome_choice = -1; /* -1=none, 3=open folder, 4=new project, 5=open recent（0104 起 0/1/2 新建单文件出口已移除） */
 
 static bool path_exists(const char *p) {
 #ifdef _WIN32
@@ -4142,7 +4140,6 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                             cui_card_end(ui);
                             cui_label(ui, T(a, UI_NEW_PROJECT));
                             if (clicked) {
-                                welcome_choice = 4;
                                 open_new_page(a, 2);
                             }
                         }
@@ -4157,7 +4154,6 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                             if (clicked) {
                                 open_folder(a);
                                 /* 取消选择文件夹时留在欢迎页，不再静默退出（1.2）。 */
-                                if (a->session.workspace[0]) welcome_choice = 3;
                             }
                         }
                         cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16 * s) {
@@ -4179,13 +4175,11 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                               .clearable = true);
                     if (cui_button(ui, T(a, UI_NEW_PROJECT), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_PLUS)) {
-                        welcome_choice = 4;
                         open_new_page(a, 2);
                     }
                     if (cui_button(ui, T(a, UI_OPEN), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_FOLDER_OPEN)) {
                         open_folder(a);
-                        if (a->session.workspace[0]) welcome_choice = 3; /* 同 1.2：取消不退出 */
                     }
                     if (cui_button(ui, T(a, UI_CLONE_REPO), .size = CUI_SIZE_SM,
                                   .icon = CUI_ICON_GIT_BRANCH))
@@ -4234,7 +4228,6 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                             break; /* list shifted; rebuild next frame */
                         }
                         if (opened) {
-                            welcome_choice = 5;
                             open_workspace(a, path);
                             break;
                         }
@@ -4538,7 +4531,7 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
 
 /* === P3：draw_frame 分层外提 ===
    以下各段从 draw_frame 体内原样搬移：绘制调用顺序与 CUI 作用域相对关系
-   保持不变（0077 约束），段内仍直接引用全局 state/app/welcome_choice。
+   保持不变（0077 约束），段内仍直接引用全局 state/app。
    菜单与工具条的动作已在统一改造中全部走 perform_action 单路径。 */
 
 typedef struct {
@@ -4613,8 +4606,6 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                 if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) perform_action(&state, ui, FC_ACTION_HIDE_OUTPUT);
             }
             cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
-                if (cui_menu_item(ui, T(&state, UI_WELCOME_PAGE)))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_WELCOME);
                 if (cui_menu_item(ui, T(&state, state.ui.project_panel_visible ?
                                              UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL)))
                     perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
@@ -4953,7 +4944,6 @@ static void draw_clone_dialog(cui_ctx *ui) {
                 } else if (state.dlg.open[FC_DIALOG_CLONE]) {
                     if (st == 1) {
                         state.dlg.open[FC_DIALOG_CLONE] = false;
-                        welcome_choice = 5;
                         open_workspace(&state, done_target);
                     } else {
                         snprintf(state.dlg.clone_status, sizeof state.dlg.clone_status, "%s: %s",
@@ -5088,13 +5078,11 @@ static void draw_confirm_dialogs(cui_ctx *ui) {
                 if (cui_button(ui, T(&state, UI_WS_SWITCH_DISCARD), .variant = CUI_BUTTON_DANGER)) {
                     state.dlg.confirm_ws_switch = false;
                     finish_workspace_switch(&state);
-                    if (!app) welcome_choice = 3; /* 欢迎窗口内完成切换后进主界面 */
                 }
                 if (cui_button(ui, T(&state, UI_WS_SWITCH_SAVE), .variant = CUI_BUTTON_PRIMARY)) {
                     if (save_all(&state)) {
                         state.dlg.confirm_ws_switch = false;
                         finish_workspace_switch(&state);
-                        if (!app) welcome_choice = 3;
                     }
                 }
             }
@@ -6033,6 +6021,7 @@ static void draw_git_dialogs(cui_ctx *ui) {
 
 
 static void draw_frame(cui_ctx *ui, void *user);
+static void draw_welcome_frame(cui_ctx *ui, void *user);
 
 /* Compute a default window size that fits the primary screen: 80% of the
    screen, capped at max_w x max_h, with a minimum of min_w x min_h.
@@ -6078,6 +6067,72 @@ static void compute_window_geometry(cui_window_placement *pl,
     pl->x = (screen_w - win_w) / 2;
     pl->y = (screen_h - win_h) / 2;
 #endif
+}
+
+/* 0083 S2：两阶段共用的建窗配方——摆放、主题、字体、文本缩放与帧回调。
+   快捷键挂载只属于主窗口；欢迎态的接线由页内点击直接驱动。 */
+static cui_app *create_app_window(app_state *a, const cui_window_placement *placement, bool main_window) {
+    cui_app *w = cui_app_create(&(cui_app_desc){
+        .title = fc_brand_title(),
+        .placement = placement,
+        .follow_system_theme = a->prefs.preferences.theme == UI_THEME_SYSTEM,
+        .theme = a->prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
+    if (!w) return NULL;
+    if (fc_font_setup(cui_app_ui(w)) == FC_FONT_MISSING) {
+        fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
+        cui_app_destroy(w);
+        return NULL;
+    }
+    apply_text_scale(a, cui_app_ui(w));
+    fc_editor_font_apply(cui_app_ui(w), a->prefs.preferences.font_family);
+    if (main_window) fc_shortcut_attach(cui_app_ui(w), &a->session.shortcuts);
+    cui_app_set_frame_callback(w, main_window ? draw_frame : draw_welcome_frame, NULL);
+    return w;
+}
+
+/* 0083 S2：欢迎态唯一载体是独立欢迎窗口（1100×720，版式冻结）。
+   返回 1＝新建/打开/克隆/最近已在工作窗内定下工作区，0＝未做选择关窗（退出），
+   -1＝建窗失败（致命）。对话框取消一律留在本循环，workspace 落定才离开（0080 口径）。 */
+static int run_welcome_window(app_state *a) {
+    cui_window_placement wpl;
+    compute_window_geometry(&wpl, 1100, 720, 760, 520);
+    cui_app *wapp = create_app_window(a, &wpl, false);
+    if (!wapp) { FC_LOGE("app", "welcome window create failed"); return -1; }
+    FC_LOGI("app", "welcome window ready");
+    while (cui_app_frame(wapp)) {
+        draw_welcome_frame(cui_app_ui(wapp), NULL);
+        if (a->session.workspace[0]) break;
+    }
+    bool chosen = a->session.workspace[0] != '\0';
+    FC_LOGI("app", "welcome loop end chosen=%d", (int)chosen);
+    cui_app_destroy(wapp);
+    return chosen ? 1 : 0;
+}
+
+/* 0083 S2：主窗口阶段循环。返回 0＝用户退出，1＝关闭文件夹回欢迎阶段，
+   -1＝窗口重建失败（致命）。 */
+static int run_workspace_phase(app_state *a, const cui_window_placement *placement) {
+    for (;;) {
+        if (!cui_app_frame(app)) {
+            if (getenv("CUI_SCREENSHOT") || !handle_window_close(a)) return 0;
+            /* Hide the old window before creating the new one, so there
+               is no black gap between destroy and create. */
+#if defined(_WIN32)
+            void *old_hwnd = cui_app_native_window(app);
+            if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
+#endif
+            cui_app *new_app = create_app_window(a, placement, true);
+            if (!new_app) return -1;
+            cui_app_destroy(app);
+            app = new_app;
+            continue;
+        }
+        draw_frame(cui_app_ui(app), NULL);
+        if (a->session.back_to_welcome) {
+            a->session.back_to_welcome = false;
+            return 1;
+        }
+    }
 }
 
 static int fangcun_main(void) {
@@ -6128,10 +6183,12 @@ static int fangcun_main(void) {
         }
     }
 
-    /* === Welcome phase: separate small window, no menu bar ===
-       The user picks an action (new project, open folder, recent project, clone);
-       the welcome window closes and the main IDE opens with the result.
-       Screenshot smoke runs skip it and open a folder straight into the IDE. */
+    /* === 两阶段生命周期（0083 S2，仿 IDEA）===
+       默认先停在独立欢迎窗口；新建/打开/克隆/最近真正定下工作区后
+       才创建主窗进入工作区阶段（无中间态主窗闪烁）。"关闭文件夹"
+       ＝销毁主窗回欢迎窗，状态复位走 close_folder 单入口。
+       截图冒烟与"启动打开上次项目"开关直接进工作区阶段。 */
+    bool direct_workspace = false;
     if (getenv("FC_SMOKE_WORKSPACE")) {
         open_workspace(&state, getenv("FC_SMOKE_WORKSPACE"));
         if (state.git.git_state.is_repo) {
@@ -6139,93 +6196,32 @@ static int fangcun_main(void) {
             show_bottom(&state, 2);
         }
         if (getenv("FC_SMOKE_CLOSE_FOLDER")) close_folder(&state);
+        direct_workspace = true;
     } else if (startup_open_last_project(&state)) {
-        /* 设置允许且上次项目仍存在：跳过欢迎窗口，直接进入主界面。 */
-        state.ui.welcome_page = false;
-    } else {
-        cui_window_placement wpl;
-        compute_window_geometry(&wpl, 1100, 720, 760, 520);
-        cui_app *wapp = cui_app_create(&(cui_app_desc){
-            .title = fc_brand_title(),
-            .placement = &wpl,
-            .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
-            .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-        if (!wapp) { FC_LOGE("app", "welcome window create failed"); return 1; }
-        if (fc_font_setup(cui_app_ui(wapp)) == FC_FONT_MISSING) {
-            cui_app_destroy(wapp);
-            return 1;
-        }
-        apply_text_scale(&state, cui_app_ui(wapp));
-        fc_editor_font_apply(cui_app_ui(wapp), state.prefs.preferences.font_family);
-        state.ui.welcome_page = true;
-        cui_app_set_frame_callback(wapp, draw_frame, NULL);
-        FC_LOGI("app", "welcome window ready");
-        while (cui_app_frame(wapp)) {
-            draw_frame(cui_app_ui(wapp), NULL);
-            if (welcome_choice >= 0) break;
-        }
-        FC_LOGI("app", "welcome loop end choice=%d", welcome_choice);
-        cui_app_destroy(wapp);
-        state.ui.welcome_page = false;
-        if (welcome_choice < 0) return 0; /* user closed without choosing */
+        direct_workspace = true; /* 设置允许且上次项目仍存在：跳过欢迎窗口。 */
     }
 
-    /* === Main phase: the full IDE window === */
     cui_window_placement placement;
     compute_window_geometry(&placement, 1200, 780, 800, 500);
-
-    app = cui_app_create(&(cui_app_desc){
-        .title = fc_brand_title(),
-        .placement = &placement,
-        .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
-        .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-    if (!app) { FC_LOGE("app", "main window create failed"); return 1; }
-    if (fc_font_setup(cui_app_ui(app)) == FC_FONT_MISSING) {
-        fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
-        cui_app_destroy(app);
-        for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-        return 1;
-    }
-    apply_text_scale(&state, cui_app_ui(app));
-    fc_editor_font_apply(cui_app_ui(app), state.prefs.preferences.font_family);
-    fc_shortcut_attach(cui_app_ui(app), &state.session.shortcuts);
-    cui_app_set_frame_callback(app, draw_frame, NULL);
-
+    int fatal = 0;
     for (;;) {
-        if (!cui_app_frame(app)) {
-            if (getenv("CUI_SCREENSHOT") || !handle_window_close(&state)) break;
-            /* Hide the old window before creating the new one, so there
-               is no black gap between destroy and create. */
-#if defined(_WIN32)
-            void *old_hwnd = cui_app_native_window(app);
-            if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
-#endif
-            cui_app *new_app = cui_app_create(&(cui_app_desc){
-                .title = fc_brand_title(),
-                .placement = &placement,
-                .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
-                .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-            if (!new_app) {
-                fprintf(stderr, "Fangcun: could not reopen window with unsaved files\n");
-                for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-                return 1;
-            }
-            if (fc_font_setup(cui_app_ui(new_app)) == FC_FONT_MISSING) {
-                fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
-                cui_app_destroy(new_app);
-                for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-                return 1;
-            }
-            apply_text_scale(&state, cui_app_ui(new_app));
-            fc_editor_font_apply(cui_app_ui(new_app), state.prefs.preferences.font_family);
-            fc_shortcut_attach(cui_app_ui(new_app), &state.session.shortcuts);
-            cui_app_set_frame_callback(new_app, draw_frame, NULL);
-            cui_app_destroy(app);
-            app = new_app;
-            continue;
+        if (!direct_workspace) {
+            int wrc = run_welcome_window(&state);
+            if (wrc < 0) { fatal = 1; break; }
+            if (wrc == 0) return 0; /* 未做选择关窗：无工作区可落盘，直接退出 */
         }
-        draw_frame(cui_app_ui(app), NULL);
-        continue;
+        direct_workspace = false;
+        app = create_app_window(&state, &placement, true);
+        if (!app) { FC_LOGE("app", "main window create failed"); fatal = 1; break; }
+        int rc = run_workspace_phase(&state, &placement);
+        if (rc != 1) { fatal = rc < 0; break; }
+        /* 关闭文件夹回欢迎阶段：先藏旧窗再销毁，避免与欢迎窗之间的黑缝。 */
+#if defined(_WIN32)
+        void *old_hwnd = cui_app_native_window(app);
+        if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
+#endif
+        cui_app_destroy(app);
+        app = NULL;
     }
     ws_persist(&state);
     for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
@@ -6233,8 +6229,8 @@ static int fangcun_main(void) {
     state.agent.agent = NULL;
     fc_agent_store_close(state.agent.agent_store);
     state.agent.agent_store = NULL;
-    cui_app_destroy(app);
-    return 0;
+    if (app) cui_app_destroy(app);
+    return fatal ? 1 : 0;
 }
 
 #if defined(_WIN32)
@@ -6269,35 +6265,9 @@ int main(void) {
    while the main loop is blocked there, CUI re-runs this frame with the new viewport
    instead of replaying stale draw data, so the picture follows the window being dragged. */
 
-static void draw_frame(cui_ctx *ui, void *user) {
-    (void)user;
-        /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
-        job_pump(&state);
-        /* F5, like the menu/toolbar, is available even while the editor has focus.
-           CUI's own find/copy/undo bindings are untouched. */
-        fc_action_hints hints;
-        build_action_hints(&hints);
-        fc_action shortcut = fc_shortcut_poll(&state.session.shortcuts,
-                                               state.session.confirm_close || state.session.confirm_exit ||
-                                               state.dlg.confirm_close_all || state.dlg.confirm_close_folder ||
-                                               state.dlg.confirm_ws_switch || state.dlg.disk_conflict ||
-                                               state.dlg.confirm_reload ||
-                                               state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
-                                               state.dlg.open[FC_DIALOG_AGENT_REBUILD] ||
-                                               state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
-                                               state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
-        if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
-        if (!state.ui.welcome_page) {
-        draw_menubar(ui, &hints);
-        draw_toolbar(ui, &hints);
-        }
-
-        if (state.ui.welcome_page) {
-            draw_welcome_page(ui, &state);
-        } else {
-        draw_main_layout(ui);
-        draw_status_bar(ui);
-        }
+/* 0083 S2：两阶段共用的弹层与每帧驱动。弹层相对顺序与 P3 分层约束一致，
+   欢迎窗与主窗都挂同一份，避免两套弹窗清单漂移。 */
+static void draw_shared_dialogs(cui_ctx *ui) {
         cui_dialog(ui, T(&state, UI_EXIT_TITLE), &state.session.confirm_exit,
                    .description = T(&state, UI_EXIT_DESC)) {
             cui_dialog_footer(ui) {
@@ -6356,6 +6326,40 @@ static void draw_frame(cui_ctx *ui, void *user) {
         static bool first_frame_logged;
         if (!first_frame_logged) {
             first_frame_logged = true;
-            FC_LOGI("app", "first frame done welcome=%d", state.ui.welcome_page);
+            FC_LOGI("app", "first frame done");
         }
+}
+
+/* 0083 S2：欢迎态唯一载体是独立欢迎窗口——无菜单栏、状态栏与编辑器区，
+   仅欢迎页本体＋共用弹层（设置齿轮、新建向导、克隆都挂这里）。 */
+static void draw_welcome_frame(cui_ctx *ui, void *user) {
+    (void)user;
+        job_pump(&state);
+        draw_welcome_page(ui, &state);
+        draw_shared_dialogs(ui);
+}
+
+static void draw_frame(cui_ctx *ui, void *user) {
+    (void)user;
+        /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
+        job_pump(&state);
+        /* F5, like the menu/toolbar, is available even while the editor has focus.
+           CUI's own find/copy/undo bindings are untouched. */
+        fc_action_hints hints;
+        build_action_hints(&hints);
+        fc_action shortcut = fc_shortcut_poll(&state.session.shortcuts,
+                                               state.session.confirm_close || state.session.confirm_exit ||
+                                               state.dlg.confirm_close_all || state.dlg.confirm_close_folder ||
+                                               state.dlg.confirm_ws_switch || state.dlg.disk_conflict ||
+                                               state.dlg.confirm_reload ||
+                                               state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
+                                               state.dlg.open[FC_DIALOG_AGENT_REBUILD] ||
+                                               state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
+                                               state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
+        if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
+        draw_menubar(ui, &hints);
+        draw_toolbar(ui, &hints);
+        draw_main_layout(ui);
+        draw_status_bar(ui);
+        draw_shared_dialogs(ui);
 }

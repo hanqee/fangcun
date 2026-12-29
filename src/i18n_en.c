@@ -169,7 +169,6 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_RECENT_PROJECTS] = "Recent",
     [UI_NO_RECENT] = "No recent projects yet",
     [UI_NO_MATCH] = "No matching projects",
-    [UI_WELCOME_PAGE] = "Welcome",
     [UI_REMOVE_RECENT] = "Remove from recent",
     [UI_NEW_PROJECT] = "New Project",
     [UI_OPEN] = "Open",
