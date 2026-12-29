@@ -244,6 +244,29 @@ int main(void) {
     assert(find_node(cui_make_id(ui, "welcome-row-0")));
     assert(find_node(cui_make_id(ui, "welcome-row-1")));
 
+    /* 10. 第六轮：IDE 字号改为 24pt 后，欢迎页固定几何须整体随字号缩放
+       （IDEA 口径），标签列不折行、控件与行距同步放大、仍垂直居中。 */
+    state.prefs.preferences.recent_count = 0;
+    state.ui.welcome_nav = 3;
+    set_text_zoom(&state, ui, 24);
+    assert(state.ui.text_zoom_step == 11);
+    for (int i = 0; i < 3; i++) frame();
+    float s = (13.0f + 11.0f) / 13.0f;   /* ≈1.846 */
+    cui_node *brand24 = find_node(cui_make_id(ui, "welcome-brand"));
+    assert(brand24 && fabsf(brand24->rect.w - 276.0f * s) < 4.0f);
+    cui_node *sel24 = find_node(cui_make_id(ui, "cs-theme"));
+    assert(sel24 && fabsf(sel24->rect.w - 228.0f * s) < 4.0f);
+    assert(sel24->rect.h > 33.0f * s - 2.0f && sel24->rect.h < 33.0f * s + 2.0f);
+    cui_node *font24 = find_node(cui_make_id(ui, "cs-ide-font"));
+    assert(font24 && fabsf(font24->rect.w - 100.0f * s) < 4.0f);
+    cui_node *lbl24 = find_text("IDE 字体:");
+    assert(lbl24 && lbl24->rect.h < 40.0f);   /* 单行，不再被 78px 定宽挤爆 */
+    float mid24 = (lbl24->rect.y + lbl24->rect.h / 2) -
+                  (font24->rect.y + font24->rect.h / 2);
+    assert(mid24 > -2.0f && mid24 < 2.0f);
+    set_text_zoom(&state, ui, 0);
+    state.ui.welcome_nav = 0;
+
     puts("PASS: welcome page mirrors the IDEA empty state (276px nav, four 43px items, three 74x74 icon-only cards with labels below and accent-selected first, gear bottom-left, no single-file row, nav pages and palette restore)");
     return 0;
 }

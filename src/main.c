@@ -3860,7 +3860,7 @@ static const cui_token FC_WELCOME_TOKENS[5] = { CUI_TOKEN_BACKGROUND, CUI_TOKEN_
                                                 CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_ACTIVE,
                                                 CUI_TOKEN_ACCENT };
 
-static void welcome_palette(cui_ctx *ui, cui_color *save, float *size_save, bool *on) {
+static void welcome_palette(cui_ctx *ui, cui_color *save, float *size_save, bool *on, float s) {
     *on = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
     if (!*on) return;
     cui_theme *th = cui_theme_get(ui);
@@ -3872,9 +3872,9 @@ static void welcome_palette(cui_ctx *ui, cui_color *save, float *size_save, bool
     cols[4] = CUI_RGB(0x4276E8); /* JetBrains 蓝：图标与选中描边 */
     for (int i = 0; i < 5; i++) { save[i] = th->colors[FC_WELCOME_TOKENS[i]]; th->colors[FC_WELCOME_TOKENS[i]] = cols[i]; }
     size_save[0] = th->text_body; th->text_body = 15.0f;           /* 导航项与卡片标题 */
-    size_save[1] = th->nav_h;     th->nav_h = 43.0f;               /* 导航行高（Fangcun patch） */
-    size_save[2] = th->nav_pad;   th->nav_pad = 30.0f;             /* 导航文字缩进（Fangcun patch） */
-    size_save[3] = th->radius_surface; th->radius_surface = 12.0f; /* 卡片圆角 */
+    size_save[1] = th->nav_h;     th->nav_h = 43.0f * s;           /* 导航行高（Fangcun patch，随字号缩放） */
+    size_save[2] = th->nav_pad;   th->nav_pad = 30.0f * s;         /* 导航文字缩进（Fangcun patch，随字号缩放） */
+    size_save[3] = th->radius_surface; th->radius_surface = 12.0f * s; /* 卡片圆角 */
 }
 
 static void welcome_palette_restore(cui_ctx *ui, const cui_color *save, const float *size_save, bool on) {
@@ -3901,48 +3901,49 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
        方寸C 有真实对应项的控件即时生效并持久化；暂无对应项的控件按图
        呈现为禁用/占位（遗留清单已记）。 */
     cui_theme *th = cui_theme_get(ui);
+    float s = text_scale(a);   /* 行距、控件与标签列随 IDE 字号同步缩放 */
     float md_save = th->control_md;
-    th->control_md = 33.0f;
+    th->control_md = 33.0f * s;
     cui_column(ui, .id = "welcome-customize", .width = CUI_FILL, .height = CUI_FILL,
-               .pad = 0, .pad_left = 38, .pad_right = 34, .pad_top = 32, .pad_bottom = 32,
-               .scroll_y = true, .clip = true, .gap = 0) {
-        cui_gap(ui, 10);
+               .pad = 0, .pad_left = 38 * s, .pad_right = 34 * s, .pad_top = 32 * s, .pad_bottom = 32 * s,
+               .scroll_y = true, .scroll_x = true, .clip = true, .gap = 0) {
+        cui_gap(ui, 10 * s);
         cs_heading(ui, UI_APPEARANCE);
-        cui_gap(ui, 24);
+        cui_gap(ui, 24 * s);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78)) {
+            cui_box(ui, .width = CUI_PX(78 * s)) {
                 cui_label(ui, T(a, UI_CS_THEME_LBL));
             }
             int theme = a->prefs.preferences.theme;
             const char *themes[] = { T(a, UI_SYSTEM), T(a, UI_LIGHT), T(a, UI_DARK) };
-            if (cui_select(ui, "cs-theme", themes, 3, &theme, .width = CUI_PX(228)))
+            if (cui_select(ui, "cs-theme", themes, 3, &theme, .width = CUI_PX(228 * s)))
                 change_theme(a, app, ui, (ui_theme)theme);
-            cui_box(ui, .width = CUI_PX(20), .height = CUI_PX(1)) {}
+            cui_box(ui, .width = CUI_PX(20 * s), .height = CUI_PX(1)) {}
             bool sync = a->prefs.preferences.theme == UI_THEME_SYSTEM;
             if (cui_checkbox(ui, T(a, UI_CS_SYNC_OS), &sync))
                 change_theme(a, app, ui, sync ? UI_THEME_SYSTEM : UI_THEME_LIGHT);
-            cui_box(ui, .width = CUI_PX(16), .height = CUI_PX(1)) {}
+            cui_box(ui, .width = CUI_PX(16 * s), .height = CUI_PX(1)) {}
             if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM,
                                 .tooltip = T(a, UI_OPTIONS)))
                 a->dlg.open[FC_DIALOG_OPTIONS] = true;
         }
-        cui_gap(ui, 16);
-        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
-            cui_box(ui, .width = CUI_PX(39), .height = CUI_PX(1)) {}
+        cui_gap(ui, 16 * s);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 16 * s) {
+            cui_box(ui, .width = CUI_PX(39 * s), .height = CUI_PX(1)) {}
             cui_label(ui, T(a, UI_CS_EDITOR_SCHEME));
             int scheme = 0;
             const char *schemes[] = { T(a, UI_CS_EDITOR_DEFAULT) };
             cui_select(ui, "cs-editor-scheme", schemes, 1, &scheme,
-                       .width = CUI_PX(230), .disabled = true);
+                       .width = CUI_PX(230 * s), .disabled = true);
             if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM,
                                 .tooltip = T(a, UI_OPTIONS)))
                 a->dlg.open[FC_DIALOG_OPTIONS] = true;
         }
-        cui_gap(ui, 46);
+        cui_gap(ui, 46 * s);
         cs_heading(ui, UI_CS_LANG_REGION);
-        cui_gap(ui, 24);
+        cui_gap(ui, 24 * s);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78)) {
+            cui_box(ui, .width = CUI_PX(78 * s)) {
                 cui_label(ui, T(a, UI_CS_LANGUAGE_LBL));
             }
             /* 动态列表与选项对话框一致：跟随系统 + 注册表全部语言。 */
@@ -3961,26 +3962,26 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
             if (cur)
                 for (int i = 0; i + 1 < lang_n; i++)
                     if (langs[i] == cur) lang = i + 1;
-            if (cui_select(ui, "cs-language", lang_names, lang_n, &lang, .width = CUI_PX(228)))
+            if (cui_select(ui, "cs-language", lang_names, lang_n, &lang, .width = CUI_PX(228 * s)))
                 change_language(a, lang ? langs[lang - 1] : NULL);
         }
-        cui_gap(ui, 16);
+        cui_gap(ui, 16 * s);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78)) {
+            cui_box(ui, .width = CUI_PX(78 * s)) {
                 cui_label(ui, T(a, UI_CS_REGION_LBL));
             }
             int region = 0;
             const char *regions[] = { T(a, UI_CS_REGION_CN) };
             cui_select(ui, "cs-region", regions, 1, &region,
-                       .width = CUI_PX(228), .disabled = true);
-            cui_box(ui, .width = CUI_PX(20), .height = CUI_PX(1)) {}
-            cui_icon(ui, CUI_ICON_INFO, 16.0f, CUI_COLOR_TEXT_MUTED);
+                       .width = CUI_PX(228 * s), .disabled = true);
+            cui_box(ui, .width = CUI_PX(20 * s), .height = CUI_PX(1)) {}
+            cui_icon(ui, CUI_ICON_INFO, 16.0f * s, CUI_COLOR_TEXT_MUTED);
         }
-        cui_gap(ui, 46);
+        cui_gap(ui, 46 * s);
         cs_heading(ui, UI_CS_ACCESSIBILITY);
-        cui_gap(ui, 24);
+        cui_gap(ui, 24 * s);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78)) {
+            cui_box(ui, .width = CUI_PX(78 * s)) {
                 cui_label(ui, T(a, UI_CS_IDE_FONT));
             }
             /* IDEA 的"IDE 字体"即界面字号：方寸C 以 13pt 基准 ± 1pt 档实现，
@@ -3998,16 +3999,16 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
             int zoom = a->prefs.preferences.text_zoom - 1;
             if (zoom < 0) zoom = 0;
             if (zoom > 10) zoom = 10;
-            if (cui_select(ui, "cs-ide-font", font_ptrs, 11, &zoom, .width = CUI_PX(100))) {
+            if (cui_select(ui, "cs-ide-font", font_ptrs, 11, &zoom, .width = CUI_PX(100 * s))) {
                 a->prefs.preferences.text_zoom = zoom + 1;
                 set_text_zoom(a, ui, a->prefs.preferences.text_zoom);
                 persist_preferences(a);
             }
         }
-        cui_gap(ui, 46);
+        cui_gap(ui, 46 * s);
         cs_heading(ui, UI_CS_KEYMAP);
-        cui_gap(ui, 24);
-        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 35) {
+        cui_gap(ui, 24 * s);
+        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 35 * s) {
             int keymap = 0;
 #if defined(_WIN32)
             const char *keymaps[] = { "Windows" };
@@ -4017,11 +4018,11 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
             const char *keymaps[] = { "Linux" };
 #endif
             cui_select(ui, "cs-keymap", keymaps, 1, &keymap,
-                       .width = CUI_PX(228), .disabled = true);
+                       .width = CUI_PX(228 * s), .disabled = true);
             if (cui_link(ui, T(a, UI_CS_CONFIGURE)))
                 a->dlg.open[FC_DIALOG_OPTIONS] = true;
         }
-        cui_gap(ui, 40);
+        cui_gap(ui, 40 * s);
         if (cui_link(ui, T(a, UI_CS_IMPORT))) {
             char path[FC_PATH_CAP];
             if (fc_file_dialog(&(cui_file_dialog_opts){
@@ -4038,10 +4039,10 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
                 }
             }
         }
-        cui_gap(ui, 14);
+        cui_gap(ui, 14 * s);
         if (cui_link(ui, T(a, UI_CS_ALL_SETTINGS)))
             a->dlg.open[FC_DIALOG_OPTIONS] = true;
-        cui_gap(ui, 24);
+        cui_gap(ui, 24 * s);
     }
     th->control_md = md_save;
 }
@@ -4050,19 +4051,20 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
     cui_color palette_save[5];
     float palette_sizes[4];
     bool palette_on;
-    welcome_palette(ui, palette_save, palette_sizes, &palette_on);
+    float s = text_scale(a);   /* 欢迎页全部固定几何随 IDE 字号缩放（IDEA 口径） */
+    welcome_palette(ui, palette_save, palette_sizes, &palette_on, s);
     cui_row(ui, .id = "welcome-root", .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(276), .height = CUI_FILL,
-                   .pad = 12, .gap = 0, .bg = CUI_COLOR_SURFACE_MUTED) {
-            cui_gap(ui, 29);
-            cui_row(ui, .gap = 14, .align = CUI_ALIGN_CENTER) {
+        cui_column(ui, .id = "welcome-brand", .width = CUI_PX(276 * s), .height = CUI_FILL,
+                   .pad = 12 * s, .gap = 0, .bg = CUI_COLOR_SURFACE_MUTED) {
+            cui_gap(ui, 29 * s);
+            cui_row(ui, .gap = 14 * s, .align = CUI_ALIGN_CENTER) {
                 /* Logo 占位：正式素材到位后仅替换此块为 fc_tex_get + 图片绘制。 */
-                cui_box(ui, .width = CUI_PX(36), .height = CUI_PX(36), .dir = CUI_COLUMN,
+                cui_box(ui, .width = CUI_PX(36 * s), .height = CUI_PX(36 * s), .dir = CUI_COLUMN,
                         .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
-                        .bg = CUI_RGB(0xE9EEF7), .radius = 8) {
-                    cui_icon(ui, CUI_ICON_CODE, 18.0f, CUI_COLOR_ACCENT);
+                        .bg = CUI_RGB(0xE9EEF7), .radius = 8 * s) {
+                    cui_icon(ui, CUI_ICON_CODE, 18.0f * s, CUI_COLOR_ACCENT);
                 }
-                cui_column(ui, .gap = 2) {
+                cui_column(ui, .gap = 2 * s) {
                     cui_text_ex(ui, fc_brand_title(), &(cui_text_opts){
                         .font = CUI_FONT_MEDIUM, .size = 16.0f,
                         .color = CUI_COLOR_FOREGROUND, .line_height = 1.2f });
@@ -4070,7 +4072,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                         .size = 13.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.2f });
                 }
             }
-            cui_gap(ui, 30);
+            cui_gap(ui, 30 * s);
             if (cui_nav_item(ui, T(a, UI_NAV_PROJECTS), .selected = a->ui.welcome_nav == 0,
                              .group = "welcome-nav")) a->ui.welcome_nav = 0;
             if (cui_nav_item(ui, T(a, UI_NAV_CUSTOMIZE), .selected = a->ui.welcome_nav == 3,
@@ -4092,7 +4094,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             draw_welcome_customize(ui, a);
         } else {
         cui_column(ui, .id = "welcome-content", .width = CUI_FILL, .height = CUI_FILL,
-                   .pad = 32, .gap = 0) {
+                   .pad = 32 * s, .gap = 0) {
             if (a->ui.welcome_nav != 0) {
                 /* 插件／学习：占位页（0104 口径）。 */
                 cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
@@ -4106,24 +4108,24 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                    标题 32pt，说明 15pt，三张 74×74 纯图标卡片、文字在卡片下方。 */
                 cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                            .gap = 0) {
-                    cui_gap(ui, 109);
+                    cui_gap(ui, 109 * s);
                     cui_text_ex(ui, T(a, UI_WELCOME_TITLE), &(cui_text_opts){
                         .font = CUI_FONT_DISPLAY, .size = 32.0f,
                         .color = CUI_COLOR_FOREGROUND, .line_height = 1.15f });
-                    cui_gap(ui, 30);
+                    cui_gap(ui, 30 * s);
                     cui_text_ex(ui, T(a, UI_WELCOME_DESC), &(cui_text_opts){
                         .size = 15.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.3f });
-                    cui_gap(ui, 12);
+                    cui_gap(ui, 12 * s);
                     cui_text_ex(ui, T(a, UI_WELCOME_DESC2), &(cui_text_opts){
                         .size = 15.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.3f });
-                    cui_gap(ui, 58);
-                    cui_row(ui, .gap = 78, .align = CUI_ALIGN_START) {
-                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+                    cui_gap(ui, 58 * s);
+                    cui_row(ui, .gap = 78 * s, .align = CUI_ALIGN_START) {
+                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16 * s) {
                             bool clicked = cui_card_begin(ui, &(cui_card_opts){
                                 .id = "welcome-new-project", .hoverable = true, .selected = true,
-                                .width = CUI_PX(74), .height = CUI_PX(74),
-                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 });
-                            cui_icon(ui, CUI_ICON_PLUS, 22.0f, CUI_COLOR_ACCENT);
+                                .width = CUI_PX(74 * s), .height = CUI_PX(74 * s),
+                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 * s });
+                            cui_icon(ui, CUI_ICON_PLUS, 22.0f * s, CUI_COLOR_ACCENT);
                             cui_card_end(ui);
                             cui_label(ui, T(a, UI_NEW_PROJECT));
                             if (clicked) {
@@ -4131,12 +4133,12 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                                 open_new_page(a, 2);
                             }
                         }
-                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16 * s) {
                             bool clicked = cui_card_begin(ui, &(cui_card_opts){
                                 .id = "welcome-open", .hoverable = true,
-                                .width = CUI_PX(74), .height = CUI_PX(74),
-                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 });
-                            cui_icon(ui, CUI_ICON_FOLDER_OPEN, 22.0f, CUI_COLOR_ACCENT);
+                                .width = CUI_PX(74 * s), .height = CUI_PX(74 * s),
+                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 * s });
+                            cui_icon(ui, CUI_ICON_FOLDER_OPEN, 22.0f * s, CUI_COLOR_ACCENT);
                             cui_card_end(ui);
                             cui_label(ui, T(a, UI_OPEN));
                             if (clicked) {
@@ -4145,12 +4147,12 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                                 if (a->session.workspace[0]) welcome_choice = 3;
                             }
                         }
-                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
+                        cui_column(ui, .align = CUI_ALIGN_CENTER, .gap = 16 * s) {
                             bool clicked = cui_card_begin(ui, &(cui_card_opts){
                                 .id = "welcome-clone", .hoverable = true,
-                                .width = CUI_PX(74), .height = CUI_PX(74),
-                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 });
-                            cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f, CUI_COLOR_ACCENT);
+                                .width = CUI_PX(74 * s), .height = CUI_PX(74 * s),
+                                .dir = CUI_COLUMN, .align = CUI_ALIGN_CENTER, .pad_y = 26 * s });
+                            cui_icon(ui, CUI_ICON_GIT_BRANCH, 22.0f * s, CUI_COLOR_ACCENT);
                             cui_card_end(ui);
                             cui_label(ui, T(a, UI_CLONE_REPO));
                             if (clicked) a->dlg.open[FC_DIALOG_CLONE] = true;
@@ -4158,7 +4160,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                     }
                 }
             } else {
-                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
+                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8 * s) {
                     cui_input(ui, "welcome-search", a->ui.welcome_query, sizeof a->ui.welcome_query,
                               .placeholder = T(a, UI_SEARCH_PROJECTS), .width = CUI_FILL,
                               .clearable = true);
@@ -4176,9 +4178,9 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                                   .icon = CUI_ICON_GIT_BRANCH))
                         a->dlg.open[FC_DIALOG_CLONE] = true;
                 }
-                cui_gap(ui, 10);
+                cui_gap(ui, 10 * s);
                 cui_scroll(ui, .id = "welcome-recent", .width = CUI_FILL, .height = CUI_FILL,
-                           .gap = 6) {
+                           .gap = 6 * s) {
                     int shown = 0;
                     for (int i = 0; i < a->prefs.preferences.recent_count; i++) {
                         const char *path = a->prefs.preferences.recent_folders[i];
@@ -4195,17 +4197,17 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                                  T(a, UI_REMOVE_RECENT), base_name(path));
                         bool opened = cui_card_begin(ui, &(cui_card_opts){
                             .id = row_id, .hoverable = true, .muted = true,
-                            .width = CUI_FILL, .pad_x = 12, .pad_y = 10, .gap = 12,
+                            .width = CUI_FILL, .pad_x = 12 * s, .pad_y = 10 * s, .gap = 12 * s,
                             .dir = CUI_ROW, .align = CUI_ALIGN_CENTER });
-                        cui_avatar(ui, base_name(path), .size = 34, .square = true);
-                        cui_column(ui, .gap = 1, .width = CUI_FILL) {
+                        cui_avatar(ui, base_name(path), .size = 34 * s, .square = true);
+                        cui_column(ui, .gap = 1 * s, .width = CUI_FILL) {
                             cui_label(ui, base_name(path));
                             cui_text_ex(ui, path, &(cui_text_opts){
                                 .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED,
                                 .nowrap = true, .width = CUI_FILL });
                         }
                         if (a->ui.welcome_branches[i][0]) {
-                            cui_icon(ui, CUI_ICON_GIT_BRANCH, 12.0f, CUI_COLOR_TEXT_MUTED);
+                            cui_icon(ui, CUI_ICON_GIT_BRANCH, 12.0f * s, CUI_COLOR_TEXT_MUTED);
                             cui_text_ex(ui, a->ui.welcome_branches[i], &(cui_text_opts){
                                 .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED,
                                 .nowrap = true });
