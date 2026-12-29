@@ -92,7 +92,11 @@ CUI 自身内嵌以下第三方资源，许可随 CUI 生效（详见
 | 静态链入 GCC/Binutils 的库（GMP、MPFR、MPC、ISL、zlib、zstd、expat、libintl 等） | 随 WinLibs 构建 | 各库原始许可（LGPL/GPL/MIT 等），清单见下一节 |
 
 载荷仅按 0005 §7.2 裁剪（删除文档、locale、未用工具与重复 sysroot 内容），
-未修改任何二进制与许可声明；`gdb` 未随附。
+未修改任何归档内二进制与许可声明。归档自带的链 libpython 的 gdb 已剔除；
+随包 gdb 为**自编译 GNU gdb 15.2**（GPL-3.0-or-later，`--without-python`，
+源码 tarball 与构建脚本 `tools/build_gdb.sh` 见第四节约定）。构建时对
+`gdbsupport/enum-flags.h` 做了唯一一处适配补丁（clang 枚举折叠兼容，脚本内
+以 sed 施加、可复现），属修改版 GPL 源码，同样按第四节书面要约提供。
 
 ---
 

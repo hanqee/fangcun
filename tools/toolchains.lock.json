@@ -15,7 +15,7 @@
     "cmake": "3.31",
     "ninja": "1.12.1",
     "make": "4.4.1",
-    "gdb": "absent (两来源均链接 libpython；自建 --without-python 待实施)"
+    "gdb": "absent（归档 gdb 链 libpython 已剔除；自编 --without-python 见 lock.gdb 与 tools/build_gdb.sh，任务 0102）"
   },
   "bundles": [
     {
@@ -55,5 +55,35 @@
     "裁剪清单见 tools/trim.sh（0005 §7.2）；libgomp 按用户裁决保留。",
     "gdb 缺位：两来源 gdb 均静态链接 libpython，Win7 不可用；自建 --without-python 待实施。",
     "CMake 定版（内嵌 3.31 vs Kitware ≥4.2.2）待 Win7 VM 验证后回写本文件。"
-  ]
+  ],
+  "gdb": {
+    "version": "15.2",
+    "archive_name": "gdb-15.2.tar.xz",
+    "download_url": "https://sourceware.org/pub/gdb/releases/gdb-15.2.tar.xz",
+    "sha256": "83350ccd35b5b5a0cba6b334c41294ea968158c573940904f00b92f76345314d",
+    "sha256_note": "本机下载实测（2026-12-29），非上游哈希文件",
+    "configure": "--host/--target=<arch>-w64-mingw32 --build=<host> --without-python --without-expat --with-gmp/--with-mpfr=<prefix> --disable-binutils --disable-werror CXXFLAGS='-g -O2 -fno-strict-enums' MAKEINFO=true",
+    "deps": {
+      "gmp": {
+        "version": "6.3.0",
+        "archive_name": "gmp-6.3.0.tar.xz",
+        "download_url": "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz",
+        "sha256": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
+        "mirror_note": "主源 gmplib.org 本机不可达；镜像回退 ftp.gnu.org → tuna → gmplib.org（脚本 fetch）",
+        "sha256_note": "本机下载实测（2026-12-29）"
+      },
+      "mpfr": {
+        "version": "4.2.2",
+        "archive_name": "mpfr-4.2.2.tar.xz",
+        "download_url": "https://www.mpfr.org/mpfr-4.2.2/mpfr-4.2.2.tar.xz",
+        "sha256": "b67ba0383ef7e8a8563734e2e889ef5ec3c3b898a01d00fa0a6869ad81c6ce01",
+        "mirror_note": "回退 ftp.gnu.org/gnu/mpfr → tuna",
+        "sha256_note": "本机下载实测（2026-12-29）"
+      }
+    },
+    "source_patch": "gdbsupport/enum-flags.h 一处：T(-1)<T(0) 改 __underlying_type(T)(-1)<0（clang 18+ 枚举折叠判非常量，构建期 sed 幂等补丁）",
+    "output": "<build>/gdb/.libs/gdb.exe（libtool 顶层 gdb.exe 为残壳，脚本取 .libs 真身并 strip）",
+    "build_script": "tools/build_gdb.sh",
+    "note": "0005 §十 来源A；x86_64 产物 8.3MB strip 后，双哨兵（objdump 导入表/strings 无 libpython）通过，已装 work/mingw64/bin/gdb.exe；i686 构建中；Win7 实机未测"
+  }
 }
