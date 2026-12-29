@@ -36,25 +36,25 @@ int main(void) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
-    state.bottom_ratio = 0.32f;
-    state.project_panel_visible = false; /* the Git commit panel holds the left slot */
-    state.git_panel_visible = true;
-    state.bottom_visible = true;
-    state.bottom_tab = 2;
-    state.git_state.is_repo = true;
-    state.git_state.git_available = true;
-    snprintf(state.git_state.branch, sizeof state.git_state.branch, "main");
-    state.git_state.file_count = 1;
-    snprintf(state.git_state.files[0].status, 8, "M ");
-    snprintf(state.git_state.files[0].path, FC_PATH_CAP, "src/main.c");
-    state.git_state.commit_count = 1;
-    snprintf(state.git_state.commits[0].hash, FC_GIT_HASH_MAX, "a1b2c3d");
-    snprintf(state.git_state.commits[0].subject, 256, "test commit");
-    snprintf(state.git_state.commits[0].author, 128, "tester");
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.bottom_ratio = 0.32f;
+    state.ui.project_panel_visible = false; /* the Git commit panel holds the left slot */
+    state.ui.git_panel_visible = true;
+    state.ui.bottom_visible = true;
+    state.ui.bottom_tab = 2;
+    state.git.git_state.is_repo = true;
+    state.git.git_state.git_available = true;
+    snprintf(state.git.git_state.branch, sizeof state.git.git_state.branch, "main");
+    state.git.git_state.file_count = 1;
+    snprintf(state.git.git_state.files[0].status, 8, "M ");
+    snprintf(state.git.git_state.files[0].path, FC_PATH_CAP, "src/main.c");
+    state.git.git_state.commit_count = 1;
+    snprintf(state.git.git_state.commits[0].hash, FC_GIT_HASH_MAX, "a1b2c3d");
+    snprintf(state.git.git_state.commits[0].subject, 256, "test commit");
+    snprintf(state.git.git_state.commits[0].author, 128, "tester");
     cui_set_viewport(ui, 1200, 780, 1.0f);
     for (int i = 0; i < 3; i++) frame();
 
@@ -92,11 +92,11 @@ int main(void) {
     /* === Welcome recent list: row cards and X buttons must be per-row unique.
        With a shared "welcome-row" id every click resolved to the first row
        (clicking any project opened the most recent one). === */
-    state.welcome_page = true;
-    state.preferences.recent_count = 3;
-    snprintf(state.preferences.recent_folders[0], FC_PATH_CAP, "/tmp/fc_w_alpha");
-    snprintf(state.preferences.recent_folders[1], FC_PATH_CAP, "/tmp/fc_w_beta");
-    snprintf(state.preferences.recent_folders[2], FC_PATH_CAP, "/tmp/fc_w_gamma");
+    state.ui.welcome_page = true;
+    state.prefs.preferences.recent_count = 3;
+    snprintf(state.prefs.preferences.recent_folders[0], FC_PATH_CAP, "/tmp/fc_w_alpha");
+    snprintf(state.prefs.preferences.recent_folders[1], FC_PATH_CAP, "/tmp/fc_w_beta");
+    snprintf(state.prefs.preferences.recent_folders[2], FC_PATH_CAP, "/tmp/fc_w_gamma");
     for (int i = 0; i < 3; i++) frame();
 
     int xcount = 0;
@@ -125,19 +125,19 @@ int main(void) {
     frame();
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     frame();
-    assert(!strcmp(state.workspace, "/tmp/fc_w_beta"));
+    assert(!strcmp(state.session.workspace, "/tmp/fc_w_beta"));
 
     /* === Workspace panel refresh button beside the bottom commit-log refresh:
        same icon glyph, both in one frame, ids must stay pairwise distinct.
        With no folder open the workspace panel header keeps only its X. === */
-    state.welcome_page = false;
-    state.project_panel_visible = true;
-    state.git_panel_visible = false;
-    state.bottom_visible = true;
-    state.bottom_tab = 2;
-    state.git_state.is_repo = true;
-    state.git_state.git_available = true;
-    state.git_state.file_count = 0;
+    state.ui.welcome_page = false;
+    state.ui.project_panel_visible = true;
+    state.ui.git_panel_visible = false;
+    state.ui.bottom_visible = true;
+    state.ui.bottom_tab = 2;
+    state.git.git_state.is_repo = true;
+    state.git.git_state.git_available = true;
+    state.git.git_state.file_count = 0;
     for (int i = 0; i < 3; i++) frame();
     int prefresh = 0;
     cui_id pids[4];
@@ -150,7 +150,7 @@ int main(void) {
     assert(prefresh == 2); /* workspace panel refresh + commit log refresh */
     assert(pids[0] != pids[1]);
 
-    state.workspace[0] = 0; /* no folder open: workspace refresh button is hidden */
+    state.session.workspace[0] = 0; /* no folder open: workspace refresh button is hidden */
     for (int i = 0; i < 3; i++) frame();
     int nobs = 0;
     for (int i = 0; i < ui->node_count; i++) {

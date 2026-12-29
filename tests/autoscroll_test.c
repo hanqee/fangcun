@@ -42,16 +42,16 @@ int main(void) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
-    state.bottom_ratio = 0.32f;
-    state.bottom_visible = true;
-    state.bottom_tab = 0;
-    state.project_mode = true;
-    state.output_autoscroll = true;
-    snprintf(state.workspace, sizeof state.workspace, "/proj");
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.bottom_ratio = 0.32f;
+    state.ui.bottom_visible = true;
+    state.ui.bottom_tab = 0;
+    state.session.project_mode = true;
+    state.session.output_autoscroll = true;
+    snprintf(state.session.workspace, sizeof state.session.workspace, "/proj");
 
     /* 伪造一个正在流式输出的构建任务（pump 每帧把 bout 镜像到 project_exec）。 */
     g_job.active = 1;
@@ -76,7 +76,7 @@ int main(void) {
            p->scroll_y <= bottom + 1.0f);           /* 1e9 已被钳制，未越界 */
 
     /* 关闭自动滚动后不再贴尾：把滚轮回拨模拟回看，输出继续存在也不动。 */
-    state.output_autoscroll = false;
+    state.session.output_autoscroll = false;
     {   /* 用滚轮事件把文本区往上滚一段（指针悬停在区域内即可，无需焦点） */
         cui_rect r = n->rect;
         cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);

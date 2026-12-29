@@ -49,7 +49,7 @@ static bool rect_for_text_in(const char *s, cui_rect *r, cui_rect in) {
 static cui_rect tab_rect(void) {
     /* 0076：doc tab 文本节点只存 "##" 前的显示名；脏标记是圆点，不再拼 " *" */
     cui_rect r = {0};
-    assert(rect_for_text(tab_name(&state, state.tabs[0]), &r));
+    assert(rect_for_text(tab_name(&state, state.session.tabs[0]), &r));
     return r;
 }
 
@@ -83,9 +83,9 @@ static void click_rect(cui_rect r) {
 
 static void check(int visible, int output, int zoom, float w, float h) {
     cui_set_viewport(ui, w, h, 1);
-    state.project_panel_visible = visible != 0;
-    state.bottom_visible = output != 0;
-    state.text_zoom_step = zoom;
+    state.ui.project_panel_visible = visible != 0;
+    state.ui.bottom_visible = output != 0;
+    state.ui.text_zoom_step = zoom;
     for (int i = 0; i < 4; i++) frame();
     assert(stripe_rect().w == 48);
     cui_rect tab = tab_rect(), marker;
@@ -96,11 +96,11 @@ static void check(int visible, int output, int zoom, float w, float h) {
     {
         char title[FC_PATH_CAP + 16];
         snprintf(title, sizeof title, "%s##%u",
-                 tab_name(&state, state.tabs[0]), state.tabs[0]->id);
+                 tab_name(&state, state.session.tabs[0]), state.session.tabs[0]->id);
         cui_push_id(ui, "doc-tabs");                    /* 与 draw_frame 同款作用域 */
         cui_id want_tab = cui_make_id(ui, title);
         cui_pop_id(ui);
-        cui_push_id_int(ui, (int)state.tabs[0]->id);    /* 与 draw_editor 同款作用域 */
+        cui_push_id_int(ui, (int)state.session.tabs[0]->id);    /* 与 draw_editor 同款作用域 */
         cui_id want_ed = cui_make_id(ui, "source");
         cui_pop_id(ui);
         int seen_tab = 0, seen_ed = 0;
@@ -125,8 +125,8 @@ static void check(int visible, int output, int zoom, float w, float h) {
     }
     assert(rect_for_text(T(&state, UI_NO_FOLDER), &marker) == (visible != 0));
     if (visible) assert(marker.x >= 48 && marker.x < tab.x);
-    assert(state.count == 1 && state.active == 0 && state.tabs[0]->doc.dirty);
-    assert(state.bottom_visible == (output != 0));
+    assert(state.session.count == 1 && state.session.active == 0 && state.session.tabs[0]->doc.dirty);
+    assert(state.ui.bottom_visible == (output != 0));
     if (output) {
         assert(rect_for_text(T(&state, UI_BUILD_TAB), &marker));
         assert(marker.y > tab.y && marker.y + marker.h < h);
@@ -156,7 +156,7 @@ static cui_rect agent_panel_rect(const char *title, float w) {
    save/close); the old bottom session row is gone. */
 static void check_agent(int visible, float w, float h) {
     cui_set_viewport(ui, w, h, 1);
-    state.agent_panel_visible = visible != 0;
+    state.ui.agent_panel_visible = visible != 0;
     for (int i = 0; i < 4; i++) frame();
     cui_rect title, tab = tab_rect();
     bool has = rect_for_text(T(&state, UI_AGENT_TITLE), &title);
@@ -190,11 +190,11 @@ int main(void) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
-    state.agent_ratio = 0.70f;
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.agent_ratio = 0.70f;
     new_file(&state, FC_C);
     check(1, 0, 0, 1200, 780);
     {   /* 左侧工具条：文件夹在顶部，Agent 图标钉在最底部 */
@@ -208,7 +208,7 @@ int main(void) {
         cui_rect stripe = stripe_rect(), r;
         assert(!rect_for_text_in(CUI_ICON_GIT_BRANCH, &r, stripe));
         assert(!rect_for_text_in(CUI_ICON_HISTORY, &r, stripe));
-        state.git_state.is_repo = true;
+        state.git.git_state.is_repo = true;
         frame();
         cui_rect f, br, hist, ag;
         stripe = stripe_rect();
@@ -217,7 +217,7 @@ int main(void) {
         assert(rect_for_text_in(CUI_ICON_HISTORY, &hist, stripe));
         assert(rect_for_text_in(CUI_ICON_SPARKLES, &ag, stripe));
         assert(f.y < br.y && br.y < hist.y && hist.y < ag.y);
-        state.git_state.is_repo = false;
+        state.git.git_state.is_repo = false;
     }
     check_agent(1, 1200, 780);
     {   /* 顶栏历史按钮开合浮层（TRAE 风格会话入口） */
@@ -241,13 +241,13 @@ int main(void) {
     }
     float open_tab_x = tab_rect().x;
     click_entry();
-    assert(!state.project_panel_visible);
+    assert(!state.ui.project_panel_visible);
     for (int i = 0; i < 3; i++) frame();
     float closed_tab_x = tab_rect().x;
     assert(open_tab_x - closed_tab_x > 150);
-    assert(state.sidebar_ratio == 0.22f);
+    assert(state.ui.sidebar_ratio == 0.22f);
     click_entry();
-    assert(state.project_panel_visible);
+    assert(state.ui.project_panel_visible);
     for (int i = 0; i < 3; i++) frame();
     assert(tab_rect().x > closed_tab_x + 150);
     check(0, 1, 0, 1200, 780);

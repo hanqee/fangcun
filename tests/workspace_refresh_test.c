@@ -96,36 +96,36 @@ int main(int argc, char **argv) {
        in their original order and with their expanded flag intact. === */
     app_state *a = calloc(1, sizeof *a);
     assert(a);
-    snprintf(a->workspace, sizeof a->workspace, "%s", ws);
-    snprintf(a->folders[0].path, FC_PATH_CAP, "%s", sub); a->folders[0].open = true;
-    snprintf(a->folders[1].path, FC_PATH_CAP, "%s", gone); a->folders[1].open = true;
-    snprintf(a->folders[2].path, FC_PATH_CAP, "%s", other); a->folders[2].open = false;
-    snprintf(a->folders[3].path, FC_PATH_CAP, "%s", outside); a->folders[3].open = true;
-    snprintf(a->folders[4].path, FC_PATH_CAP, "%s", notes); a->folders[4].open = true;
-    a->folder_count = 5;
+    snprintf(a->session.workspace, sizeof a->session.workspace, "%s", ws);
+    snprintf(a->session.folders[0].path, FC_PATH_CAP, "%s", sub); a->session.folders[0].open = true;
+    snprintf(a->session.folders[1].path, FC_PATH_CAP, "%s", gone); a->session.folders[1].open = true;
+    snprintf(a->session.folders[2].path, FC_PATH_CAP, "%s", other); a->session.folders[2].open = false;
+    snprintf(a->session.folders[3].path, FC_PATH_CAP, "%s", outside); a->session.folders[3].open = true;
+    snprintf(a->session.folders[4].path, FC_PATH_CAP, "%s", notes); a->session.folders[4].open = true;
+    a->session.folder_count = 5;
 #ifndef _WIN32
-    snprintf(a->folders[5].path, FC_PATH_CAP, "%s", linkout); a->folders[5].open = true;
-    a->folder_count = 6;
+    snprintf(a->session.folders[5].path, FC_PATH_CAP, "%s", linkout); a->session.folders[5].open = true;
+    a->session.folder_count = 6;
 #endif
     prune_workspace_folders(a);
-    assert(a->folder_count == 2);
-    assert(!strcmp(a->folders[0].path, sub) && a->folders[0].open);
-    assert(!strcmp(a->folders[1].path, other) && !a->folders[1].open);
+    assert(a->session.folder_count == 2);
+    assert(!strcmp(a->session.folders[0].path, sub) && a->session.folders[0].open);
+    assert(!strcmp(a->session.folders[1].path, other) && !a->session.folders[1].open);
 
     /* === A full table of stale entries is reclaimed: after pruning, new
        directories can be registered again instead of hitting the limit. === */
-    a->folder_count = 0;
+    a->session.folder_count = 0;
     for (int i = 0; i < MAX_FOLDERS - 1; i++) {
-        assert(snprintf(a->folders[i].path, FC_PATH_CAP, "%s/stale-%d", ws, i) < FC_PATH_CAP);
-        a->folders[i].open = true;
+        assert(snprintf(a->session.folders[i].path, FC_PATH_CAP, "%s/stale-%d", ws, i) < FC_PATH_CAP);
+        a->session.folders[i].open = true;
     }
-    snprintf(a->folders[MAX_FOLDERS - 1].path, FC_PATH_CAP, "%s", sub);
-    a->folders[MAX_FOLDERS - 1].open = true;
-    a->folder_count = MAX_FOLDERS;
+    snprintf(a->session.folders[MAX_FOLDERS - 1].path, FC_PATH_CAP, "%s", sub);
+    a->session.folders[MAX_FOLDERS - 1].open = true;
+    a->session.folder_count = MAX_FOLDERS;
     assert(folder_open(a, other) == NULL); /* full: no room left */
     prune_workspace_folders(a);
-    assert(a->folder_count == 1);
-    assert(!strcmp(a->folders[0].path, sub) && a->folders[0].open);
+    assert(a->session.folder_count == 1);
+    assert(!strcmp(a->session.folders[0].path, sub) && a->session.folders[0].open);
     bool *regged = folder_open(a, other);
     assert(regged && !*regged);
     free(a);
@@ -144,22 +144,22 @@ int main(int argc, char **argv) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
-    state.bottom_ratio = 0.32f;
-    state.project_panel_visible = true;
-    state.agent_panel_visible = false;
-    state.git_panel_visible = false;
-    state.bottom_visible = false;
-    snprintf(state.workspace, sizeof state.workspace, "%s", ws);
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.bottom_ratio = 0.32f;
+    state.ui.project_panel_visible = true;
+    state.ui.agent_panel_visible = false;
+    state.ui.git_panel_visible = false;
+    state.ui.bottom_visible = false;
+    snprintf(state.session.workspace, sizeof state.session.workspace, "%s", ws);
     bool *many_open = folder_open(&state, many);
     assert(many_open && !*many_open);
     *many_open = true;
     /* A stale entry left over from a folder deleted on disk. */
-    snprintf(state.folders[state.folder_count].path, FC_PATH_CAP, "%s", vanished);
-    state.folders[state.folder_count++].open = true;
+    snprintf(state.session.folders[state.session.folder_count].path, FC_PATH_CAP, "%s", vanished);
+    state.session.folders[state.session.folder_count++].open = true;
     cui_set_viewport(ui, 1200, 780, 1.0f);
     for (int i = 0; i < 3; i++) frame();
 
@@ -203,16 +203,16 @@ int main(int argc, char **argv) {
                                       sizeof *rs);
     assert(rs && rs->ty == 0.0f); /* the refreshed id has its own scroll: at the top */
     bool saw_many = false;
-    for (int i = 0; i < state.folder_count; i++) {
-        const char *p = state.folders[i].path;
+    for (int i = 0; i < state.session.folder_count; i++) {
+        const char *p = state.session.folders[i].path;
         assert(strncmp(p, ws, strlen(ws)) == 0); /* nothing outside the workspace survives */
         assert(strcmp(p, vanished) != 0);        /* stale entry pruned by the click */
-        if (!strcmp(p, many) && state.folders[i].open) saw_many = true;
+        if (!strcmp(p, many) && state.session.folders[i].open) saw_many = true;
     }
     assert(saw_many); /* expanded folder kept its state */
     int saw_fresh = 0;
-    for (int i = 0; i < state.ws_node_count; i++)
-        if (!strcmp(state.ws_meta[i].name, "fresh.c")) saw_fresh++;
+    for (int i = 0; i < state.ws.ws_node_count; i++)
+        if (!strcmp(state.ws.ws_meta[i].name, "fresh.c")) saw_fresh++;
     assert(saw_fresh == 1); /* 树模型收录磁盘新建的文件（行虚拟化下不保证绘制） */
 
     cui_destroy(ui);

@@ -62,35 +62,35 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     assert(ui);
     cui_set_viewport(ui, vw, vh, 1.0f);
     memset(&state, 0, sizeof state);
-    state.active = -1;
-    state.pending_close = -1;
-    state.last_message_key = UI_TEXT_COUNT;
-    state.preferences = ui_default_settings();
-    strcpy(state.toolchains.suites[0].cc, "/usr/bin/clang");
-    strcpy(state.toolchains.suites[0].cxx, "/usr/bin/clang++");
-    strcpy(state.toolchains.suites[0].version,
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    strcpy(state.session.toolchains.suites[0].cc, "/usr/bin/clang");
+    strcpy(state.session.toolchains.suites[0].cxx, "/usr/bin/clang++");
+    strcpy(state.session.toolchains.suites[0].version,
            "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74)");
-    strcpy(state.toolchains.suites[0].target, "arm64-apple-darwin24.6.0");
-    strcpy(state.toolchains.cmake, "/opt/homebrew/bin/cmake");
-    strcpy(state.toolchains.cmake_version,
+    strcpy(state.session.toolchains.suites[0].target, "arm64-apple-darwin24.6.0");
+    strcpy(state.session.toolchains.cmake, "/opt/homebrew/bin/cmake");
+    strcpy(state.session.toolchains.cmake_version,
            "cmake version 4.0.1 (a deliberately overlong banner to stress the popup)");
-    state.toolchains.count = 2;
-    for (int i = 1; i < state.toolchains.count; i++) {
-        state.toolchains.suites[i] = state.toolchains.suites[0];
-        snprintf(state.toolchains.suites[i].target,
-                 sizeof state.toolchains.suites[i].target,
+    state.session.toolchains.count = 2;
+    for (int i = 1; i < state.session.toolchains.count; i++) {
+        state.session.toolchains.suites[i] = state.session.toolchains.suites[0];
+        snprintf(state.session.toolchains.suites[i].target,
+                 sizeof state.session.toolchains.suites[i].target,
                  "target-%d-w64-windows-gnu", i);
     }
     sync_dialog_choices(&state);
     new_file(&state, FC_C);
-    state.text_zoom_step = zoom;
-    if (kind == -2) state.dialog_cmake_choice = 1; /* trigger shows the long banner */
+    state.ui.text_zoom_step = zoom;
+    if (kind == -2) state.dlg.dialog_cmake_choice = 1; /* trigger shows the long banner */
     if (kind >= 0) {
-        state.new_page_open = true;
-        state.new_kind = kind;
+        state.dlg.new_page_open = true;
+        state.dlg.new_kind = kind;
     } else {
-        state.options_dialog_open = true;
-        state.options_page = kind == -2;
+        state.dlg.options_dialog_open = true;
+        state.dlg.options_page = kind == -2;
     }
     int interactive_bad = 0, body_scrolls = 0, footer_ok = 0;
     int opened_suite_popup = 0;

@@ -65,28 +65,28 @@ int main(int argc, char **argv) {
 
     app_state *a = calloc(1, sizeof *a);
     assert(a);
-    a->active = a->pending_close = -1;
-    a->disk_conflict_tab = a->reload_tab_index = -1;
-    a->preferences = ui_default_settings();
-    a->last_message_key = UI_TEXT_COUNT;
+    a->session.active = a->session.pending_close = -1;
+    a->dlg.disk_conflict_tab = a->dlg.reload_tab_index = -1;
+    a->prefs.preferences = ui_default_settings();
+    a->session.last_message_key = UI_TEXT_COUNT;
 
     /* --- 1. 切换守护：脏标签先确认，取消不改现场 --- */
     apply_workspace(a, dir_a);
     open_path(a, file_a);
-    strcpy(a->tabs[0]->doc.text, "int main(void){return 1;}\n"); /* 模拟编辑器改动 */
-    a->tabs[0]->doc.dirty = 1;
+    strcpy(a->session.tabs[0]->doc.text, "int main(void){return 1;}\n"); /* 模拟编辑器改动 */
+    a->session.tabs[0]->doc.dirty = 1;
     request_switch_workspace(a, dir_b, 0);
-    assert(a->confirm_ws_switch && !strcmp(a->workspace, dir_a)); /* 挂起而非切换 */
-    assert(a->count == 1 && a->tabs[0]->doc.dirty);
+    assert(a->dlg.confirm_ws_switch && !strcmp(a->session.workspace, dir_a)); /* 挂起而非切换 */
+    assert(a->session.count == 1 && a->session.tabs[0]->doc.dirty);
     /* 模拟取消：仅清标志与目标，工作区与标签原位。 */
-    a->confirm_ws_switch = false;
-    a->ws_switch_target[0] = 0;
-    assert(!strcmp(a->workspace, dir_a) && a->count == 1 && a->tabs[0]->doc.dirty);
+    a->dlg.confirm_ws_switch = false;
+    a->dlg.ws_switch_target[0] = 0;
+    assert(!strcmp(a->session.workspace, dir_a) && a->session.count == 1 && a->session.tabs[0]->doc.dirty);
     /* 模拟“全部放弃并切换”（弹窗 DANGER 分支的续作）。 */
-    a->ws_switch_post = 0;
-    snprintf(a->ws_switch_target, sizeof a->ws_switch_target, "%s", dir_b);
+    a->dlg.ws_switch_post = 0;
+    snprintf(a->dlg.ws_switch_target, sizeof a->dlg.ws_switch_target, "%s", dir_b);
     finish_workspace_switch(a);
-    assert(!strcmp(a->workspace, dir_b) && a->count == 0); /* 脏标签已清空 */
+    assert(!strcmp(a->session.workspace, dir_b) && a->session.count == 0); /* 脏标签已清空 */
     /* 污染检查（8.3）：B 的 workspace.json 不得出现 A 的路径或文件名。 */
     {
         char *js = read_file(json_b);
@@ -95,21 +95,21 @@ int main(int argc, char **argv) {
 
     /* --- 2. 重选当前文件夹为无操作 --- */
     request_switch_workspace(a, dir_b, 0);
-    assert(!a->confirm_ws_switch && !strcmp(a->workspace, dir_b));
+    assert(!a->dlg.confirm_ws_switch && !strcmp(a->session.workspace, dir_b));
 
     /* --- 3. 保存冲突与强制覆盖（fc_save_over） --- */
     char file_b[FC_PATH_CAP];
     assert(snprintf(file_b, sizeof file_b, "%s/b.c", dir_b) < (int)sizeof file_b);
     write_file(file_b, "int b(void){return 0;}\n");
     open_path(a, file_b);
-    editor_tab *tab = a->tabs[a->active];
+    editor_tab *tab = a->session.tabs[a->session.active];
     assert(!tab->doc.dirty);
     strcpy(tab->doc.text, "int b(void){return 2;}\n");
     tab->doc.dirty = 1;
     write_file(file_b, "int b(void){return 9;}\n"); /* 磁盘被外部改动 */
-    a->disk_conflict = false;
+    a->dlg.disk_conflict = false;
     save_file(a); /* save_file 走冲突弹窗路径 */
-    assert(a->disk_conflict && a->disk_conflict_tab == a->active);
+    assert(a->dlg.disk_conflict && a->dlg.disk_conflict_tab == a->session.active);
     assert(tab->doc.dirty); /* 冲突时不落盘 */
     /* “保留我的版本”分支的等效动作： */
     assert(fc_save_over(&tab->doc, file_b) == FC_OK);
@@ -119,33 +119,33 @@ int main(int argc, char **argv) {
     write_file(file_b, "int b(void){return 5;}\n");
     strcpy(tab->doc.text, "int b(void){return 6;}\n");
     tab->doc.dirty = 1;
-    a->confirm_reload = false;
-    a->reload_tab_index = -1;
+    a->dlg.confirm_reload = false;
+    a->dlg.reload_tab_index = -1;
     request_reload(a);
-    assert(a->confirm_reload && tab->doc.dirty); /* 脏标签先确认 */
-    a->confirm_reload = false;
+    assert(a->dlg.confirm_reload && tab->doc.dirty); /* 脏标签先确认 */
+    a->dlg.confirm_reload = false;
     assert(reload_tab(a, tab) && !tab->doc.dirty);
     assert(strstr(tab->doc.text, "return 5;"));
 
     /* --- 4. ide_apply_patch 写盘后同步标签 --- */
     /* 干净标签：补丁后编辑器立即可见新内容。 */
-    a->active = 0;
+    a->session.active = 0;
     assert(!tab->doc.dirty);
     agent_execute_tool(a, "ide_apply_patch",
                        "{\"path\":\"b.c\",\"old\":\"return 5;\",\"new\":\"return 7;\"}",
-                       a->message, sizeof a->message);
+                       a->session.message, sizeof a->session.message);
     assert(strstr(tab->doc.text, "return 7;") && !tab->doc.dirty);
     /* 脏标签：保留用户改动并提示裁决。 */
     strcpy(tab->doc.text, "int b(void){return 8;}\n");
     tab->doc.dirty = 1;
     agent_execute_tool(a, "ide_apply_patch",
                        "{\"path\":\"b.c\",\"old\":\"return 7;\",\"new\":\"return 3;\"}",
-                       a->message, sizeof a->message);
+                       a->session.message, sizeof a->session.message);
     assert(strstr(tab->doc.text, "return 8;") && tab->doc.dirty);
-    assert(a->last_message_key == UI_AGENT_PATCHED_DIRTY);
+    assert(a->session.last_message_key == UI_AGENT_PATCHED_DIRTY);
     assert(strstr(read_file(file_b), "return 3;")); /* 磁盘仍是补丁结果 */
 
-    while (a->count) remove_tab(a, a->count - 1);
+    while (a->session.count) remove_tab(a, a->session.count - 1);
     free(a);
     puts("PASS: switch guard, cancel/discard, no cross-workspace pollution, "
          "same-folder no-op, save conflict arbitration, reload prompt, agent patch tab sync");

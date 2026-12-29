@@ -47,27 +47,27 @@ int main(int argc, char **argv) {
 
     app_state *a = calloc(1, sizeof *a);
     assert(a);
-    a->active = -1;
-    a->pending_close = -1;
-    a->preferences = ui_default_settings();
-    a->last_message_key = UI_TEXT_COUNT;
+    a->session.active = -1;
+    a->session.pending_close = -1;
+    a->prefs.preferences = ui_default_settings();
+    a->session.last_message_key = UI_TEXT_COUNT;
 
     /* 首次打开 A：无状态文件 → 默认布局 */
     apply_workspace(a, dir_a);
-    assert(!strcmp(a->workspace, dir_a));
-    assert(a->sidebar_ratio == 0.22f && !a->bottom_visible);
-    assert(a->count == 0 && a->active == -1);
+    assert(!strcmp(a->session.workspace, dir_a));
+    assert(a->ui.sidebar_ratio == 0.22f && !a->ui.bottom_visible);
+    assert(a->session.count == 0 && a->session.active == -1);
 
     /* 布置 A 的使用状态：两个文件 tab（其一开 MD 预览）、一个脏未命名 tab、目录展开 */
     open_path(a, main_c);
     open_path(a, readme);
     set_md_preview(a, current(a), true);
     new_file(a, FC_C);
-    assert(a->count == 3 && a->tabs[2]->doc.dirty);
-    a->sidebar_ratio = 0.35f;
-    a->agent_ratio = 0.8f;
-    a->bottom_visible = true;
-    a->project_panel_visible = true;
+    assert(a->session.count == 3 && a->session.tabs[2]->doc.dirty);
+    a->ui.sidebar_ratio = 0.35f;
+    a->ui.agent_ratio = 0.8f;
+    a->ui.bottom_visible = true;
+    a->ui.project_panel_visible = true;
     snprintf(ws, sizeof ws, "%s/src", dir_a);
     bool *expanded = folder_open(a, ws);
     assert(expanded);
@@ -79,25 +79,25 @@ int main(int argc, char **argv) {
     assert(snprintf(json_path, sizeof json_path, "%s/.fangcun/workspace.json", dir_a)
            < (int)sizeof json_path);
     assert(file_exists(json_path));
-    assert(a->count == 1 && a->tabs[0]->doc.dirty); /* 仅剩脏标签 */
-    assert(a->sidebar_ratio == 0.22f && !a->bottom_visible && !a->agent_panel_visible);
-    assert(a->folder_count == 0);
+    assert(a->session.count == 1 && a->session.tabs[0]->doc.dirty); /* 仅剩脏标签 */
+    assert(a->ui.sidebar_ratio == 0.22f && !a->ui.bottom_visible && !a->ui.agent_panel_visible);
+    assert(a->session.folder_count == 0);
 
     /* 回到 A：布局、面板、目录树与标签页全部恢复，脏标签仍在（脏 1 + 恢复 2） */
     apply_workspace(a, dir_a);
-    assert(a->count == 3);
+    assert(a->session.count == 3);
     bool saw_main = false, saw_md = false;
-    for (int i = 0; i < a->count; i++) {
-        if (!strcmp(a->tabs[i]->doc.path, main_c)) saw_main = true;
-        if (!strcmp(a->tabs[i]->doc.path, readme)) {
+    for (int i = 0; i < a->session.count; i++) {
+        if (!strcmp(a->session.tabs[i]->doc.path, main_c)) saw_main = true;
+        if (!strcmp(a->session.tabs[i]->doc.path, readme)) {
             saw_md = true;
-            assert(a->tabs[i]->md_preview); /* MD 预览恢复 */
-            assert(a->active == i);          /* 活动标签 = 离开时的 readme */
+            assert(a->session.tabs[i]->md_preview); /* MD 预览恢复 */
+            assert(a->session.active == i);          /* 活动标签 = 离开时的 readme */
         }
     }
     assert(saw_main && saw_md);
-    assert(a->sidebar_ratio == 0.35f && a->agent_ratio == 0.8f);
-    assert(a->bottom_visible && a->project_panel_visible);
+    assert(a->ui.sidebar_ratio == 0.35f && a->ui.agent_ratio == 0.8f);
+    assert(a->ui.bottom_visible && a->ui.project_panel_visible);
     expanded = folder_open(a, ws);
     assert(expanded && *expanded);
 
@@ -105,10 +105,10 @@ int main(int argc, char **argv) {
     fc_ws_state probe;
     assert(fc_ws_load(dir_a, &probe) && probe.tab_count == 2);
     int idx = -1;
-    for (int i = 0; i < a->count; i++)
-        if (a->tabs[i]->doc.has_path && !strcmp(a->tabs[i]->doc.path, main_c)) idx = i;
+    for (int i = 0; i < a->session.count; i++)
+        if (a->session.tabs[i]->doc.has_path && !strcmp(a->session.tabs[i]->doc.path, main_c)) idx = i;
     assert(idx >= 0);
-    a->sidebar_ratio = 0.5f;
+    a->ui.sidebar_ratio = 0.5f;
     remove_tab(a, idx); /* 关闭 main_c 标签 → 落盘，带路径的只剩 readme */
     assert(fc_ws_load(dir_a, &probe) && probe.tab_count == 1);
     assert(!strcmp(probe.tabs[0].path, "readme.md"));
@@ -122,10 +122,10 @@ int main(int argc, char **argv) {
     assert(!system(cmd));
     apply_workspace(a, proj_a2);
     bool found = false;
-    for (int i = 0; i < a->count; i++) {
+    for (int i = 0; i < a->session.count; i++) {
         size_t len = strlen(proj_a2);
-        if (!strncmp(a->tabs[i]->doc.path, proj_a2, len) &&
-            !strcmp(a->tabs[i]->doc.path + len, "/readme.md")) found = true;
+        if (!strncmp(a->session.tabs[i]->doc.path, proj_a2, len) &&
+            !strcmp(a->session.tabs[i]->doc.path + len, "/readme.md")) found = true;
     }
     assert(found); /* 复制后的项目目录同样恢复出 readme tab */
 
@@ -138,14 +138,14 @@ int main(int argc, char **argv) {
     if (!system(cmd2)) {
         assert(fc_git_check_ignored("git", repo, ".fangcun") == 0);
         apply_workspace(a, repo);
-        assert(a->ws_ignore_ask); /* 首次打开未被忽略的仓库 → 询问 */
+        assert(a->ws.ws_ignore_ask); /* 首次打开未被忽略的仓库 → 询问 */
         /* 模拟“不加入”并记住：再来不弹 */
-        a->ws_ignore_ask = false;
-        a->ws_ignore_asked = true;
+        a->ws.ws_ignore_ask = false;
+        a->ws.ws_ignore_asked = true;
         ws_persist(a);
         apply_workspace(a, dir_b);
         apply_workspace(a, repo);
-        assert(!a->ws_ignore_ask);
+        assert(!a->ws.ws_ignore_ask);
         apply_workspace(a, dir_b);
         /* 模拟“加入”：check-ignore 生效后即使忘掉选择也不再弹 */
         assert(fc_ws_update_gitignore(repo));
@@ -155,18 +155,18 @@ int main(int argc, char **argv) {
         pr.ignore_asked = false;
         assert(fc_ws_save(repo, &pr));
         apply_workspace(a, repo);
-        assert(!a->ws_ignore_ask);
+        assert(!a->ws.ws_ignore_ask);
     } else {
         puts("note: git unavailable, prompt path not exercised");
     }
 
     /* 弹窗渲染冒烟：全局 state 打开 ws_ignore_ask，隐藏窗口连续绘帧 */
     memset(&state, 0, sizeof state);
-    state.active = -1;
-    state.pending_close = -1;
-    state.last_message_key = UI_TEXT_COUNT;
-    state.preferences = ui_default_settings();
-    state.ws_ignore_ask = true;
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    state.ws.ws_ignore_ask = true;
     app = cui_app_create(&(cui_app_desc){ .title = "ws dialog smoke", .hidden = true,
                                         .continuous = true, .no_vsync = true });
     assert(app);
@@ -177,7 +177,7 @@ int main(int argc, char **argv) {
     cui_app_destroy(app);
     app = NULL;
 
-    while (a->count) remove_tab(a, a->count - 1);
+    while (a->session.count) remove_tab(a, a->session.count - 1);
     free(a);
     puts("PASS: workspace save-on-switch, clean-tab close with dirty keep, layout/tabs/"
          "folders/md/active restore, persist-on-tab-edit, portable rel paths, "

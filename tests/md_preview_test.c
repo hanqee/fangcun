@@ -68,13 +68,13 @@ int main(void) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
 
     new_file(&state, FC_MD);
-    assert(state.count == 1 && state.tabs[0]->doc.language == FC_MD);
-    assert(state.tabs[0]->doc.dirty && strstr(state.tabs[0]->doc.text, "# Markdown"));
+    assert(state.session.count == 1 && state.session.tabs[0]->doc.language == FC_MD);
+    assert(state.session.tabs[0]->doc.dirty && strstr(state.session.tabs[0]->doc.text, "# Markdown"));
     cui_set_viewport(ui, 1200, 780, 1);
     for (int i = 0; i < 4; i++) frame();
     cui_rect tab;
@@ -84,7 +84,7 @@ int main(void) {
     assert(rect_for_text(CUI_ICON_EYE, &eye));         /* 标签条右侧的预览切换图标在位 */
 
     /* Preview on: the editor stays and the preview pane docks right of it. */
-    set_md_preview(&state, state.tabs[0], true);
+    set_md_preview(&state, state.session.tabs[0], true);
     for (int i = 0; i < 4; i++) frame();
     cui_rect preview;
     assert(rect_for_text_last(T(&state, UI_MD_PREVIEW), &preview));
@@ -95,15 +95,15 @@ int main(void) {
 
     /* A second md tab keeps its own preview flag. */
     new_file(&state, FC_MD);
-    assert(state.count == 2 && !state.tabs[1]->md_preview);
-    set_md_preview(&state, state.tabs[1], true);
-    state.active = 1;
+    assert(state.session.count == 2 && !state.session.tabs[1]->md_preview);
+    set_md_preview(&state, state.session.tabs[1], true);
+    state.session.active = 1;
     for (int i = 0; i < 4; i++) frame();
     assert(rect_for_text(T(&state, UI_UNTITLED_MD), &tab));
-    assert(state.tabs[0]->md_preview && state.tabs[1]->md_preview);
+    assert(state.session.tabs[0]->md_preview && state.session.tabs[1]->md_preview);
 
     /* Toggle off restores the plain editor. */
-    state.tabs[1]->md_preview = false;
+    state.session.tabs[1]->md_preview = false;
     for (int i = 0; i < 4; i++) frame();
     assert(count_text(T(&state, UI_MD_PREVIEW)) == 0);
     remove_tab(&state, 1);

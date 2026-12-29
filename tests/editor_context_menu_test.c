@@ -38,7 +38,7 @@ static bool rect_for_text(const char *s, cui_rect *r) {
 /* The editor's interactive lines node (id = "source" ^ the editor's line salt),
    inside the active tab's id scope, same as draw_editor builds it. */
 static cui_rect lines_rect(void) {
-    cui_push_id_int(ui, (int)state.tabs[0]->id);
+    cui_push_id_int(ui, (int)state.session.tabs[0]->id);
     cui_id id = cui_make_id(ui, "source") ^ 0xED1B0D1u;
     cui_pop_id(ui);
     for (int i = 0; i < ui->node_count; i++)
@@ -48,7 +48,7 @@ static cui_rect lines_rect(void) {
 }
 
 static cui__ed_state *ed_state(void) {
-    cui_push_id_int(ui, (int)state.tabs[0]->id);
+    cui_push_id_int(ui, (int)state.session.tabs[0]->id);
     cui__ed_state *s = cui__ed_get(ui, "source");
     cui_pop_id(ui);
     return s;
@@ -73,10 +73,10 @@ int main(void) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
     new_file(&state, FC_C);
     cui_set_viewport(ui, 1200, 780, 1);
     for (int i = 0; i < 4; i++) frame();
@@ -107,7 +107,7 @@ int main(void) {
     frame();
     cui__ed_state *st = ed_state();
     assert(st->ed.anchor == 0);
-    assert(st->ed.cursor == (int)strlen(state.tabs[0]->doc.text));
+    assert(st->ed.cursor == (int)strlen(state.session.tabs[0]->doc.text));
     for (int i = 0; i < 15; i++) frame();   /* 退出动画放完再确认菜单收起 */
     assert(!rect_for_text(T(&state, UI_CTX_COPY), &r));    /* 命令后菜单收起 */
 
@@ -116,7 +116,7 @@ int main(void) {
     rclick(tx, ty + 40);
     st = ed_state();   /* 状态表可能在后续帧扩容，指针每轮重新取 */
     assert(st->ed.anchor == 0 &&
-           st->ed.cursor == (int)strlen(state.tabs[0]->doc.text));
+           st->ed.cursor == (int)strlen(state.session.tabs[0]->doc.text));
     for (int i = 0; i < 15; i++) frame();
     assert(rect_for_text(T(&state, UI_CTX_UNDO), &undo));
     int before = ed_state()->ed.cursor;
@@ -139,7 +139,7 @@ int main(void) {
     /* 0092：构建输出含本篇诊断时，gutter 圆点绘制路径走通（headless 只验不崩、
        既有节点仍在）。 */
     {
-        editor_tab *tab = state.tabs[0];
+        editor_tab *tab = state.session.tabs[0];
         snprintf(tab->doc.path, sizeof tab->doc.path, "/ws/main.c");
         tab->doc.has_path = 1;
         snprintf(tab->execution.build_output, sizeof tab->execution.build_output,

@@ -59,8 +59,8 @@ static void patch(const char *rel, const char *old, const char *new, char *out, 
     snprintf(root, sizeof root, "%s", ws);
     cJSON_Delete(a);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    snprintf(state.workspace, sizeof state.workspace, "%s", root);
+    state.session.active = state.session.pending_close = -1;
+    snprintf(state.session.workspace, sizeof state.session.workspace, "%s", root);
     agent_execute_tool(&state, "ide_apply_patch", js, out, cap);
     free(js);
 }

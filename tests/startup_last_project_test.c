@@ -89,67 +89,67 @@ int main(int argc, char **argv) {
     /* 预置上次项目的工作区状态：一个打开的 main.c 标签 + 自定义布局。 */
     app_state *seed = calloc(1, sizeof *seed);
     assert(seed);
-    seed->active = seed->pending_close = -1;
-    seed->preferences = ui_default_settings();
-    seed->last_message_key = UI_TEXT_COUNT;
+    seed->session.active = seed->session.pending_close = -1;
+    seed->prefs.preferences = ui_default_settings();
+    seed->session.last_message_key = UI_TEXT_COUNT;
     apply_workspace(seed, ws);
     open_path(seed, main_c);
-    seed->sidebar_ratio = 0.33f;
-    seed->project_panel_visible = true;
+    seed->ui.sidebar_ratio = 0.33f;
+    seed->ui.project_panel_visible = true;
     ws_persist(seed);
-    for (int i = 0; i < seed->count; i++) free(seed->tabs[i]);
+    for (int i = 0; i < seed->session.count; i++) free(seed->session.tabs[i]);
     free(seed);
 
     /* === 判定：关闭开关 / 最近列表为空 / 路径缺失 / 首项是普通文件时都不打开且无副作用 === */
     app_state *a = calloc(1, sizeof *a);
     assert(a);
-    a->active = a->pending_close = -1;
-    a->preferences = ui_default_settings();
-    a->last_message_key = UI_TEXT_COUNT;
-    assert(a->preferences.open_last_project == 1);
+    a->session.active = a->session.pending_close = -1;
+    a->prefs.preferences = ui_default_settings();
+    a->session.last_message_key = UI_TEXT_COUNT;
+    assert(a->prefs.preferences.open_last_project == 1);
     assert(!startup_open_last_project(a)); /* 最近列表为空 */
-    snprintf(a->preferences.recent_folders[0], FC_PATH_CAP, "%s", ws);
-    a->preferences.recent_count = 1;
-    a->preferences.open_last_project = 0;
+    snprintf(a->prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", ws);
+    a->prefs.preferences.recent_count = 1;
+    a->prefs.preferences.open_last_project = 0;
     assert(!startup_open_last_project(a)); /* 开关关闭 */
-    assert(!a->workspace[0] && a->count == 0);
-    a->preferences.open_last_project = 1;
-    snprintf(a->preferences.recent_folders[0], FC_PATH_CAP, "%s", gone);
+    assert(!a->session.workspace[0] && a->session.count == 0);
+    a->prefs.preferences.open_last_project = 1;
+    snprintf(a->prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", gone);
     assert(!startup_open_last_project(a)); /* 路径不存在 */
-    snprintf(a->preferences.recent_folders[0], FC_PATH_CAP, "%s", note);
+    snprintf(a->prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", note);
     assert(!startup_open_last_project(a)); /* 不是目录 */
-    snprintf(a->preferences.recent_folders[0], FC_PATH_CAP, "%s", gone);
-    snprintf(a->preferences.recent_folders[1], FC_PATH_CAP, "%s", ws);
-    a->preferences.recent_count = 2;
+    snprintf(a->prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", gone);
+    snprintf(a->prefs.preferences.recent_folders[1], FC_PATH_CAP, "%s", ws);
+    a->prefs.preferences.recent_count = 2;
     assert(!startup_open_last_project(a)); /* 只认最近首项，不回退到更旧的条目 */
-    assert(!a->workspace[0]);
-    assert(a->preferences.recent_count == 2 && !strcmp(a->preferences.recent_folders[0], gone));
+    assert(!a->session.workspace[0]);
+    assert(a->prefs.preferences.recent_count == 2 && !strcmp(a->prefs.preferences.recent_folders[0], gone));
 
     /* === 有效首项：自动打开并恢复工作区状态；最近列表保持去重后的原序 === */
-    ui_note_recent_folder(&a->preferences, ws); /* ws 从第 2 位提到首位 */
-    assert(!strcmp(a->preferences.recent_folders[0], ws));
-    a->welcome_page = true;
+    ui_note_recent_folder(&a->prefs.preferences, ws); /* ws 从第 2 位提到首位 */
+    assert(!strcmp(a->prefs.preferences.recent_folders[0], ws));
+    a->ui.welcome_page = true;
     assert(startup_open_last_project(a));
-    assert(!strcmp(a->workspace, ws));
-    assert(!a->welcome_page);
-    assert(a->count == 1 && a->tabs[0]->doc.has_path && !strcmp(a->tabs[0]->doc.path, main_c));
-    assert(a->sidebar_ratio == 0.33f && a->project_panel_visible);
-    assert(a->preferences.recent_count == 2 && !strcmp(a->preferences.recent_folders[0], ws));
-    while (a->count) remove_tab(a, a->count - 1);
+    assert(!strcmp(a->session.workspace, ws));
+    assert(!a->ui.welcome_page);
+    assert(a->session.count == 1 && a->session.tabs[0]->doc.has_path && !strcmp(a->session.tabs[0]->doc.path, main_c));
+    assert(a->ui.sidebar_ratio == 0.33f && a->ui.project_panel_visible);
+    assert(a->prefs.preferences.recent_count == 2 && !strcmp(a->prefs.preferences.recent_folders[0], ws));
+    while (a->session.count) remove_tab(a, a->session.count - 1);
     free(a);
 
     /* === 选项对话框外观页：显示“启动”分段与开关，点击切换并写入设置文件 === */
-    assert(snprintf(state.preferences_path, sizeof state.preferences_path, "%s", cfg)
-           < (int)sizeof state.preferences_path);
-    state.preferences_ready = true;
-    state.preferences = ui_default_settings();
-    state.preferences.open_last_project = 1;
-    state.active = state.pending_close = -1;
-    state.last_message_key = UI_TEXT_COUNT;
-    state.welcome_page = true;
-    state.options_dialog_open = true;
-    state.options_page = 0;
-    assert(ui_save_settings(cfg, state.preferences));
+    assert(snprintf(state.prefs.preferences_path, sizeof state.prefs.preferences_path, "%s", cfg)
+           < (int)sizeof state.prefs.preferences_path);
+    state.prefs.preferences_ready = true;
+    state.prefs.preferences = ui_default_settings();
+    state.prefs.preferences.open_last_project = 1;
+    state.session.active = state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.welcome_page = true;
+    state.dlg.options_dialog_open = true;
+    state.dlg.options_page = 0;
+    assert(ui_save_settings(cfg, state.prefs.preferences));
 
     cui_ctx_desc d = {0};
     ui = cui_create(&d);
@@ -163,12 +163,12 @@ int main(int argc, char **argv) {
     assert(sw.y >= section.y && sw.y - section.y < 60.0f); /* 开关位于“启动”分段下 */
 
     click_rect(sw);
-    assert(state.preferences.open_last_project == 0);
+    assert(state.prefs.preferences.open_last_project == 0);
     ui_settings loaded;
     assert(ui_load_settings(cfg, &loaded) && loaded.open_last_project == 0);
 
     click_rect(label_rect(T(&state, UI_OPEN_LAST_PROJECT)));
-    assert(state.preferences.open_last_project == 1);
+    assert(state.prefs.preferences.open_last_project == 1);
     assert(ui_load_settings(cfg, &loaded) && loaded.open_last_project == 1);
 
     cui_destroy(ui);

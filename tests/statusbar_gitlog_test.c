@@ -60,19 +60,19 @@ int main(void) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
-    state.agent_ratio = 0.70f;
-    state.bottom_ratio = 0.68f;
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.agent_ratio = 0.70f;
+    state.ui.bottom_ratio = 0.68f;
     new_file(&state, FC_CPP);
-    snprintf(state.workspace, sizeof state.workspace, "%s", "/tmp/fc_statusbar_ws");
-    state.git_state.is_repo = true;
-    state.bottom_visible = true;
-    state.bottom_tab = 2;
-    state.project_panel_visible = false;
-    state.agent_panel_visible = true;
+    snprintf(state.session.workspace, sizeof state.session.workspace, "%s", "/tmp/fc_statusbar_ws");
+    state.git.git_state.is_repo = true;
+    state.ui.bottom_visible = true;
+    state.ui.bottom_tab = 2;
+    state.ui.project_panel_visible = false;
+    state.ui.agent_panel_visible = true;
     cui_set_viewport(ui, vw, vh, 1);
     check_statusbar_pinned("bottom panel on commit log");
     /* 统一后：同一个底部窗口内并列三个标签，切换标签不改变窗口占位。 */
@@ -81,16 +81,16 @@ int main(void) {
     assert(has_bottom_tab(T(&state, UI_GIT_LOG_PANEL)));
 
     /* 切到构建输出标签：状态栏仍贴底。 */
-    state.bottom_tab = 0;
+    state.ui.bottom_tab = 0;
     check_statusbar_pinned("bottom panel on build output");
 
     /* 对照：关闭底部窗口应始终正常 */
-    state.bottom_visible = false;
+    state.ui.bottom_visible = false;
     check_statusbar_pinned("bottom panel closed");
 
     /* 小视口同样检查 */
-    state.bottom_visible = true;
-    state.bottom_tab = 2;
+    state.ui.bottom_visible = true;
+    state.ui.bottom_tab = 2;
     vw = 1200; vh = 780;
     cui_set_viewport(ui, vw, vh, 1);
     check_statusbar_pinned("small viewport");

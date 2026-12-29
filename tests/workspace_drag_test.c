@@ -112,8 +112,8 @@ static void drag_row_to(cui_rect src, cui_rect dst, float off) {
 
 /* 在实体化树里按名字找节点（限定同层唯一的短名）。 */
 static int tree_node_by_name(app_state *a, const char *name) {
-    for (int i = 0; i < a->ws_node_count; i++)
-        if (!strcmp(a->ws_meta[i].name, name)) return i;
+    for (int i = 0; i < a->ws.ws_node_count; i++)
+        if (!strcmp(a->ws.ws_meta[i].name, name)) return i;
     assert(0 && "tree node not found");
     return -1;
 }
@@ -147,26 +147,26 @@ int main(int argc, char **argv) {
     ui = cui_create(&d);
     assert(ui);
     memset(&state, 0, sizeof state);
-    state.active = state.pending_close = -1;
-    state.preferences = ui_default_settings();
-    state.last_message_key = UI_TEXT_COUNT;
-    state.sidebar_ratio = 0.22f;
-    state.bottom_ratio = 0.32f;
-    state.project_panel_visible = true;
-    state.agent_panel_visible = false;
-    state.git_panel_visible = false;
-    state.bottom_visible = false;
-    snprintf(state.workspace, sizeof state.workspace, "%s", ws);
+    state.session.active = state.session.pending_close = -1;
+    state.prefs.preferences = ui_default_settings();
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.bottom_ratio = 0.32f;
+    state.ui.project_panel_visible = true;
+    state.ui.agent_panel_visible = false;
+    state.ui.git_panel_visible = false;
+    state.ui.bottom_visible = false;
+    snprintf(state.session.workspace, sizeof state.session.workspace, "%s", ws);
     bool *open_in = folder_open(&state, in_dir);
     bool *open_self = folder_open(&state, self_dir);
     assert(open_in && open_self);
     *open_in = *open_self = true;
     /* 打开 alpha.c 标签页：移动后标签路径应同步重写。 */
     open_path(&state, alpha);
-    assert(state.count == 1 && state.tabs[0]->doc.has_path);
-    snprintf(state.tabs[0]->doc.text, sizeof state.tabs[0]->doc.text, "%s",
+    assert(state.session.count == 1 && state.session.tabs[0]->doc.has_path);
+    snprintf(state.session.tabs[0]->doc.text, sizeof state.session.tabs[0]->doc.text, "%s",
              "int alpha(void) { return 7; } /* unsaved */\n");
-    state.tabs[0]->doc.dirty = 1;
+    state.session.tabs[0]->doc.dirty = 1;
     cui_set_viewport(ui, 1200, 780, 1.0f);
     for (int i = 0; i < 3; i++) frame();
 
@@ -177,13 +177,13 @@ int main(int argc, char **argv) {
     char expected[FC_PATH_CAP * 2];
     char msg[FC_PATH_CAP * 2];
     fc_format(expected, sizeof expected, UI_WS_MOVE_DONE, 1);
-    snprintf(msg, sizeof msg, "%s", state.message);
+    snprintf(msg, sizeof msg, "%s", state.session.message);
     assert(!strcmp(msg, expected));
-    assert(state.last_message_key == UI_WS_MOVE_DONE);
-    assert(state.count == 1);
-    assert(!strcmp(state.tabs[0]->doc.path, drop_alpha)); /* 路径重写 */
-    assert(state.tabs[0]->doc.dirty == 1);                 /* 脏标记保留 */
-    assert(!strcmp(state.tabs[0]->doc.text, "int alpha(void) { return 7; } /* unsaved */\n"));
+    assert(state.session.last_message_key == UI_WS_MOVE_DONE);
+    assert(state.session.count == 1);
+    assert(!strcmp(state.session.tabs[0]->doc.path, drop_alpha)); /* 路径重写 */
+    assert(state.session.tabs[0]->doc.dirty == 1);                 /* 脏标记保留 */
+    assert(!strcmp(state.session.tabs[0]->doc.text, "int alpha(void) { return 7; } /* unsaved */\n"));
     bool *drop_open = folder_open(&state, drop);
     assert(drop_open && *drop_open); /* 落点目录被展开 */
     for (int i = 0; i < 3; i++) frame();
@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
     /* === 同名冲突：拖 dup.c 到已有 dup.c 的 in —— 报已存在、两边都原样。 === */
     cui_rect tr_in = tree_rect("in");
     drag_row_to(tree_shallowest_rect("dup.c"), tr_in, tr_in.h * 0.5f);
-    assert(!strcmp(state.message, T(&state, UI_WS_ERR_EXISTS)));
+    assert(!strcmp(state.session.message, T(&state, UI_WS_ERR_EXISTS)));
     assert(file_exists(dup_root) && file_exists(dup_in));
     char root_content[64];
     FILE *chk = fopen(dup_in, "rb");
@@ -214,7 +214,7 @@ int main(int argc, char **argv) {
     cui_rect tr_dup = tree_rect("dup.c");
     drag_row_to(tree_rect("one.c"), tr_dup, tr_dup.h * 0.5f);
     assert(file_exists(one) && file_exists(dup_root));
-    assert(state.last_message_key != UI_WS_MOVE_DONE);
+    assert(state.session.last_message_key != UI_WS_MOVE_DONE);
 
     /* === 边缘落点：目录行的上缘 BEFORE 同样被拒绝（只做移入）。 === */
     cui_rect tr_edge = tree_rect("in");
@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
     /* === 目录移入自身子目录：CUI 树本身拦得住可见子孙；对 drop 处理直接兜底。 === */
     int node_self = tree_node_by_name(&state, "selfdir");
     int node_inner = tree_node_by_name(&state, "inner");
-    assert(state.ws_meta[node_self].is_dir && state.ws_meta[node_inner].is_dir);
+    assert(state.ws.ws_meta[node_self].is_dir && state.ws.ws_meta[node_inner].is_dir);
     int dropped[] = { node_self };
     cui_tree_table_events ev = {0};
     ev.dropped = dropped;
@@ -232,17 +232,17 @@ int main(int argc, char **argv) {
     ev.drop_target = node_inner;
     ev.drop_where = CUI_TREE_DROP_INSIDE;
     ws_tree_handle_drop(&state, &ev);
-    assert(!strcmp(state.message, T(&state, UI_WS_ERR_INTO_SELF)));
+    assert(!strcmp(state.session.message, T(&state, UI_WS_ERR_INTO_SELF)));
     assert(file_exists(self_dir) && file_exists(inner_dir));
-    assert(state.last_message_key == UI_WS_ERR_INTO_SELF);
+    assert(state.session.last_message_key == UI_WS_ERR_INTO_SELF);
 
     /* 无效落点：目标越界或计数为 0 一律忽略。 */
-    ev.drop_target = state.ws_node_count + 5;
+    ev.drop_target = state.ws.ws_node_count + 5;
     ws_tree_handle_drop(&state, &ev);
     ev.drop_target = node_inner;
     ev.drop_count = 0;
     ws_tree_handle_drop(&state, &ev);
-    assert(!strcmp(state.message, T(&state, UI_WS_ERR_INTO_SELF)));
+    assert(!strcmp(state.session.message, T(&state, UI_WS_ERR_INTO_SELF)));
 
     cui_destroy(ui);
     puts("PASS: workspace tree drag moves files into folders with tab/tree/state sync, reports conflicts and into-self refusals, and can_drop refuses edges and file targets");
