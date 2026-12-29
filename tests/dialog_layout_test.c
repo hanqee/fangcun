@@ -66,19 +66,19 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     state.session.pending_close = -1;
     state.session.last_message_key = UI_TEXT_COUNT;
     state.prefs.preferences = ui_default_settings();
-    strcpy(state.session.toolchains.suites[0].cc, "/usr/bin/clang");
-    strcpy(state.session.toolchains.suites[0].cxx, "/usr/bin/clang++");
-    strcpy(state.session.toolchains.suites[0].version,
+    strcpy(state.session.toolchains.kits[0].cc, "/usr/bin/clang");
+    strcpy(state.session.toolchains.kits[0].cxx, "/usr/bin/clang++");
+    strcpy(state.session.toolchains.kits[0].version,
            "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74)");
-    strcpy(state.session.toolchains.suites[0].target, "arm64-apple-darwin24.6.0");
+    strcpy(state.session.toolchains.kits[0].target, "arm64-apple-darwin24.6.0");
     strcpy(state.session.toolchains.cmake, "/opt/homebrew/bin/cmake");
     strcpy(state.session.toolchains.cmake_version,
            "cmake version 4.0.1 (a deliberately overlong banner to stress the popup)");
     state.session.toolchains.count = 2;
     for (int i = 1; i < state.session.toolchains.count; i++) {
-        state.session.toolchains.suites[i] = state.session.toolchains.suites[0];
-        snprintf(state.session.toolchains.suites[i].target,
-                 sizeof state.session.toolchains.suites[i].target,
+        state.session.toolchains.kits[i] = state.session.toolchains.kits[0];
+        snprintf(state.session.toolchains.kits[i].target,
+                 sizeof state.session.toolchains.kits[i].target,
                  "target-%d-w64-windows-gnu", i);
     }
     sync_dialog_choices(&state);

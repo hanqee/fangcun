@@ -231,8 +231,8 @@ int main(int argc, char **argv) {
     o->session.pending_close = -1;
     o->prefs.preferences = ui_default_settings();
     o->session.last_message_key = UI_TEXT_COUNT;
-    strcpy(o->session.toolchains.suites[0].cc, "/usr/bin/clang");
-    strcpy(o->session.toolchains.suites[0].cxx, "/usr/bin/clang++");
+    strcpy(o->session.toolchains.kits[0].cc, "/usr/bin/clang");
+    strcpy(o->session.toolchains.kits[0].cxx, "/usr/bin/clang++");
     strcpy(o->session.toolchains.cmake, "/opt/homebrew/bin/cmake");
     o->session.toolchains.count = 1;
     sync_dialog_choices(o);
@@ -260,9 +260,9 @@ int main(int argc, char **argv) {
     state.session.pending_close = -1;
     state.session.last_message_key = UI_TEXT_COUNT;
     state.prefs.preferences = ui_default_settings();
-    strcpy(state.session.toolchains.suites[0].cc, "/usr/bin/clang");
-    strcpy(state.session.toolchains.suites[0].cxx, "/usr/bin/clang++");
-    strcpy(state.session.toolchains.suites[0].version, "Apple clang version 17 (test)");
+    strcpy(state.session.toolchains.kits[0].cc, "/usr/bin/clang");
+    strcpy(state.session.toolchains.kits[0].cxx, "/usr/bin/clang++");
+    strcpy(state.session.toolchains.kits[0].version, "Apple clang version 17 (test)");
     strcpy(state.session.toolchains.cmake, "/opt/homebrew/bin/cmake");
     strcpy(state.session.toolchains.cmake_version, "cmake version 4.0 (test)");
     state.session.toolchains.count = 1;

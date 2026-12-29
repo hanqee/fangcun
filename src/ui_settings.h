@@ -26,6 +26,10 @@ typedef struct {
     ui_theme theme;
     int text_zoom;                    /* default editor scale: -3..5 (10% steps) */
     char cc_path[FC_PATH_CAP], cxx_path[FC_PATH_CAP];
+    /* v15: kit 选择（0005 §四）。空＝未选：解析走 cc_path 手动伪 kit →
+       FC_CC 环境 → 首个探测 kit，与 v14 行为逐路径一致。v14 的散字段
+       cc/cxx 同时命中某 kit 时在重扫后转写为该 kit 的 id（无损迁移）。 */
+    char kit_id[FC_KIT_ID_MAX];
     char cmake_path[FC_PATH_CAP];      /* empty = env FC_CMAKE / PATH "cmake" */
     char git_path[FC_PATH_CAP];        /* empty = env FC_GIT / PATH / common dirs */
     char compiler_root[FC_PATH_CAP];   /* user-pinned compiler folder, scanned first */

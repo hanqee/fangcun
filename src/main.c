@@ -749,21 +749,30 @@ static void request_reload(app_state *a) {
     reload_tab(a, tab);
 }
 
-/* Compiler resolution order: saved setting, then the FC_CC/FC_CXX escape
-   hatch, then the first detected suite, else NULL (plain "configure one"). */
+/* 0005 §四：解析顺序 kitId（未选时回退首套）＞ v14 手动散字段 ＞ FC_CC/FC_CXX
+   环境 ＞ NULL（提示去配置）。 */
+static const fc_kit *active_kit(const app_state *a) {
+    return fc_kits_select(a->session.toolchains.kits, a->session.toolchains.count,
+                          a->prefs.preferences.kit_id);
+}
+
 static const char *compiler_cc(const app_state *a) {
+    const fc_kit *kit = active_kit(a);
+    if (a->prefs.preferences.kit_id[0] && kit && kit->cc[0]) return kit->cc;
     if (a->prefs.preferences.cc_path[0]) return a->prefs.preferences.cc_path;
     const char *env = getenv("FC_CC");
     if (env && *env) return env;
-    if (a->session.toolchains.count > 0 && a->session.toolchains.suites[0].cc[0]) return a->session.toolchains.suites[0].cc;
+    if (kit && kit->cc[0]) return kit->cc;
     return NULL;
 }
 
 static const char *compiler_cxx(const app_state *a) {
+    const fc_kit *kit = active_kit(a);
+    if (a->prefs.preferences.kit_id[0] && kit && kit->cxx[0]) return kit->cxx;
     if (a->prefs.preferences.cxx_path[0]) return a->prefs.preferences.cxx_path;
     const char *env = getenv("FC_CXX");
     if (env && *env) return env;
-    if (a->session.toolchains.count > 0 && a->session.toolchains.suites[0].cxx[0]) return a->session.toolchains.suites[0].cxx;
+    if (kit && kit->cxx[0]) return kit->cxx;
     return NULL;
 }
 
@@ -1225,9 +1234,14 @@ static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode
     job_copy(j->cc, sizeof j->cc, compiler_cc(a));
     job_copy(j->cxx, sizeof j->cxx, compiler_cxx(a));
     job_copy(j->cmake, sizeof j->cmake, project_mode ? cmake_tool(a) : NULL);
-    job_copy(j->make_path, sizeof j->make_path,
-             project_mode && a->session.toolchains.count ? a->session.toolchains.suites[0].make : NULL);
     job_copy(j->generator, sizeof j->generator, a->prefs.preferences.generator);
+    { /* 0005 R3：Ninja 生成器时把 kit 的 ninja 送进 CMAKE_MAKE_PROGRAM 槽。 */
+        const fc_kit *kit = active_kit(a);
+        const char *build_tool = NULL;
+        if (project_mode && kit)
+            build_tool = (strstr(j->generator, "Ninja") && kit->ninja[0]) ? kit->ninja : kit->make;
+        job_copy(j->make_path, sizeof j->make_path, build_tool);
+    }
     job_copy(j->extra_cflags, sizeof j->extra_cflags, a->prefs.preferences.extra_cflags);
     job_copy(j->extra_cxxflags, sizeof j->extra_cxxflags, a->prefs.preferences.extra_cxxflags);
     job_copy(j->link_libs, sizeof j->link_libs, a->prefs.preferences.link_libs);
@@ -2488,15 +2502,26 @@ static void sync_dialog_choices(app_state *a) {
    no longer editable here but still honoured). */
 static void rescan_toolchains(app_state *a) {
     char bundled[FC_PATH_CAP];
-    const char *roots[FC_TOOLCHAIN_DIRS_MAX + 2];
+    fc_scan_root roots[FC_TOOLCHAIN_DIRS_MAX + 2];
     int count = 0;
     if (a->prefs.preferences.compiler_root[0])
-        roots[count++] = a->prefs.preferences.compiler_root;
+        roots[count++] = (fc_scan_root){ a->prefs.preferences.compiler_root, FC_KIT_PINNED };
     if (fc_toolchain_bundled_root(bundled, sizeof bundled))
-        roots[count++] = bundled;
+        roots[count++] = (fc_scan_root){ bundled, FC_KIT_BUNDLED };
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX && a->prefs.preferences.toolchain_dirs[i][0]; i++)
-        roots[count++] = a->prefs.preferences.toolchain_dirs[i];
-    fc_toolchain_detect_ex(&a->session.toolchains, roots, count);
+        roots[count++] = (fc_scan_root){ a->prefs.preferences.toolchain_dirs[i], FC_KIT_PINNED };
+    fc_toolchain_scan(&a->session.toolchains, roots, count);
+    /* v14→v15 无损迁移：散字段 cc（及非空 cxx）同时命中某 kit 才转写为
+       选中该 kit；否则保持手动伪 kit 语义，行为与迁移前一致。 */
+    if (!a->prefs.preferences.kit_id[0] && a->prefs.preferences.cc_path[0]) {
+        const fc_kit *m = fc_kit_find_by_cc(a->session.toolchains.kits,
+                                            a->session.toolchains.count,
+                                            a->prefs.preferences.cc_path);
+        if (m && (!a->prefs.preferences.cxx_path[0] ||
+                  (m->cxx[0] && !strcmp(m->cxx, a->prefs.preferences.cxx_path))))
+            snprintf(a->prefs.preferences.kit_id, sizeof a->prefs.preferences.kit_id,
+                     "%s", m->id);
+    }
     sync_dialog_choices(a);
 }
 
@@ -4946,7 +4971,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                             cui_label(ui, T(&state, UI_DETECTED));
                             if (!state.session.toolchains.count) cui_muted(ui, "-");
                             for (int i = 0; i < state.session.toolchains.count && i < 6; i++) {
-                                const fc_suite *s = &state.session.toolchains.suites[i];
+                                const fc_kit *s = &state.session.toolchains.kits[i];
                                 char line[FC_PATH_CAP + 96];
                                 snprintf(line, sizeof line, "%s%s%s", s->version,
                                          s->target[0] ? " · " : "", s->target);
@@ -4957,8 +4982,15 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 char *sep = strrchr(dir, '/'), *back = strrchr(dir, '\\');
                                 if (back && (!sep || back > sep)) sep = back;
                                 if (sep) *sep = 0;
-                                snprintf(line, sizeof line, "gcc/g++/make: %s%s%s", dir,
-                                         s->cxx[0] ? "" : " (no g++)", s->make[0] ? "" : " (no make)");
+                                int cl = !strcmp(s->family, "Clang");
+                                snprintf(line, sizeof line,
+                                         "%s%s%s%s%s: %s",
+                                         cl ? "clang" : "gcc",
+                                         s->cxx[0] ? (cl ? "/clang++" : "/g++") : "",
+                                         s->make[0] ? "/make" : " (no make)",
+                                         s->ninja[0] ? "/ninja" : "",
+                                         s->gdb[0] ? "/gdb" : "",
+                                         dir);
                                 cui_text_ex(ui, line, &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                     .size = 13.0f, .nowrap = true, .width = CUI_FILL });
                             }

@@ -392,7 +392,7 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
     int ok = 0, v = 0, found = 0;
     if (!cJSON_IsObject(root)) { cJSON_Delete(root); return 0; }
     do {
-        if (!json_int(root, "version", 1, 2, &v, &found) || !found) break;
+        if (!json_int(root, "version", 1, 3, &v, &found) || !found) break;
         if (!json_string(root, "language", out->lang_code, sizeof out->lang_code)) break;
         v = (int)out->theme;
         if (!json_enum(root, "theme", ui_theme_names, 3, &v)) break;
@@ -407,7 +407,8 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 !json_string(tc, "git", out->git_path, sizeof out->git_path) ||
                 !json_string(tc, "generator", out->generator, sizeof out->generator) ||
                 !json_string(tc, "compilerRoot", out->compiler_root,
-                             sizeof out->compiler_root)) break;
+                             sizeof out->compiler_root) ||
+                !json_string(tc, "kitId", out->kit_id, sizeof out->kit_id)) break;
             const cJSON *dirs = cJSON_GetObjectItemCaseSensitive(tc, "searchDirs");
             if (dirs) {
                 int n = 0;
@@ -541,11 +542,12 @@ int ui_save_settings(const char *path, ui_settings settings) {
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return 0;
-    cJSON_AddNumberToObject(root, "version", 2);
+    cJSON_AddNumberToObject(root, "version", 3);
     cJSON_AddStringToObject(root, "language", settings.lang_code);
     cJSON_AddStringToObject(root, "theme", ui_theme_names[settings.theme]);
     cJSON_AddNumberToObject(root, "textZoom", settings.text_zoom);
     cJSON *tc = cJSON_AddObjectToObject(root, "toolchain");
+    cJSON_AddStringToObject(tc, "kitId", settings.kit_id);
     cJSON_AddStringToObject(tc, "cc", settings.cc_path);
     cJSON_AddStringToObject(tc, "cxx", settings.cxx_path);
     cJSON_AddStringToObject(tc, "cmake", settings.cmake_path);

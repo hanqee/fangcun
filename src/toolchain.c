@@ -20,6 +20,8 @@
 
 #define FC_DIRS_MAX 256
 
+typedef struct { const char *dir; fc_kit_origin origin; } fc_dir;
+
 /* The Fangcun install directory: the directory of the running executable.
    Configuration and user data live under here (config/, user/) so nothing is
    written outside the install directory. */
@@ -94,25 +96,26 @@ static int absolute_dir(const char *dir) {
 #endif
 }
 
-static void add_dir(const char *dirs[], int *count, const char *dir, size_t len) {
+static void add_dir(fc_dir dirs[], int *count, const char *dir, size_t len, fc_kit_origin origin) {
     if (!len || len >= FC_PATH_CAP || *count >= FC_DIRS_MAX) return;
     /* Skip the trailing separator so identical directories compare equal. */
     while (len && (dir[len - 1] == '/' || dir[len - 1] == '\\')) len--;
     if (!len) len = 1;
     for (int i = 0; i < *count; i++) {
-        size_t known = strlen(dirs[i]);
-        if (known == len && !strncmp(dirs[i], dir, len)) return;
+        size_t known = strlen(dirs[i].dir);
+        if (known == len && !strncmp(dirs[i].dir, dir, len)) return;
     }
     char *copy = malloc(len + 1);
     if (!copy) return;
     memcpy(copy, dir, len);
     copy[len] = 0;
-    dirs[(*count)++] = copy;
+    dirs[(*count)++] = (fc_dir){ copy, origin };
 }
 
-static void collect_dirs(const char *dirs[], int *count) {
+static void collect_dirs(fc_dir dirs[], int *count) {
     /* Callers seed the list (extra roots first) before adding PATH and the
-       common install locations; add_dir de-duplicates. */
+       common install locations; add_dir de-duplicates. PATH and the common
+       locations are always "system" origin. */
     const char *path = getenv("PATH");
     if (path) {
         const char *sep = strchr(path, ';') ? ";" : ":"; /* Windows-style PATH */
@@ -121,17 +124,17 @@ static void collect_dirs(const char *dirs[], int *count) {
         for (;;) {
             const char *next = strstr(p, sep);
             size_t len = next ? (size_t)(next - p) : strlen(p);
-            if (absolute_dir(p)) add_dir(dirs, count, p, len);
+            if (absolute_dir(p)) add_dir(dirs, count, p, len, FC_KIT_SYSTEM);
             if (!next) break;
             p = next + sep_len;
         }
     }
     for (size_t i = 0; i < sizeof platform_dirs / sizeof platform_dirs[0]; i++)
-        add_dir(dirs, count, platform_dirs[i], strlen(platform_dirs[i]));
+        add_dir(dirs, count, platform_dirs[i], strlen(platform_dirs[i]), FC_KIT_SYSTEM);
 }
 
-static void free_dirs(const char *dirs[], int count) {
-    for (int i = 0; i < count; i++) free((void *)dirs[i]);
+static void free_dirs(const fc_dir dirs[], int count) {
+    for (int i = 0; i < count; i++) free((void *)dirs[i].dir);
 }
 
 static int join_tool_path(char *out, size_t cap, const char *dir, const char *name) {
@@ -353,16 +356,63 @@ static void find_make(const char *cc_path, char *out, size_t cap) {
     }
 }
 
-static void add_suite(fc_toolchains *out, const char *cc_path, const char *version,
+/* A companion tool beside the suite's C compiler (dir derived from cc_path). */
+static void find_companion(const char *cc_path, const char *name, char *out, size_t cap) {
+    out[0] = 0;
+    char dir[FC_PATH_CAP];
+    size_t len = strlen(cc_path);
+    if (len >= sizeof dir) return;
+    memcpy(dir, cc_path, len + 1);
+    char *sep = strrchr(dir, '/'), *back = strrchr(dir, '\\');
+    if (back && (!sep || back > sep)) sep = back;
+    if (!sep || sep == dir) return;
+    *sep = 0;
+    char cand[FC_PATH_CAP];
+    if (join_tool_path(cand, sizeof cand, dir, name) && tool_exists(cand))
+        snprintf(out, cap, "%s", cand);
+}
+
+/* The kit root: a "<something>/bin" scan directory reports its parent, so a
+   dropped-in mingw64/ tree is addressed by its root, not by the bin dir. */
+static void kit_root(const char *dir, char *out, size_t cap) {
+    size_t len = strlen(dir);
+    while (len && (dir[len - 1] == '/' || dir[len - 1] == '\\')) len--;
+    const char *last = dir + len;
+    while (last > dir && last[-1] != '/' && last[-1] != '\\') last--;
+    size_t blen = (size_t)(dir + len - last);
+    char bname[8];
+    if (blen >= sizeof bname) { snprintf(out, cap, "%.*s", (int)len, dir); return; }
+    memcpy(bname, last, blen);
+    bname[blen] = 0;
+    int is_bin = blen == 3 && find_ci(bname, "bin") == bname;
+    if (is_bin) {
+        /* strip the bin component */
+        size_t cut = len - blen;
+        while (cut && (dir[cut - 1] == '/' || dir[cut - 1] == '\\')) cut--;
+        if (snprintf(out, cap, "%.*s", (int)cut, dir) >= (int)cap) out[cap - 1] = 0;
+        if (!out[0]) snprintf(out, cap, "%.*s", (int)len, dir);
+    } else {
+        snprintf(out, cap, "%.*s", (int)len, dir);
+    }
+}
+
+static void add_suite(fc_toolchains *out, const char *dir, fc_kit_origin origin,
+                      const char *cc_path, const char *version,
                       const char *target, const char *cxx_path) {
-    fc_suite *suite = &out->suites[out->count++];
-    snprintf(suite->family, sizeof suite->family, "%s", family_of(version));
-    snprintf(suite->version, sizeof suite->version, "%s", version);
-    snprintf(suite->target, sizeof suite->target, "%s", target);
-    snprintf(suite->cc, sizeof suite->cc, "%s", cc_path);
-    if (cxx_path) snprintf(suite->cxx, sizeof suite->cxx, "%s", cxx_path);
-    else suite->cxx[0] = 0;
-    find_make(cc_path, suite->make, sizeof suite->make);
+    fc_kit *kit = &out->kits[out->count++];
+    snprintf(kit->family, sizeof kit->family, "%s", family_of(version));
+    snprintf(kit->version, sizeof kit->version, "%s", version);
+    snprintf(kit->target, sizeof kit->target, "%s", target);
+    snprintf(kit->cc, sizeof kit->cc, "%s", cc_path);
+    if (cxx_path) snprintf(kit->cxx, sizeof kit->cxx, "%s", cxx_path);
+    else kit->cxx[0] = 0;
+    find_make(cc_path, kit->make, sizeof kit->make);
+    find_companion(cc_path, "ninja", kit->ninja, sizeof kit->ninja);
+    find_companion(cc_path, "gdb", kit->gdb, sizeof kit->gdb);
+    kit_root(dir, kit->root, sizeof kit->root);
+    kit->origin = origin;
+    kit->probe_state = FC_KIT_PROBE_OK; /* the banner probe just succeeded */
+    fc_kit_refresh(kit);
 }
 
 static void add_banner(fc_banner *banners, int *n, const char *family,
@@ -379,7 +429,7 @@ static void add_banner(fc_banner *banners, int *n, const char *family,
    folds both the macOS gcc-shims and an MSYS2 directory's gcc.exe +
    x86_64-w64-mingw32-gcc.exe pair into one suite while keeping llvm-mingw's
    per-target triples apart (their Target lines differ). */
-static void scan_dir(const char *dir, fc_toolchains *out) {
+static void scan_dir(const char *dir, fc_kit_origin origin, fc_toolchains *out) {
     fc_banner banners[FC_BANNERS_MAX];
     int banner_count = 0;
     for (size_t f = 0; f < sizeof families / sizeof families[0] && out->count < FC_SUITES_MAX; f++) {
@@ -393,7 +443,7 @@ static void scan_dir(const char *dir, fc_toolchains *out) {
         const char *cxx_path = NULL;
         if (join_tool_path(cxx, sizeof cxx, dir, families[f].cxx) && tool_exists(cxx))
             cxx_path = cxx;
-        add_suite(out, cc, version, target, cxx_path);
+        add_suite(out, dir, origin, cc, version, target, cxx_path);
     }
     char names[128][96];
     int name_count = list_compiler_names(dir, names, 128);
@@ -420,17 +470,17 @@ static void scan_dir(const char *dir, fc_toolchains *out) {
                 !tool_exists(cxx)) continue;
             cxx_path = cxx;
         }
-        add_suite(out, cc, version, target, cxx_path);
+        add_suite(out, dir, origin, cc, version, target, cxx_path);
     }
 }
 
 /* Expands one extra root to: the root, its bin/, every direct subdirectory and
    each subdirectory's bin/ — the shapes a manually unpacked toolchain takes. */
-static void add_root_dirs(const char *dirs[], int *count, const char *root) {
+static void add_root_dirs(fc_dir dirs[], int *count, const char *root, fc_kit_origin origin) {
     char path[FC_PATH_CAP];
-    add_dir(dirs, count, root, strlen(root));
+    add_dir(dirs, count, root, strlen(root), origin);
     if (snprintf(path, sizeof path, "%s%cbin", root, fc_path_sep()) < (int)sizeof path)
-        add_dir(dirs, count, path, strlen(path));
+        add_dir(dirs, count, path, strlen(path), origin);
 #ifdef _WIN32
     snprintf(path, sizeof path, "%s", root);
     size_t len = strlen(path);
@@ -451,9 +501,9 @@ static void add_root_dirs(const char *dirs[], int *count, const char *root) {
             continue;
         char sub[FC_PATH_CAP], bin[FC_PATH_CAP];
         if (snprintf(sub, sizeof sub, "%s%c%s", root, fc_path_sep(), utf8) < (int)sizeof sub)
-            add_dir(dirs, count, sub, strlen(sub));
+            add_dir(dirs, count, sub, strlen(sub), origin);
         if (snprintf(bin, sizeof bin, "%s%c%s%cbin", root, fc_path_sep(), utf8, fc_path_sep()) < (int)sizeof bin)
-            add_dir(dirs, count, bin, strlen(bin));
+            add_dir(dirs, count, bin, strlen(bin), origin);
     } while (FindNextFileW(find, &fd));
     FindClose(find);
 #else
@@ -466,30 +516,30 @@ static void add_root_dirs(const char *dirs[], int *count, const char *root) {
         char sub[FC_PATH_CAP], bin[FC_PATH_CAP];
         if (snprintf(sub, sizeof sub, "%s%c%s", root, fc_path_sep(), e->d_name) >= (int)sizeof sub) continue;
         if (stat(sub, &st) || !S_ISDIR(st.st_mode)) continue;
-        add_dir(dirs, count, sub, strlen(sub));
+        add_dir(dirs, count, sub, strlen(sub), origin);
         if (snprintf(bin, sizeof bin, "%s%cbin", sub, fc_path_sep()) < (int)sizeof bin)
-            add_dir(dirs, count, bin, strlen(bin));
+            add_dir(dirs, count, bin, strlen(bin), origin);
     }
     closedir(d);
 #endif
 }
 
-void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, int extra_count) {
+void fc_toolchain_scan(fc_toolchains *out, const fc_scan_root *roots, int root_count) {
     if (!out) return;
     memset(out, 0, sizeof *out);
-    const char *dirs[FC_DIRS_MAX];
+    fc_dir dirs[FC_DIRS_MAX];
     int dir_count = 0;
     /* Extra roots (the bundled compilers/ convention and the user's configured
        folders) are scanned before PATH and the common install locations, so a
        toolchain placed next to the IDE wins over one already on PATH. */
-    for (int i = 0; i < extra_count && dir_count < FC_DIRS_MAX; i++)
-        if (extra_roots[i] && extra_roots[i][0]) add_root_dirs(dirs, &dir_count, extra_roots[i]);
+    for (int i = 0; i < root_count && dir_count < FC_DIRS_MAX; i++)
+        if (roots[i].root && roots[i].root[0]) add_root_dirs(dirs, &dir_count, roots[i].root, roots[i].origin);
     collect_dirs(dirs, &dir_count);
     for (int d = 0; d < dir_count && out->count < FC_SUITES_MAX; d++)
-        scan_dir(dirs[d], out);
+        scan_dir(dirs[d].dir, dirs[d].origin, out);
     for (int d = 0; d < dir_count; d++) {
         char cmake[FC_PATH_CAP];
-        if (!join_tool_path(cmake, sizeof cmake, dirs[d], "cmake") || !tool_exists(cmake)) continue;
+        if (!join_tool_path(cmake, sizeof cmake, dirs[d].dir, "cmake") || !tool_exists(cmake)) continue;
         if (probe_version(cmake, out->cmake_version, sizeof out->cmake_version, NULL, 0)) {
             snprintf(out->cmake, sizeof out->cmake, "%s", cmake);
             break;
@@ -498,20 +548,23 @@ void fc_toolchain_detect_ex(fc_toolchains *out, const char *const *extra_roots, 
     /* Git: probe on PATH first, then common install dirs. */
     for (int d = 0; d < dir_count && !out->git[0]; d++) {
         char git_path[FC_PATH_CAP];
-        if (!join_tool_path(git_path, sizeof git_path, dirs[d], "git") || !tool_exists(git_path)) continue;
+        if (!join_tool_path(git_path, sizeof git_path, dirs[d].dir, "git") || !tool_exists(git_path)) continue;
         if (probe_version(git_path, out->git_version, sizeof out->git_version, NULL, 0)) {
             snprintf(out->git, sizeof out->git, "%s", git_path);
         }
     }
-    FC_LOGI("toolchain", "detect: suites=%d cmake=%s git=%s dirs=%d", out->count,
+    fc_kit_assign_ids(out->kits, out->count);
+    FC_LOGI("toolchain", "detect: kits=%d cmake=%s git=%s dirs=%d", out->count,
             out->cmake[0] ? out->cmake : "-", out->git[0] ? out->git : "-", dir_count);
     for (int i = 0; i < out->count; i++)
-        FC_LOGI("toolchain", "suite %d: %s cc=%s cxx=%s make=%s", i, out->suites[i].family,
-                out->suites[i].cc, out->suites[i].cxx,
-                out->suites[i].make[0] ? out->suites[i].make : "-");
+        FC_LOGI("toolchain", "kit %d: %s cc=%s cxx=%s make=%s ninja=%s gdb=%s", i, out->kits[i].family,
+                out->kits[i].cc, out->kits[i].cxx,
+                out->kits[i].make[0] ? out->kits[i].make : "-",
+                out->kits[i].ninja[0] ? out->kits[i].ninja : "-",
+                out->kits[i].gdb[0] ? out->kits[i].gdb : "-");
     free_dirs(dirs, dir_count);
 }
 
 void fc_toolchain_detect(fc_toolchains *out) {
-    fc_toolchain_detect_ex(out, NULL, 0);
+    fc_toolchain_scan(out, NULL, 0);
 }

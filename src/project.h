@@ -57,8 +57,9 @@ fc_result fc_project_create(const fc_project_desc *desc, char *report, size_t re
    name or path; generator may be NULL/empty for the platform default
    (MinGW Makefiles on Windows, Unix Makefiles elsewhere). cc/cxx may be
    NULL/empty to leave compiler selection to CMake. make, when non-empty and
-   the generator is a Makefiles one, is passed as CMAKE_MAKE_PROGRAM so a
-   toolchain outside PATH still configures. cfg may be NULL; extra
+   the generator is a Makefiles or Ninja one, is passed as CMAKE_MAKE_PROGRAM
+   so a toolchain outside PATH still configures (for Ninja the caller hands
+   the kit's ninja binary in this slot). cfg may be NULL; extra
    flags and libraries reach CMake as cache variables (CMAKE_C_FLAGS,
    CMAKE_CXX_FLAGS, CMAKE_EXE_LINKER_FLAGS). timeout_ms per spawned process.
    Configures into <dir>/build (created by CMake). */

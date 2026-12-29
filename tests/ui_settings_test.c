@@ -208,6 +208,13 @@ int main(int argc, char **argv) {
     write_bytes(path, "{\"version\":1,\"toolchain\":{\"cc\":\"\",\"cxx\":\"\",\"cmake\":\"\","
                       "\"git\":\"\",\"generator\":\"\"}}");
     assert(ui_load_settings(path, &s) && !s.compiler_root[0]);
+    /* v15: kitId round-trips; v2 files (no kitId key) keep it empty. */
+    ui_settings kt = ui_default_settings();
+    snprintf(kt.kit_id, sizeof kt.kit_id, "%s", "GCC|x86_64-w64-mingw32|14.2.0");
+    assert(ui_save_settings(path, kt));
+    assert(ui_load_settings(path, &s) && !strcmp(s.kit_id, "GCC|x86_64-w64-mingw32|14.2.0"));
+    write_bytes(path, "{\"version\":2,\"toolchain\":{\"cc\":\"x\",\"kitId\":\"GCC|host|1\"}}");
+    assert(ui_load_settings(path, &s) && !strcmp(s.kit_id, "GCC|host|1") && !strcmp(s.cc_path, "x"));
     /* A v4 file upgrades with empty folders; a v5 file picks up partial lines. */
     write_bytes(path, "fangcun-ui-v4\n0 1 0\nc\nc++\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
@@ -386,7 +393,7 @@ int main(int argc, char **argv) {
         ui_settings j = ui_default_settings();
         assert(ui_save_settings(path, j));
         const char *text = read_all(path);
-        assert(text && text[0] == '{' && strstr(text, "\"version\":"));
+        assert(text && text[0] == '{' && strstr(text, "\"version\":3"));
     }
     /* JSON roundtrip keeps unicode, spaces and newlines in every field. */
     {
@@ -434,7 +441,7 @@ int main(int argc, char **argv) {
            s.model_count == 0 && s.default_model == -1);
     write_bytes(path, "{\"version\":1,\"future\":{\"a\":1},\"x\":\"y\"}");
     assert(ui_load_settings(path, &s));
-    write_bytes(path, "{\"version\":3}");   /* 未来版本仍被拒 */
+    write_bytes(path, "{\"version\":4}");   /* 未来版本仍被拒 */
     assert(!ui_load_settings(path, &s));
     /* P3：未知语言 code 保留原值（语言包卸载后重装即恢复），不再判坏档 */
     write_bytes(path, "{\"version\":2,\"language\":\"fr\"}");

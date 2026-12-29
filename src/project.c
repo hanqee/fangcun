@@ -451,9 +451,11 @@ fc_result fc_project_build_live(const char *dir, const char *cmake, const char *
         "Unix Makefiles";
 #endif
     /* A detected make beside an off-PATH toolchain keeps configure working;
-       only Makefiles generators consume CMAKE_MAKE_PROGRAM. */
+       Makefiles 与 Ninja 生成器都消费 CMAKE_MAKE_PROGRAM（0005 R3：kit 的
+       ninja 同理由调用方作为 make 槽传入）。 */
     char make_flag[FC_PATH_CAP + 32];
-    if (make && *make && strstr(effective_generator, "Makefiles")) {
+    if (make && *make && (strstr(effective_generator, "Makefiles") ||
+                          strstr(effective_generator, "Ninja"))) {
         snprintf(make_flag, sizeof make_flag, "-DCMAKE_MAKE_PROGRAM=%s", make);
         configure_argv[argc++] = make_flag;
     }
