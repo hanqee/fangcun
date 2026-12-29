@@ -5,6 +5,7 @@
 #include "project.h"
 #include "font_support.h"
 #include "shortcuts.h"
+#include "debug_ui.h"
 #include "toolchain.h"
 #include "git.h"
 #include "process.h"
@@ -101,7 +102,7 @@ typedef struct {
     /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
        提交记录标签仅在工作区是 Git 仓库时可选。 */
     bool bottom_visible;
-    int bottom_tab;      /* 0=构建输出, 1=运行输出, 2=提交记录 */
+    int bottom_tab;      /* 0=构建输出, 1=运行输出, 2=调试, 3=提交记录 */
     char run_input[1024];   /* 输出面板 stdin 输入栏草稿（0081） */
     int jump_tab_id;        /* 5.3：诊断跳转目标标签 id（0＝无待跳转） */
     int jump_line, jump_col;/* 5.3：跳转坐标（1 起） */
@@ -637,6 +638,8 @@ static void ws_reset_dialogs(app_state *a) {
    先为旧项目落盘，再关闭旧项目的标签，装载新项目后恢复其布局比例、
    面板、目录树与标签页。脏标签的保留策略由切换入口负责处置。 */
 static void apply_workspace(app_state *a, const char *path) {
+    /* 换工作区先收尾调试会话，避免 worker 拿着旧路径的命令。 */
+    fc_dbgui_stop();
     /* 先为旧项目落盘（此时 ws_restoring 尚未置位），再进入恢复态。 */
     if (a->session.workspace[0] && strcmp(a->session.workspace, path)) ws_persist(a);
     a->ws.ws_restoring = true;
@@ -842,6 +845,7 @@ static void request_close_all(app_state *a) {
    page in place, so the user picks the next action. Tabs close first
    (with a save prompt when dirty). */
 static void close_folder(app_state *a) {
+    fc_dbgui_stop();
     ws_persist(a);
     a->ws.ws_ignore_ask = false;
     a->ws.ws_ignore_asked = false;
@@ -857,7 +861,7 @@ static void close_folder(app_state *a) {
     reset_project_exec(a);
     a->git.git_state.is_repo = false;
     a->ui.git_panel_visible = false;
-    if (a->ui.bottom_tab == 2) a->ui.bottom_tab = 0;
+    if (a->ui.bottom_tab == 3) a->ui.bottom_tab = 0;
     a->dlg.git_commit_msg[0] = 0;
     a->dlg.git_diff_path[0] = 0;
     a->dlg.git_diff_loaded = false;
@@ -2557,6 +2561,41 @@ static void toggle_project_panel(app_state *a);
 static void toggle_git_panel(app_state *a);
 static void toggle_git_log(app_state *a);
 
+/* 0103 第三批：启动调试入口。解析 kit gdb、可执行产物与工作目录后
+   交给 debug_ui worker；产物缺失或未配 gdb 时给出可操作的提示。 */
+static void debug_start_action(app_state *a) {
+    if (fc_dbgui_alive()) { message_text(a, UI_DEBUG_BUSY); return; }
+    const fc_kit *kit = active_kit(a);
+    if (!kit || !kit->gdb[0]) { message_text(a, UI_DEBUG_NO_GDB); return; }
+    char exe[FC_PATH_CAP] = "", cwd[FC_PATH_CAP] = "";
+    if (a->session.project_mode) {
+        const char *name = base_name(a->session.workspace);
+        if (fc_project_binary(a->session.workspace, name, exe, sizeof exe) != FC_OK ||
+            !fc_project_binary_exists(a->session.workspace, name)) {
+            message_text(a, UI_DEBUG_NEED_BUILD);
+            return;
+        }
+        snprintf(cwd, sizeof cwd, "%s", a->session.workspace);
+    } else {
+        editor_tab *tab = current(a);
+        if (!tab || !tab->doc.has_path || !tab->execution.build_dir[0]) {
+            message_text(a, UI_DEBUG_NEED_BUILD);
+            return;
+        }
+        snprintf(exe, sizeof exe, "%s%c%s", tab->execution.build_dir, fc_path_sep(),
+#ifdef _WIN32
+                 "program.exe"
+#else
+                 "program"
+#endif
+        );
+        job_doc_dir(tab->doc.path, cwd, sizeof cwd);
+    }
+    fc_result r = fc_dbgui_start(kit->gdb, exe, cwd);
+    if (r == FC_OK) show_bottom(a, 2);
+    else message_text(a, r == FC_CONFLICT ? UI_DEBUG_BUSY : UI_DEBUG_STATE_FAILED);
+}
+
 static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    switch (action) {
     case FC_ACTION_NEW_C: open_new_page(a, 0); break;
     case FC_ACTION_NEW_CPP: open_new_page(a, 1); break;
@@ -2605,6 +2644,17 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_GIT_STAGE_ALL: git_stage_all(a); break;
     case FC_ACTION_GIT_PUSH: git_push(a); break;
     case FC_ACTION_GIT_PULL: git_pull(a); break;
+    case FC_ACTION_DEBUG_START: debug_start_action(a); break;
+    case FC_ACTION_DEBUG_CONTINUE:
+        if (fc_dbgui_continue() == FC_INVALID) message_text(a, UI_DEBUG_NOT_STARTED);
+        break;
+    case FC_ACTION_DEBUG_STEP_OVER:
+        if (fc_dbgui_step_over() == FC_INVALID) message_text(a, UI_DEBUG_NOT_STARTED);
+        break;
+    case FC_ACTION_DEBUG_STEP_INTO:
+        if (fc_dbgui_step_into() == FC_INVALID) message_text(a, UI_DEBUG_NOT_STARTED);
+        break;
+    case FC_ACTION_DEBUG_STOP: fc_dbgui_stop(); break;
     case FC_ACTION_NONE: break;
     }
 }
@@ -2627,7 +2677,8 @@ static void editor_context_menu(cui_ctx *ui, app_state *a,
     bool can_undo = cui_code_editor_can_undo(ui, "source");
     bool can_redo = cui_code_editor_can_redo(ui, "source");
     cui_editor_cmd cmd = 0;
-    bool find_req = false, wrap_toggle = false;
+    bool find_req = false, wrap_toggle = false, bkpt_req = false;
+    editor_tab *bkpt_tab = current(a);
     const char *prim = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
     char hint[16];
     if (cui_context_menu_begin(ui, "editor-ctx")) {
@@ -2668,11 +2719,18 @@ static void editor_context_menu(cui_ctx *ui, app_state *a,
         if (cui_menu_item_ex(ui, T(a, UI_SOFT_WRAP_LABEL),
                              &(cui_menu_item_opts){ .checked = wrap_active(a) != 0 }))
             wrap_toggle = true;
+        cui_menu_separator(ui);
+        if (cui_menu_item_ex(ui, T(a, UI_DEBUG_BREAKPOINT),
+                             &(cui_menu_item_opts){ .icon = CUI_ICON_BUG,
+                                     .disabled = !bkpt_tab || !bkpt_tab->doc.has_path }))
+            bkpt_req = true;
         cui_context_menu_end(ui);
     }
     if (cmd) cui_code_editor_exec(ui, "source", cmd);
     if (find_req) cui_code_editor_find(ui, "source", "");
     if (wrap_toggle) a->ui.wrap_view = wrap_active(a) ? 0 : 1;
+    if (bkpt_req && bkpt_tab && bkpt_tab->doc.has_path)
+        fc_dbgui_toggle_breakpoint(bkpt_tab->doc.path, edit->line);
 }
 
 /* The editor pane shared by the plain editor and the Markdown split. */
@@ -2683,6 +2741,10 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
     int ndiag = collect_diag_marks(a->session.project_mode ? a->session.project_exec.output
                                                    : tab->execution.build_output,
                                    a->session.workspace, tab->doc.path, diags, FC_DIAG_MARK_CAP);
+    /* 0103 第三批：线号槽断点标记（预置表与会话表合并，见 debug_ui）。 */
+    int bkl[FC_DBG_MAX_BKPTS];
+    int nbk = tab->doc.has_path
+        ? fc_dbgui_bkpt_lines(tab->doc.path, bkl, FC_DBG_MAX_BKPTS) : 0;
     cui_code_editor_result edit = cui_code_editor(ui, "source",
         tab->doc.text, sizeof tab->doc.text,
         .lang = fc_editor_lang(tab->doc.language), .height = -1,
@@ -2692,7 +2754,11 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .wrap = wrap_active(a) != 0,
         .auto_close = a->prefs.preferences.auto_close_brackets != 0,
         .diags = ndiag ? diags : NULL, .diag_count = ndiag,
+        .bkpts = nbk ? bkl : NULL, .bkpt_count = nbk,
         .square_corners = true, .join_tabs = true);
+    /* 线号槽点击＝切换该断点（红点增删即刻反映在下帧标记里）。 */
+    if (edit.gutter_click && tab->doc.has_path)
+        fc_dbgui_toggle_breakpoint(tab->doc.path, edit.gutter_line);
     /* 5.3：诊断行点击后的待跳转在本编辑器 id 作用域内消费一次。 */
     if (a->ui.jump_tab_id && a->ui.jump_tab_id == (int)tab->id) {
         cui_code_editor_goto(ui, "source", a->ui.jump_line, a->ui.jump_col);
@@ -2794,8 +2860,8 @@ static void toggle_git_panel(app_state *a) {
 /* 底部工具窗口的提交记录标签开关：已在该标签时收起整个窗口。 */
 static void toggle_git_log(app_state *a) {
     if (!a->git.git_state.is_repo) return;
-    if (a->ui.bottom_visible && a->ui.bottom_tab == 2) a->ui.bottom_visible = false;
-    else show_bottom(a, 2);
+    if (a->ui.bottom_visible && a->ui.bottom_tab == 3) a->ui.bottom_visible = false;
+    else show_bottom(a, 3);
 }
 
 /* The narrow tool stripe: folder + branch icons at top, history icon pinned to bottom. */
@@ -2819,7 +2885,7 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
         if (a->git.git_state.is_repo) {
             if (cui_icon_button(ui, CUI_ICON_HISTORY,
                                 .tooltip = T(a, UI_GIT_LOG_PANEL),
-                                .selected = a->ui.bottom_visible && a->ui.bottom_tab == 2))
+                                .selected = a->ui.bottom_visible && a->ui.bottom_tab == 3))
                 toggle_git_log(a);
         }
         if (cui_icon_button(ui, CUI_ICON_SPARKLES,
@@ -4093,30 +4159,33 @@ static void draw_git_log_body(cui_ctx *ui, app_state *a) {
     }
 }
 
-/* 底部工具窗口：构建输出／运行输出／提交记录三个标签共用同一块通栏空间，
+/* 底部工具窗口：构建输出／运行输出／调试／提交记录四个标签共用同一块通栏空间，
    避免输出面板与提交记录面板各自占用底部、宽度语义还不一致。
    非 Git 仓库时提交记录标签不可选。 */
 static void draw_bottom_panel(cui_ctx *ui, app_state *a, editor_tab *tab) {
     bool has_log = a->git.git_state.is_repo;
-    if (!has_log && a->ui.bottom_tab == 2) a->ui.bottom_tab = 0;
-    const char *items[3] = { T(a, UI_BUILD_TAB), T(a, UI_RUN_TAB), T(a, UI_GIT_LOG_PANEL) };
+    if (!has_log && a->ui.bottom_tab == 3) a->ui.bottom_tab = 0;
+    const char *items[4] = { T(a, UI_BUILD_TAB), T(a, UI_RUN_TAB),
+                             T(a, UI_DEBUG_TAB), T(a, UI_GIT_LOG_PANEL) };
     cui_column(ui, .id = "bottom-panel", .pad = 8, .gap = 4,
                .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-            cui_tabs(ui, "bottom-tabs", items, has_log ? 3 : 2, &a->ui.bottom_tab,
+            cui_tabs(ui, "bottom-tabs", items, has_log ? 4 : 3, &a->ui.bottom_tab,
                      .variant = CUI_TABS_UNDERLINE);
             cui_spacer(ui);
-            if (a->ui.bottom_tab == 2 &&
+            if (a->ui.bottom_tab == 3 &&
                 cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_LOG)))
                 refresh_git(a);
             if (cui_icon_button(ui, CUI_ICON_X,
-                                .tooltip = T(a, a->ui.bottom_tab == 2 ? UI_HIDE_LOG_PANEL
-                                                                   : UI_HIDE_OUTPUT)))
+                                .tooltip = T(a, a->ui.bottom_tab == 3 ? UI_HIDE_LOG_PANEL
+                                                                      : UI_HIDE_OUTPUT)))
                 a->ui.bottom_visible = false;
         }
         cui_separator(ui);
-        if (a->ui.bottom_tab == 2) {
+        if (a->ui.bottom_tab == 3) {
             draw_git_log_body(ui, a);
+        } else if (a->ui.bottom_tab == 2) {
+            fc_dbgui_draw_body(ui);
         } else {
             /* 项目输出归属工作区，单文件输出归属当前标签（决策 0002）。 */
             const char *build_text = NULL, *run_text = NULL;
@@ -4289,6 +4358,22 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                 if (cui_menu_item(ui, T(&state, state.session.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
                                   .shortcut = "F5")) perform_action(&state, ui, FC_ACTION_BUILD_RUN);
                 cui_menu_separator(ui);
+                /* 0103 第三批：调试命令。启动需产物与 gdb，运行期命令由 debug_ui 判活。 */
+                if (cui_menu_item(ui, T(&state, UI_DEBUG_START)))
+                    perform_action(&state, ui, FC_ACTION_DEBUG_START);
+                if (cui_menu_item(ui, T(&state, UI_DEBUG_CONTINUE), .shortcut = "F8",
+                                  .disabled = !fc_dbgui_alive()))
+                    perform_action(&state, ui, FC_ACTION_DEBUG_CONTINUE);
+                if (cui_menu_item(ui, T(&state, UI_DEBUG_STEP_OVER), .shortcut = "F10",
+                                  .disabled = !fc_dbgui_alive()))
+                    perform_action(&state, ui, FC_ACTION_DEBUG_STEP_OVER);
+                if (cui_menu_item(ui, T(&state, UI_DEBUG_STEP_INTO), .shortcut = "F11",
+                                  .disabled = !fc_dbgui_alive()))
+                    perform_action(&state, ui, FC_ACTION_DEBUG_STEP_INTO);
+                if (cui_menu_item(ui, T(&state, UI_DEBUG_STOP_SESS), .shortcut = "Shift+F5",
+                                  .disabled = !fc_dbgui_alive()))
+                    perform_action(&state, ui, FC_ACTION_DEBUG_STOP);
+                cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) perform_action(&state, ui, FC_ACTION_SHOW_OUTPUT);
                 if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) perform_action(&state, ui, FC_ACTION_HIDE_OUTPUT);
             }
@@ -4330,7 +4415,7 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                 if (cui_menu_item(ui, T(&state, UI_GIT_PANEL), .disabled = !state.git.git_state.is_repo))
                     perform_action(&state, ui, FC_ACTION_GIT_PANEL);
                 if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git.git_state.is_repo,
-                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 2))
+                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 3))
                     perform_action(&state, ui, FC_ACTION_GIT_LOG);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_INIT_REPO), .disabled = state.git.git_state.is_repo))
@@ -4389,6 +4474,9 @@ static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
                                        .shortcut = "F5",
                                        .disabled = !state.session.project_mode && !current(&state)))
                     perform_action(&state, ui, FC_ACTION_BUILD_RUN);
+                if (cui_toolbar_button(ui, CUI_ICON_BUG,
+                                       .tooltip = T(&state, UI_DEBUG_START)))
+                    perform_action(&state, ui, FC_ACTION_DEBUG_START);
                 cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = h->hint_output,
                                    .toggle = &state.ui.bottom_visible);
             }
