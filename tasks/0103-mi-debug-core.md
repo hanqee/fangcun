@@ -80,9 +80,23 @@
 
 ## 遗留问题与下一步
 
+- 第四批（P-b 首段：map/set 红黑树中序展开）目标与验收：
+  - stl_render：MAP/SET 识别后输出 `FC_STL_RB_WALK` 展开模式（count=节点数，显示上限 64 截断），并新增纯函数构造导航/取值表达式（`_Rb_tree_node_base*` 平名 varobj 与 `((std::_Rb_tree_node<value_type>*)0xADDR)->_M_value_field`）；value_type 拼写（map＝`std::pair<const K, V>`，set＝K）由布局层给出。
+  - debug_ui：expand 机新增 RB 阶段——eval `&dv…_M_header` 取头地址 → 按后继算法（leftmost 起步，右子树最左、经"右孩子则上溯"回退）以地址链逐节点 create+list `nb<key>_<addr>` 导航 varobj（名字嵌地址绕开 varobj 名 96 上限，命令预算与 3× 时限随 RB 任务放宽）→ 中序挂 `[i]` 子节点，子节点懒建取值字段 varobj。急展开仅出摘要（STAGED），用户点开才走树。
+  - 失配路径：头地址求值失败/后继链断裂/预算耗尽/池满 → 保留 size 摘要、stage=-1 可再试，不报错。
+  - 测试：stl_render_test 增 RB 视图与表达式构造断言；debug_ui_test 假 gdb 增 map 三节点树（0x1000 头、0x2000/0x3000/0x4000 中序），断言摘要先行、点开得 [0][1][2] 且子节点再展开出 first/second。unordered/deque 段仍属 P-b 后续。
+- 第四批实施摘要（2026-12-29）：
+  - `src/stl_render.h/.c`：MAP/SET 分支输出 `FC_STL_RB_WALK`（expr 承载 value_type 拼写，`> >` 规范收尾）；新增 `fc_stl_rb_node_expr`／`fc_stl_rb_value_expr` 两个纯构造函数，截断与非法入参返回 0。红黑树布局规则系依 libstdc++ 公开结构语义独立推导，未复制任何 GPLv3 printer 代码。
+  - `src/debug_ui.c`：新增 XS_RB_STAGED／XS_RB_INIT_W／XS_RB_WAIT／XS_RB_WALK 四阶段与 `nb<key>_<addr>` 平名导航；`rb_walk_step` 采用 ENTER/ASCEND 双相循环——ENTER 相下潜最左并挂 `[i]`，ASCEND 相上溯找后继，祖先行未齐时回环顶按需补 create/list（一拍一命令不变）；RB 任务命令预算 `count*2+12`、时限 3×；急展开止于 STAGED（仅摘要），`fc_dbgui_toggle_expand` 才走树；CUI_TREE_LOADING 排除 STAGED。中途修正：初版后继上溯遇未取回祖先行即回落，测试暴露后重写为双相补行。
+  - `src/process.c`：POSIX `fc_proc_spawn` 一次性 `signal(SIGPIPE, SIG_IGN)`——本批 debug_ui_test 停止阶段写已退子进程暴露 SIGPIPE 杀进程（写侧本就按 EPIPE 返回 -1，屏蔽信号防任一工作线程写连坐）。
+  - `tests/stl_render_test.c`：map/set RB 视图（含 set 70 节点截断到 64、`std::map<>` 无实参仅摘要）与表达式构造断言，通过。
+  - `tests/debug_ui_test.c`：假 gdb 增 map 局部 `m`、`nb*` 平名回表（四地址树）、`_M_header` 叶子行、按 dv 编号记录 kind（vector/map/pair）分表输出；新断言覆盖 STAGED 不预挂、点开后中序 `[0][1][2]`、[1] 点开经值域 varobj 出 first/second。首跑暴露三处假脚本缺陷（响应行尾引号缺失、pair 模式引号交替错配、无 `_M_header` 分支致急展开递归歧途）逐一修正后通过。
+  - 已知名令冗余：CHILDREN 形态（pair）BFS 列根后 `expand_render` 会再列一次同 dv，一次额外往返，语义无害。
+  - 验证：stl_render_test／debug_ui_test 单跑通过；全量回归 `.temp/run_tests2.sh` **26 PASS / 0 FAIL**（macOS，假 gdb 驱动）。真 gdb 与 Win7 行为未测，随 VM 批次。
+
 - UI 批已落地（第三批）：变量视图/调用栈/断点标记经 debug_ui 消费 fc_debug_state 与 stl_render；界面渲染效果与真 gdb 联调待 VM 批次。
-- map/set 容器展开现依赖 `_M_node_count` 规模摘要（P-b 红黑树中序未做）；unordered 家族回落原始成员视图；伪数组元素名若为 gdb 方括号形态（`va1.[0]`）已兼容，其他方言形态未测。
-- stl_render P-b：map/set 红黑树 `_M_header` 中序逐节点 `_M_value_field` 展开、unordered 家族桶链、deque 分段映射，均未做（现按回落/仅摘要处理）。
+- map/set 已走红黑树中序展开（第四批 P-b 首段，用户点开触发）；unordered 家族回落原始成员视图；伪数组元素名若为 gdb 方括号形态（`va1.[0]`）已兼容，其他方言形态未测。
+- stl_render P-b 余量：unordered 家族桶链、deque 分段映射未做（现按回落处理）。
 - 调试要求 `-g` 构建联动（§10.4 构建配置概念）未在本批。
 - 本批各新模块未跑 `make CROSS=win` 交叉编译验证（纯 C99 无平台代码，风险低），随下一批补核。
 - Win7 上真 gdb 会话行为属 VM 批次；macOS 无 gdb，会话测试仅假脚本驱动，真实行为不外推。
