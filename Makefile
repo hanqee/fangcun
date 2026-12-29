@@ -142,6 +142,9 @@ $(BUILD)/mi_parse.o: src/mi_parse.c src/mi_parse.h src/single_file.h | $(BUILD)
 $(BUILD)/debugger.o: src/debugger.c src/debugger.h src/mi_parse.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/debugger.c -o $@
 
+$(BUILD)/stl_render.o: src/stl_render.c src/stl_render.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/stl_render.c -o $@
+
 $(BUILD)/edition.o: src/edition.c src/edition.h src/toolkit.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/edition.c -o $@
 
@@ -184,7 +187,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/edition.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/edition.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:
