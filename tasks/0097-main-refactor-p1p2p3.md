@@ -74,3 +74,8 @@
 
 - 决策 0004：docs/decisions/0004-main-c-refactor-plan.md
 - 现状证据：src/main.c app_state（73-204 行）、draw_frame（3746-5057）
+
+## 推送记录（2026-12-29）
+
+- `git push origin main`、`git push gitee main`、`git push gitcode main`：均 `86ce4d0..201c5ee` 快进成功，gitcode 钩子检查 PASSED。
+- `git ls-remote <remote> refs/heads/main` 三处核对一致：`201c5ee`。
