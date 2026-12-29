@@ -116,7 +116,7 @@ fangcun/
 
 **libgomp 保留**（用户裁定 2026-12-27）：OpenMP 运行时，信奥学生用 `#pragma omp parallel for` 并行化暴搜/对拍的必要支撑，约 1–2MB，与"免装运行库、解压即用"的编译能力无死角目标一致。
 
-保留核验项：gcc、g++、gdb、cmake、ninja、mingw32-make、ld、as、ar、objdump、libstdc++（.a + dll）、libwinpthread、libgomp（.a + dll）、readline/iconv/intl/expat/ncurses（gdb 依赖）。发布用 **ZIP 不用 7z**（裸 Win7 无解压工具）。
+保留核验项：gcc、g++、gdb、cmake、ninja、mingw32-make、ld、as、ar、objdump、libstdc++（.a + dll）、libwinpthread、libgomp（.a + dll）、readline/iconv/intl/expat/ncurses（gdb 依赖）。发布用 **ZIP 不用 7z**（裸 Win7 无解压工具）。归档 gdb 整件剔除后，本行 gdb 依赖项中 readline/ncurses 实测已无引用者（见 §7.5），iconv/intl 因 gcc 驱动与 binutils 依赖仍须保留。
 
 ### 7.3 实测体积（macOS 本机压缩，2026-12-26）
 
@@ -133,7 +133,18 @@ fangcun/
 ### 7.4 两处整件替换（替换后需复测体积）
 
 - **gdb**：两份归档的 gdb（含 i686）均链 `libpython3.9.dll`，裸 Win7 起不来（Python 3.9 起不支持 Win7，msys2 issue #4119 同结论）→ **剔除归档 gdb**，换 `--without-python` 构建（来源见第十节）。替换后包体积略降（自编译无 Python gdb 更小，且不再需要任何 python 资源）。
-- **CMake**：归档自带 3.30.4 **可直接留用**——与载荷同源同构建、版本在 CMake 官方放弃 Win7 之前，零额外工作量。升级候选为 Kitware 官方 zip ≥4.2.2（其 4.2.2 变更日志明确 "Restore support for Windows 7 in official precompiled binaries"），若采用则只取 `bin/cmake.exe` + `share/cmake-*/Modules`。R2 在裸 Win7 实机各跑一次构建后二选一（见遗留待决 2）。
+- **CMake**：归档自带 3.31（Modules 目录实测为 `share/cmake-3.31`）**可直接留用**——与载荷同源同构建、版本在 CMake 官方放弃 Win7 之前，零额外工作量。升级候选为 Kitware 官方 zip ≥4.2.2（其 4.2.2 变更日志明确 "Restore support for Windows 7 in official precompiled binaries"），若采用则只取 `bin/cmake.exe` + `share/cmake-*/Modules`。R2 在裸 Win7 实机各跑一次构建后二选一（见遗留待决 2）。
+
+### 7.5 528/515MB 复测细分（2026-12-29，只读分析，见 tasks/0098）
+
+对 12-28 两份裁剪树 `du` 分类 + bin/libexec 全树 `strings` 引用交叉扫描（macOS 无 PE objdump 可用，按导入字符串名全字匹配）：
+
+- 归档 CMake 全套（cmake/ctest/cpack/cmcldeps/premake5 + `share/cmake-3.31`）及其 TLS 依赖链（curl→gnutls→nettle/hogweed/unistring/idn2/psl/tasn1；curl→ssh2→gcrypt、rtmp；archive/uv/rhash/zip）：x64 ≈90.9MB、i686 ≈90.5MB。**唯一消费方就是 CMake 五件套**——Tier B，随 §7.4 CMake 定版二选一整体处置；采用 Kitware 官方版则整链释出（官方版自带静态依赖），留用归档版则全保留。
+- sysroot `<triplet>/bin` 与顶层 bin 逐字节重复（链接数 1，非硬链接）：≈19MB/树，Tier A 可删，删后以 Windows 实机编译验证 collect2 工具回退检索。
+- trim.sh 遗漏杂项（ndisasm/ytasm/readtags/optscript/genidl/widl/dllwrap/mac2unix/unix2mac/iconv.exe/copypedeps/listpedeps）与孤儿 DLL（hiredis/ncurses/readline/pcre/pcre2/source-highlight/sqlite3/mman/xxhash/yaml/lzma/xml2/gss/jansson/nvptx 插件；libhogweed-8 无任何引用者）：≈11.5MB/树，Tier A。
+- gcov 三件套 + gprof + gstack ≈4.5MB/树：教学覆盖剖析若立项则需要，Tier C 暂缓。
+- **不可删**（交叉扫描证实的活引用）：libgmp/libmpfr/libisl/libmpc（cc1/cc1plus/lto1 动态导入）、libzstd（binutils）、libiconv（gcc 驱动与 cc1）、libintl（binutils、mingw32-make）、libexpat（cmake/archive，随 Tier B 处置）；运行时库按 §7.1 原则保留。
+- Tier A 全执行后 x64 ≈498MB / i686 ≈485MB；Tier A+B 执行后 ≈407MB / ≈394MB，回落至 §7.3 预算之下。深裁 go/no-go 待 Win7 实机验证通过后拍板。
 
 ## 八、分平台可行性
 
