@@ -99,4 +99,5 @@ assets/        字体许可说明（字体二进制在 SarasaFixedSC-TTF-1.0.44/
 ## 许可与远程仓库
 
 - 本项目以 AGPL-3.0 发布（见 [LICENSE](LICENSE)）。vendored 第三方许可随各自目录：CUI v1.5.0（含方寸本地补丁，见 `third_party/cui/`）、Adam 0.7.0 及 sqlite-vector/sqlite-memory 子模块（MIT）、cJSON（MIT）；分发的 Sarasa Fixed SC 字体为 OFL 1.1（许可证文本随包）。
+- 完整第三方组件清单、完整版工具链载荷许可与 GPL/AGPL 源码获取及书面要约见 [assets/licenses/THIRD-PARTY-NOTICES.md](assets/licenses/THIRD-PARTY-NOTICES.md)。
 - 代码同步托管于 GitHub（`hanqee/fangcun`）、Gitee 与 GitCode（`azureroots/fangcun`）三远程；推送须逐远端核对，任一远端成功不代表三平台同步完成。
