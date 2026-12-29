@@ -76,6 +76,7 @@ typedef struct {
 /* 界面文案键 ui_text_key 与 ui_text()/ui_result_text() 已迁至 i18n.h。 */
 ui_settings ui_default_settings(void);
 int ui_load_settings(const char *path, ui_settings *out); /* 1=valid, 0=missing/invalid */
+int ui_validate_settings(const ui_settings *s); /* 0083 S1：应用草稿前的范围预检 */
 int ui_save_settings(const char *path, ui_settings settings); /* 1=written, 0=error */
 int ui_settings_path(char *out, size_t cap); /* <install dir>/config/ui-settings.json */
 int ui_load_settings_migrating(const char *path, ui_settings *out); /* new file, else legacy upgrade */

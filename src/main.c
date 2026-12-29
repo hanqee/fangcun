@@ -179,6 +179,7 @@ enum fc_dialog_id {
     FC_DIALOG_GIT_COMMIT,
     FC_DIALOG_GIT_INIT,
     FC_DIALOG_CLONE,
+    FC_DIALOG_AGENT_REBUILD,   /* 0083 S1：模型变更重建 Agent 的确认弹窗 */
     FC_DIALOG_COUNT
 };
 
@@ -192,12 +193,15 @@ typedef struct {
     fc_git_clone_job *clone_job;     /* 后台克隆任务，运行期间对话框显示进度 */
     char clone_target[FC_PATH_CAP];
     bool clone_cancelling;           /* 已请求取消，等待 worker 杀进程并清理目录 */
-    char dialog_cmake[FC_PATH_CAP], dialog_generator[UI_GENERATOR_MAX];
-    char dialog_git[FC_PATH_CAP], dialog_compiler_root[FC_PATH_CAP];
+    /* 0083 S1（IDEA 草稿式）：选项对话框全部设置项先进 draft，点"应用/确定"
+       才校验、按 diff 触发副作用、整体回写 preferences 并落盘一次；"取消"
+       零回写。原先的 dialog_compiler_root/dialog_kit_id/dialog_cc/cxx/
+       dialog_cmake/dialog_generator/dialog_git/dialog_models 等散草稿字段
+       由本结构对应字段取代。 */
+    ui_settings draft;
+    bool draft_preview_rescan;       /* 预览重扫用过 draft.compiler_root，取消须按 prefs 还原 */
+    bool options_pending_close;      /* 重建确认通过后是否顺带关闭选项窗 */
     int dialog_cmake_choice; /* dropdown index inside 选项 */
-    /* 0101：kit 卡片选择与高级区手动覆盖的暂存，随对话框应用提交。 */
-    char dialog_kit_id[FC_KIT_ID_MAX];
-    char dialog_cc[FC_PATH_CAP], dialog_cxx[FC_PATH_CAP];
     bool dialog_advanced;
     bool confirm_close_all;
     bool confirm_close_folder;   /* unsaved-tabs prompt before closing the folder */
@@ -213,9 +217,7 @@ typedef struct {
     char wizard_dir[FC_PATH_CAP];
     int wizard_lang, wizard_shared;
     int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=运行, 4=模型 */
-    /* 模型页草稿：列表副本 + 行内编辑表单，应用按钮统一回写 preferences。 */
-    fc_model dialog_models[FC_MODEL_MAX];
-    int dialog_model_count, dialog_default;
+    /* 模型页行内编辑表单（列表本体在 draft.models）；应用按钮统一回写。 */
     int dialog_edit_index;         /* -1 无, 0..MAX-1 编辑, FC_MODEL_MAX 新增 */
     char dialog_model_name[64];
     int dialog_model_provider;     /* fc_agent_provider, 1..3 */
@@ -348,7 +350,9 @@ static void about_dialog(cui_ctx *ui, app_state *a) {
     }
 }
 
-static void change_language(app_state *a, const fc_bundle *bundle) {
+/* set_* 只做生效副作用、不落盘：欢迎页等即时路径用 change_*（set＋persist），
+   选项对话框"应用"路径用 set_* 后随整表回写统一 persist 一次（0083 S1）。 */
+static void set_language(app_state *a, const fc_bundle *bundle) {
     if (!bundle) {   /* NULL＝跟随系统：清偏好并即时侦测激活 */
         a->prefs.preferences.lang_code[0] = 0;
         char code[32];
@@ -371,13 +375,21 @@ static void change_language(app_state *a, const fc_bundle *bundle) {
                 snprintf(a->session.message, sizeof a->session.message, "%s", tpl);
         }
     }
+}
+
+static void change_language(app_state *a, const fc_bundle *bundle) {
+    set_language(a, bundle);
     persist_preferences(a);
 }
 
-static void change_theme(app_state *a, cui_app *app, cui_ctx *ui, ui_theme theme) {
+static void set_theme(app_state *a, cui_app *app, cui_ctx *ui, ui_theme theme) {
     a->prefs.preferences.theme = theme;
     apply_theme(app, ui, theme);
     apply_text_scale(a, ui);
+}
+
+static void change_theme(app_state *a, cui_app *app, cui_ctx *ui, ui_theme theme) {
+    set_theme(a, app, ui, theme);
     persist_preferences(a);
 }
 
@@ -2498,10 +2510,12 @@ static void switch_tab(app_state *a, int step) {
 }
 
 /* Dropdown indices inside 选项: the CMake choice is 0 = 自动, 1 = 探测到的
-   CMake (when found), last = 手动输入. */
+   CMake (when found), last = 手动输入. 判定读草稿（0083 S1），对话框外
+   草稿未刷新时该索引无消费方，无副作用。 */
 static void sync_dialog_choices(app_state *a) {
-    if (a->prefs.preferences.cmake_path[0]) {
-        if (a->session.toolchains.cmake[0] && !strcmp(a->prefs.preferences.cmake_path, a->session.toolchains.cmake))
+    if (a->dlg.draft.cmake_path[0]) {
+        if (a->session.toolchains.cmake[0] &&
+            !strcmp(a->dlg.draft.cmake_path, a->session.toolchains.cmake))
             a->dlg.dialog_cmake_choice = 1;
         else a->dlg.dialog_cmake_choice = a->session.toolchains.cmake[0] ? 2 : 1;
     } else a->dlg.dialog_cmake_choice = 0;
@@ -2509,29 +2523,33 @@ static void sync_dialog_choices(app_state *a) {
 
 /* Detection roots, highest priority first: the user-pinned compiler folder,
    the bundled compilers/ convention, then legacy search dirs (settings v5,
-   no longer editable here but still honoured). */
-static void rescan_toolchains(app_state *a) {
+   no longer editable here but still honoured). 只刷新运行时探测表。 */
+static void toolchain_scan_with(app_state *a, const char *pinned) {
     char bundled[FC_PATH_CAP];
     fc_scan_root roots[FC_TOOLCHAIN_DIRS_MAX + 2];
     int count = 0;
-    if (a->prefs.preferences.compiler_root[0])
-        roots[count++] = (fc_scan_root){ a->prefs.preferences.compiler_root, FC_KIT_PINNED };
+    if (pinned && pinned[0])
+        roots[count++] = (fc_scan_root){ (char *)pinned, FC_KIT_PINNED };
     if (fc_toolchain_bundled_root(bundled, sizeof bundled))
         roots[count++] = (fc_scan_root){ bundled, FC_KIT_BUNDLED };
     for (int i = 0; i < FC_TOOLCHAIN_DIRS_MAX && a->prefs.preferences.toolchain_dirs[i][0]; i++)
         roots[count++] = (fc_scan_root){ a->prefs.preferences.toolchain_dirs[i], FC_KIT_PINNED };
     fc_toolchain_scan(&a->session.toolchains, roots, count);
-    /* v14→v15 无损迁移：散字段 cc（及非空 cxx）同时命中某 kit 才转写为
-       选中该 kit；否则保持手动伪 kit 语义，行为与迁移前一致。 */
-    if (!a->prefs.preferences.kit_id[0] && a->prefs.preferences.cc_path[0]) {
-        const fc_kit *m = fc_kit_find_by_cc(a->session.toolchains.kits,
-                                            a->session.toolchains.count,
-                                            a->prefs.preferences.cc_path);
-        if (m && (!a->prefs.preferences.cxx_path[0] ||
-                  (m->cxx[0] && !strcmp(m->cxx, a->prefs.preferences.cxx_path))))
-            snprintf(a->prefs.preferences.kit_id, sizeof a->prefs.preferences.kit_id,
-                     "%s", m->id);
+}
+
+/* v14→v15 无损迁移：散字段 cc（及非空 cxx）同时命中某 kit 才转写为
+   选中该 kit；否则保持手动伪 kit 语义，行为与迁移前一致。 */
+static void kit_migrate(ui_settings *s, const fc_toolchains *t) {
+    if (!s->kit_id[0] && s->cc_path[0]) {
+        const fc_kit *m = fc_kit_find_by_cc(t->kits, t->count, s->cc_path);
+        if (m && (!s->cxx_path[0] || (m->cxx[0] && !strcmp(m->cxx, s->cxx_path))))
+            snprintf(s->kit_id, sizeof s->kit_id, "%s", m->id);
     }
+}
+
+static void rescan_toolchains(app_state *a) {
+    toolchain_scan_with(a, a->prefs.preferences.compiler_root);
+    kit_migrate(&a->prefs.preferences, &a->session.toolchains);
     sync_dialog_choices(a);
 }
 
@@ -2539,19 +2557,14 @@ static void open_options(app_state *a) {
     /* First open on a machine where the startup scan never ran still needs
        page contents; a 重新检测 is one click away. */
     if (!a->session.toolchains.count && !a->session.toolchains.cmake[0]) rescan_toolchains(a);
-    snprintf(a->dlg.dialog_cmake, sizeof a->dlg.dialog_cmake, "%s", a->prefs.preferences.cmake_path);
-    snprintf(a->dlg.dialog_git, sizeof a->dlg.dialog_git, "%s", a->prefs.preferences.git_path);
-    snprintf(a->dlg.dialog_compiler_root, sizeof a->dlg.dialog_compiler_root,
-             "%s", a->prefs.preferences.compiler_root);
-    snprintf(a->dlg.dialog_generator, sizeof a->dlg.dialog_generator, "%s", a->prefs.preferences.generator);
-    snprintf(a->dlg.dialog_kit_id, sizeof a->dlg.dialog_kit_id, "%s", a->prefs.preferences.kit_id);
-    snprintf(a->dlg.dialog_cc, sizeof a->dlg.dialog_cc, "%s", a->prefs.preferences.cc_path);
-    snprintf(a->dlg.dialog_cxx, sizeof a->dlg.dialog_cxx, "%s", a->prefs.preferences.cxx_path);
+    /* 0083 S1：整表快照进草稿。recent/dev 字段对话框不可编辑且模态期间无并发
+       写点，随整表拷贝回写亦无损。 */
+    a->dlg.draft = a->prefs.preferences;
+    a->dlg.draft_preview_rescan = false;
+    a->dlg.options_pending_close = false;
     a->dlg.dialog_advanced = false;
-    memcpy(a->dlg.dialog_models, a->prefs.preferences.models, sizeof a->dlg.dialog_models);
-    a->dlg.dialog_model_count = a->prefs.preferences.model_count;
-    a->dlg.dialog_default = a->prefs.preferences.default_model;
     a->dlg.dialog_edit_index = -1;
+    a->dlg.dialog_model_err[0] = 0;
     sync_dialog_choices(a);
     a->dlg.open[FC_DIALOG_OPTIONS] = true;
 }
@@ -3043,10 +3056,10 @@ static void model_form_commit(app_state *a) {
     int ctx_tokens = 200000;
     sscanf(a->dlg.dialog_model_ctx, "%d", &ctx_tokens);
     if (ctx_tokens < 0 || ctx_tokens > 100000000) ctx_tokens = 200000;
-    int idx = a->dlg.dialog_edit_index == FC_MODEL_MAX ? a->dlg.dialog_model_count
+    int idx = a->dlg.dialog_edit_index == FC_MODEL_MAX ? a->dlg.draft.model_count
                                                    : a->dlg.dialog_edit_index;
     if (idx >= FC_MODEL_MAX) return;
-    fc_model *nm = &a->dlg.dialog_models[idx];
+    fc_model *nm = &a->dlg.draft.models[idx];
     memset(nm, 0, sizeof *nm);
     snprintf(nm->name, sizeof nm->name, "%s",
              a->dlg.dialog_model_name[0] ? a->dlg.dialog_model_name : a->dlg.dialog_model_id);
@@ -3055,8 +3068,8 @@ static void model_form_commit(app_state *a) {
     snprintf(nm->api_key, sizeof nm->api_key, "%s", a->dlg.dialog_model_key);
     snprintf(nm->model, sizeof nm->model, "%s", a->dlg.dialog_model_id);
     nm->context_window = ctx_tokens;
-    if (idx == a->dlg.dialog_model_count) a->dlg.dialog_model_count++;
-    if (a->dlg.dialog_default < 0) a->dlg.dialog_default = 0;
+    if (idx == a->dlg.draft.model_count) a->dlg.draft.model_count++;
+    if (a->dlg.draft.default_model < 0) a->dlg.draft.default_model = 0;
     a->dlg.dialog_edit_index = -1;
     a->dlg.dialog_model_err[0] = 0;
 }
@@ -5142,6 +5155,81 @@ static void draw_confirm_dialogs(cui_ctx *ui) {
         }
 }
 
+/* ---- 0083 S1 选项对话框草稿管线（IDEA 语义） ---- */
+
+/* 页内"重新检测"按草稿目录预览扫描：结果只进运行时探测表与草稿，不落盘。
+   钉定目录与已保存值不同时记污染，取消须还原。 */
+static void options_preview_rescan(app_state *a) {
+    toolchain_scan_with(a, a->dlg.draft.compiler_root);
+    kit_migrate(&a->dlg.draft, &a->session.toolchains);
+    a->dlg.draft_preview_rescan =
+        strcmp(a->prefs.preferences.compiler_root, a->dlg.draft.compiler_root) != 0;
+    sync_dialog_choices(a);
+}
+
+/* 校验通过后整表回写并触发副作用；模型真实变更才重建 Agent。
+   close_after＝"确定"路径。调用方保证 draft 已过 ui_validate_settings。 */
+static void options_commit(app_state *a, cui_ctx *ui, bool close_after) {
+    ui_settings *p = &a->prefs.preferences, *d = &a->dlg.draft;
+    bool lang_changed = strcmp(d->lang_code, p->lang_code) != 0;
+    bool theme_changed = d->theme != p->theme;
+    bool zoom_changed = d->text_zoom != p->text_zoom;
+    bool font_changed = strcmp(d->font_family, p->font_family) != 0;
+    bool wrap_changed = d->soft_wrap != p->soft_wrap;
+    bool kit_changed = strcmp(d->compiler_root, p->compiler_root) ||
+                       strcmp(d->kit_id, p->kit_id) ||
+                       strcmp(d->cc_path, p->cc_path) ||
+                       strcmp(d->cxx_path, p->cxx_path);
+    bool models_changed = d->model_count != p->model_count ||
+                          d->default_model != p->default_model ||
+                          memcmp(d->models, p->models, sizeof d->models) != 0;
+    if (lang_changed)
+        set_language(a, d->lang_code[0] ? fc_bundle_find(d->lang_code) : NULL);
+    if (theme_changed) set_theme(a, app, ui, d->theme);
+    if (zoom_changed) set_text_zoom(a, ui, d->text_zoom);
+    *p = *d;
+    if (font_changed) fc_editor_font_apply(ui, p->font_family);
+    if (wrap_changed) a->ui.wrap_view = -1;   /* 设置重新压过视图开关 */
+    if (kit_changed) rescan_toolchains(a);
+    a->dlg.draft_preview_rescan = false;
+    if (models_changed) {
+        fc_agent_destroy(a->agent.agent);
+        a->agent.agent = NULL;
+        a->agent.agent_busy = false;
+        a->agent.agent_model_sel = p->default_model;
+        a->agent.agent_block_count = 0;
+        a->agent.agent_sid[0] = 0;
+        agent_clear_attachments(a);
+    }
+    persist_preferences(a);
+    if (close_after) a->dlg.open[FC_DIALOG_OPTIONS] = false;
+}
+
+/* 应用/确定共用入口：校验→（模型变更且有活会话时）弹重建确认，否则直接提交。
+   确认取消＝中止本次应用，选项窗保持打开、草稿保留。 */
+static void options_apply(app_state *a, cui_ctx *ui, bool close_after) {
+    if (!ui_validate_settings(&a->dlg.draft)) {
+        message_text(a, UI_OPTIONS_INVALID);
+        return;
+    }
+    ui_settings *p = &a->prefs.preferences, *d = &a->dlg.draft;
+    bool models_changed = d->model_count != p->model_count ||
+                          d->default_model != p->default_model ||
+                          memcmp(d->models, p->models, sizeof d->models) != 0;
+    if (models_changed && a->agent.agent) {
+        a->dlg.options_pending_close = close_after;
+        a->dlg.open[FC_DIALOG_AGENT_REBUILD] = true;
+        return;
+    }
+    options_commit(a, ui, close_after);
+}
+
+static void options_cancel(app_state *a) {
+    if (a->dlg.draft_preview_rescan) rescan_toolchains(a);   /* 还原预览污染 */
+    a->dlg.draft_preview_rescan = false;
+    a->dlg.open[FC_DIALOG_OPTIONS] = false;
+}
+
 static void draw_options_dialog(cui_ctx *ui) {
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
@@ -5209,20 +5297,24 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 }
                                 int lang = 0;
                                 const fc_bundle *cur =
-                                    fc_bundle_find(state.prefs.preferences.lang_code);
+                                    fc_bundle_find(state.dlg.draft.lang_code);
                                 if (cur)
                                     for (int i = 0; i + 1 < lang_n; i++)
                                         if (langs[i] == cur) lang = i + 1;
-                                if (cui_segmented(ui, "options-language", lang_names, lang_n, &lang))
-                                    change_language(&state, lang ? langs[lang - 1] : NULL);
+                                if (cui_segmented(ui, "options-language", lang_names, lang_n, &lang)) {
+                                    const fc_bundle *nb = lang ? langs[lang - 1] : NULL;
+                                    snprintf(state.dlg.draft.lang_code,
+                                             sizeof state.dlg.draft.lang_code, "%s",
+                                             nb ? nb->code : "");
+                                }
                             }
                             cui_row(ui, .id = "opt-theme", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_THEME));
                                 cui_spacer(ui);
-                                int theme = state.prefs.preferences.theme;
+                                int theme = state.dlg.draft.theme;
                                 const char *themes[] = { T(&state, UI_SYSTEM), T(&state, UI_LIGHT), T(&state, UI_DARK) };
                                 if (cui_segmented(ui, "options-theme", themes, 3, &theme))
-                                    change_theme(&state, app, ui, (ui_theme)theme);
+                                    state.dlg.draft.theme = (ui_theme)theme;
                             }
                             /* Stops are the same 1pt steps the menu zoom uses
                                (10..24pt over the 13pt base); the choice
@@ -5232,20 +5324,15 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 "18pt", "19pt", "20pt", "21pt", "22pt", "23pt", "24pt"
                             };
                             if (cui_step_slider(ui, T(&state, UI_DEFAULT_TEXT_SIZE),
-                                                &state.prefs.preferences.text_zoom, -3, 11,
-                                                .labels = zoom_labels) & CUI_WELL_CHANGED) {
-                                set_text_zoom(&state, ui, state.prefs.preferences.text_zoom);
-                                persist_preferences(&state);
-                            }
+                                                &state.dlg.draft.text_zoom, -3, 11,
+                                                .labels = zoom_labels) & CUI_WELL_CHANGED) {}
                             cui_text_ex(ui, T(&state, UI_SECTION_STARTUP),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
                             {
-                                bool olp = state.prefs.preferences.open_last_project != 0;
-                                if (cui_switch(ui, T(&state, UI_OPEN_LAST_PROJECT), &olp)) {
-                                    state.prefs.preferences.open_last_project = olp;
-                                    persist_preferences(&state);
-                                }
+                                bool olp = state.dlg.draft.open_last_project != 0;
+                                if (cui_switch(ui, T(&state, UI_OPEN_LAST_PROJECT), &olp))
+                                    state.dlg.draft.open_last_project = olp;
                             }
                         } else if (state.dlg.options_page == 1) {
                             cui_text_ex(ui, T(&state, UI_TOOLCHAIN_HINT),
@@ -5254,8 +5341,8 @@ static void draw_options_dialog(cui_ctx *ui) {
                             cui_row(ui, .id = "opt-compiler", .gap = 6, .width = CUI_FILL,
                                     .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_COMPILER_DIR));
-                                cui_input(ui, "dialog-compiler-root", state.dlg.dialog_compiler_root,
-                                          sizeof state.dlg.dialog_compiler_root, .size = 13.0f,
+                                cui_input(ui, "dialog-compiler-root", state.dlg.draft.compiler_root,
+                                          sizeof state.dlg.draft.compiler_root, .size = 13.0f,
                                           .width = CUI_FILL, .placeholder = "C:\\mingw64");
                                 /* CUI 按钮 id＝hash(文案,作用域)，容器与对话框不压作用域：
                                    同页三个「浏览」同文案同 id，一次点击会全部触发（选择器
@@ -5273,19 +5360,15 @@ static void draw_options_dialog(cui_ctx *ui) {
                                         while (length > 1 && (picked[length - 1] == '/' ||
                                                               picked[length - 1] == '\\') &&
                                                !(length == 3 && picked[1] == ':')) picked[--length] = 0;
-                                        /* 选目录即时生效：立刻重扫并展示结果，
-                                           用户不用先关对话框再点应用。 */
-                                        snprintf(state.dlg.dialog_compiler_root,
-                                                 sizeof state.dlg.dialog_compiler_root, "%s", picked);
-                                        snprintf(state.prefs.preferences.compiler_root,
-                                                 sizeof state.prefs.preferences.compiler_root, "%s", picked);
-                                        persist_preferences(&state);
-                                        rescan_toolchains(&state);
+                                        /* 0083 S1：浏览只进草稿，随"应用"生效；
+                                           想立刻看 kit 列表效果点"重新检测"。 */
+                                        snprintf(state.dlg.draft.compiler_root,
+                                                 sizeof state.dlg.draft.compiler_root, "%s", picked);
                                     }
                                 }
                                 cui_push_id(ui, "rescan-toolchains");
                                 if (cui_button(ui, T(&state, UI_RESCAN), .size = CUI_SIZE_SM))
-                                    rescan_toolchains(&state);
+                                    options_preview_rescan(&state);
                                 cui_pop_id(ui);
                             }
                             /* 0101（0005 §P3）：kit 卡片列表替代只读探测行。
@@ -5302,8 +5385,8 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 int cur = 0;
                                 for (int i = 0; i < shown; i++) {
                                     const fc_kit *s = &state.session.toolchains.kits[i];
-                                    if (state.dlg.dialog_kit_id[0] &&
-                                        !strcmp(state.dlg.dialog_kit_id, s->id))
+                                    if (state.dlg.draft.kit_id[0] &&
+                                        !strcmp(state.dlg.draft.kit_id, s->id))
                                         cur = i + 1;
                                 }
                                 snprintf(kit_title[0], sizeof kit_title[0], "%s",
@@ -5360,9 +5443,9 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 }
                                 if (cui_radio_cards(ui, "kit-cards", kit_cards, shown + 1,
                                                     &cur, .columns = 1)) {
-                                    if (cur <= 0) state.dlg.dialog_kit_id[0] = 0;
-                                    else snprintf(state.dlg.dialog_kit_id,
-                                                  sizeof state.dlg.dialog_kit_id, "%s",
+                                    if (cur <= 0) state.dlg.draft.kit_id[0] = 0;
+                                    else snprintf(state.dlg.draft.kit_id,
+                                                  sizeof state.dlg.draft.kit_id, "%s",
                                                   state.session.toolchains.kits[cur - 1].id);
                                 }
                                 /* 高级区：手动覆盖仅在没有选中 kit 时参与解析
@@ -5373,12 +5456,12 @@ static void draw_options_dialog(cui_ctx *ui) {
                                                 &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                                     .size = 12.0f, .width = CUI_FILL });
                                     cui_label(ui, T(&state, UI_KIT_CC));
-                                    cui_input(ui, "dialog-cc", state.dlg.dialog_cc,
-                                              sizeof state.dlg.dialog_cc, .size = 13.0f,
+                                    cui_input(ui, "dialog-cc", state.dlg.draft.cc_path,
+                                              sizeof state.dlg.draft.cc_path, .size = 13.0f,
                                               .width = CUI_FILL, .placeholder = "gcc");
                                     cui_label(ui, T(&state, UI_KIT_CXX));
-                                    cui_input(ui, "dialog-cxx", state.dlg.dialog_cxx,
-                                              sizeof state.dlg.dialog_cxx, .size = 13.0f,
+                                    cui_input(ui, "dialog-cxx", state.dlg.draft.cxx_path,
+                                              sizeof state.dlg.draft.cxx_path, .size = 13.0f,
                                               .width = CUI_FILL, .placeholder = "g++");
                                 }
                             }
@@ -5394,11 +5477,12 @@ static void draw_options_dialog(cui_ctx *ui) {
                                     });
                                 }
                             }
-                            cui_select(ui, "options-cmake", cmake_items, cmake_count,
+                            bool cmake_sel = cui_select(ui, "options-cmake", cmake_items, cmake_count,
                                        &state.dlg.dialog_cmake_choice, .width = CUI_FILL);
                             if (state.dlg.dialog_cmake_choice == cmake_count - 1) {
                                 cui_row(ui, .id = "manual-cmake", .gap = 6, .width = CUI_FILL) {
-                                    cui_input(ui, "dialog-cmake", state.dlg.dialog_cmake, sizeof state.dlg.dialog_cmake,
+                                    cui_input(ui, "dialog-cmake", state.dlg.draft.cmake_path,
+                                              sizeof state.dlg.draft.cmake_path,
                                               .size = 13.0f, .width = CUI_FILL, .placeholder = "cmake");
                                     cui_push_id(ui, "browse-cmake");
                                     bool browse_cmake = cui_button(ui, T(&state, UI_BROWSE), .size = CUI_SIZE_SM);
@@ -5406,14 +5490,23 @@ static void draw_options_dialog(cui_ctx *ui) {
                                     if (browse_cmake)
                                         fc_browse_tool_dir(T(&state, UI_PICK_CMAKE),
                                                            (const char *[]){ "cmake" }, 1,
-                                                           state.dlg.dialog_cmake, sizeof state.dlg.dialog_cmake);
+                                                           state.dlg.draft.cmake_path, sizeof state.dlg.draft.cmake_path);
                                 }
+                            } else if (cmake_sel) {
+                                /* 选择即回写草稿路径：自动＝空，探测项＝探测值；
+                                   手动分支由输入框自行维护。 */
+                                if (state.dlg.dialog_cmake_choice == 0)
+                                    state.dlg.draft.cmake_path[0] = 0;
+                                else
+                                    snprintf(state.dlg.draft.cmake_path,
+                                             sizeof state.dlg.draft.cmake_path, "%s",
+                                             state.session.toolchains.cmake);
                             }
                             cui_row(ui, .id = "opt-generator", .gap = 6, .width = CUI_FILL,
                                     .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_GENERATOR));
-                                cui_input(ui, "dialog-generator", state.dlg.dialog_generator,
-                                          sizeof state.dlg.dialog_generator, .size = 13.0f,
+                                cui_input(ui, "dialog-generator", state.dlg.draft.generator,
+                                          sizeof state.dlg.draft.generator, .size = 13.0f,
                                           .width = CUI_FILL);
                             }
                         } else if (state.dlg.options_page == 2) {
@@ -5439,127 +5532,106 @@ static void draw_options_dialog(cui_ctx *ui) {
                             }
                             int sel = 0;
                             for (int i = 1; i < font_count; i++)
-                                if (!strcmp(font_items[i], state.prefs.preferences.font_family))
+                                if (!strcmp(font_items[i], state.dlg.draft.font_family))
                                     sel = i;
                             if (cui_select(ui, "options-font", font_items, font_count, &sel,
                                            .width = CUI_FILL)) {
-                                if (sel == 0) state.prefs.preferences.font_family[0] = 0;
-                                else snprintf(state.prefs.preferences.font_family,
-                                              sizeof state.prefs.preferences.font_family, "%s",
+                                if (sel == 0) state.dlg.draft.font_family[0] = 0;
+                                else snprintf(state.dlg.draft.font_family,
+                                              sizeof state.dlg.draft.font_family, "%s",
                                               font_items[sel]);
-                                fc_editor_font_apply(ui, state.prefs.preferences.font_family);
-                                persist_preferences(&state);
                             }
                             if (cui_step_slider(ui, T(&state, UI_FONT_SIZE_LABEL),
-                                                &state.prefs.preferences.font_size, 6, 72)
-                                & CUI_WELL_CHANGED)
-                                persist_preferences(&state);
+                                                &state.dlg.draft.font_size, 6, 72)
+                                & CUI_WELL_CHANGED) {}
                             cui_text_ex(ui, T(&state, UI_SECTION_TABS),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
                             if (cui_step_slider(ui, T(&state, UI_TAB_WIDTH_LABEL),
-                                                &state.prefs.preferences.tab_size, 1, 16)
-                                & CUI_WELL_CHANGED)
-                                persist_preferences(&state);
+                                                &state.dlg.draft.tab_size, 1, 16)
+                                & CUI_WELL_CHANGED) {}
                             {
-                                bool ut = state.prefs.preferences.use_tabs != 0;
-                                if (cui_switch(ui, T(&state, UI_USE_TABS_LABEL), &ut)) {
-                                    state.prefs.preferences.use_tabs = ut;
-                                    persist_preferences(&state);
-                                }
+                                bool ut = state.dlg.draft.use_tabs != 0;
+                                if (cui_switch(ui, T(&state, UI_USE_TABS_LABEL), &ut))
+                                    state.dlg.draft.use_tabs = ut;
                             }
                             cui_text_ex(ui, T(&state, UI_SECTION_INPUT),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
                             {
-                                bool ac = state.prefs.preferences.auto_close_brackets != 0;
-                                if (cui_switch(ui, T(&state, UI_AUTO_CLOSE_LABEL), &ac)) {
-                                    state.prefs.preferences.auto_close_brackets = ac;
-                                    persist_preferences(&state);
-                                }
+                                bool ac = state.dlg.draft.auto_close_brackets != 0;
+                                if (cui_switch(ui, T(&state, UI_AUTO_CLOSE_LABEL), &ac))
+                                    state.dlg.draft.auto_close_brackets = ac;
                             }
                             cui_text_ex(ui, T(&state, UI_SECTION_DISPLAY),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
                             {
-                                bool sw = state.prefs.preferences.soft_wrap != 0;
-                                if (cui_switch(ui, T(&state, UI_SOFT_WRAP_LABEL), &sw)) {
-                                    state.prefs.preferences.soft_wrap = sw;
-                                    state.ui.wrap_view = -1;   /* settings win again */
-                                    persist_preferences(&state);
-                                }
+                                bool sw = state.dlg.draft.soft_wrap != 0;
+                                if (cui_switch(ui, T(&state, UI_SOFT_WRAP_LABEL), &sw))
+                                    state.dlg.draft.soft_wrap = sw;
                             }
                             cui_row(ui, .id = "opt-encoding", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_DEFAULT_ENCODING));
                                 cui_spacer(ui);
-                                int enc = state.prefs.preferences.default_encoding;
+                                int enc = state.dlg.draft.default_encoding;
                                 const char *encs[] = { T(&state, UI_UTF8_LABEL), T(&state, UI_GBK_LABEL) };
-                                if (cui_segmented(ui, "options-encoding", encs, 2, &enc)) {
-                                    state.prefs.preferences.default_encoding = enc;
-                                    persist_preferences(&state);
-                                }
+                                if (cui_segmented(ui, "options-encoding", encs, 2, &enc))
+                                    state.dlg.draft.default_encoding = enc;
                             }
                             cui_row(ui, .id = "opt-eol", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_DEFAULT_EOL));
                                 cui_spacer(ui);
-                                int eol = state.prefs.preferences.default_eol;
+                                int eol = state.dlg.draft.default_eol;
                                 const char *eols[] = { T(&state, UI_LF_LABEL), T(&state, UI_CRLF_LABEL) };
-                                if (cui_segmented(ui, "options-eol", eols, 2, &eol)) {
-                                    state.prefs.preferences.default_eol = eol;
-                                    persist_preferences(&state);
-                                }
+                                if (cui_segmented(ui, "options-eol", eols, 2, &eol))
+                                    state.dlg.draft.default_eol = eol;
                             }
                         } else if (state.dlg.options_page == 3) {
-                            /* 运行页：编译与运行配置，改动即持久化。 */
+                            /* 运行页：编译与运行配置，进草稿随"应用"落盘（0083 S1）。 */
                             cui_text_ex(ui, T(&state, UI_SECTION_COMPILE),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
-                            if (cui_input(ui, "run-c-flags", state.prefs.preferences.extra_cflags,
-                                          sizeof state.prefs.preferences.extra_cflags,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .placeholder = "-O2 -Wall",
-                                          .hint = T(&state, UI_COMPILE_HINT)) & CUI_CHANGED)
-                                persist_preferences(&state);
-                            if (cui_input(ui, "run-cxx-flags", state.prefs.preferences.extra_cxxflags,
-                                          sizeof state.prefs.preferences.extra_cxxflags,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .placeholder = "-O2 -Wall",
-                                          .hint = T(&state, UI_COMPILE_HINT)) & CUI_CHANGED)
-                                persist_preferences(&state);
-                            if (cui_input(ui, "run-libs", state.prefs.preferences.link_libs,
-                                          sizeof state.prefs.preferences.link_libs,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .placeholder = "-lm -lpthread") & CUI_CHANGED)
-                                persist_preferences(&state);
+                            cui_input(ui, "run-c-flags", state.dlg.draft.extra_cflags,
+                                      sizeof state.dlg.draft.extra_cflags,
+                                      .size = 13.0f, .width = CUI_FILL,
+                                      .placeholder = "-O2 -Wall",
+                                      .hint = T(&state, UI_COMPILE_HINT));
+                            cui_input(ui, "run-cxx-flags", state.dlg.draft.extra_cxxflags,
+                                      sizeof state.dlg.draft.extra_cxxflags,
+                                      .size = 13.0f, .width = CUI_FILL,
+                                      .placeholder = "-O2 -Wall",
+                                      .hint = T(&state, UI_COMPILE_HINT));
+                            cui_input(ui, "run-libs", state.dlg.draft.link_libs,
+                                      sizeof state.dlg.draft.link_libs,
+                                      .size = 13.0f, .width = CUI_FILL,
+                                      .placeholder = "-lm -lpthread");
                             cui_text_ex(ui, T(&state, UI_SECTION_RUNTIME),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
-                            if (cui_input(ui, "run-args", state.prefs.preferences.run_args,
-                                          sizeof state.prefs.preferences.run_args,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .hint = T(&state, UI_ARGS_HINT)) & CUI_CHANGED)
-                                persist_preferences(&state);
-                            if (cui_input(ui, "run-cwd", state.prefs.preferences.run_cwd,
-                                          sizeof state.prefs.preferences.run_cwd,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .hint = T(&state, UI_CWD_HINT)) & CUI_CHANGED)
-                                persist_preferences(&state);
-                            if (cui_input(ui, "run-env", state.prefs.preferences.run_env,
-                                          sizeof state.prefs.preferences.run_env,
-                                          .size = 13.0f, .width = CUI_FILL,
-                                          .hint = T(&state, UI_ENV_HINT)) & CUI_CHANGED)
-                                persist_preferences(&state);
+                            cui_input(ui, "run-args", state.dlg.draft.run_args,
+                                      sizeof state.dlg.draft.run_args,
+                                      .size = 13.0f, .width = CUI_FILL,
+                                      .hint = T(&state, UI_ARGS_HINT));
+                            cui_input(ui, "run-cwd", state.dlg.draft.run_cwd,
+                                      sizeof state.dlg.draft.run_cwd,
+                                      .size = 13.0f, .width = CUI_FILL,
+                                      .hint = T(&state, UI_CWD_HINT));
+                            cui_input(ui, "run-env", state.dlg.draft.run_env,
+                                      sizeof state.dlg.draft.run_env,
+                                      .size = 13.0f, .width = CUI_FILL,
+                                      .hint = T(&state, UI_ENV_HINT));
                         } else if (state.dlg.options_page == 4) {
                             /* 模型页：多模型草稿列表 + 行内编辑表单，应用按钮统一回写。 */
-                            for (int i = 0; i < state.dlg.dialog_model_count; i++) {
-                                fc_model *m = &state.dlg.dialog_models[i];
+                            for (int i = 0; i < state.dlg.draft.model_count; i++) {
+                                fc_model *m = &state.dlg.draft.models[i];
                                 cui_row(ui, .id = "model-row", .width = CUI_FILL, .gap = 8,
                                         .align = CUI_ALIGN_CENTER) {
-                                    if (cui_button(ui, i == state.dlg.dialog_default
+                                    if (cui_button(ui, i == state.dlg.draft.default_model
                                                    ? T(&state, UI_MODEL_IS_DEFAULT)
                                                    : T(&state, UI_MODEL_SET_DEFAULT),
                                                    .size = CUI_SIZE_SM))
-                                        state.dlg.dialog_default = i;
+                                        state.dlg.draft.default_model = i;
                                     cui_column(ui, .width = CUI_FILL, .gap = 0) {
                                         cui_text(ui, m->name[0] ? m->name : m->model, .size = 13);
                                         cui_muted(ui, m->model);
@@ -5580,22 +5652,22 @@ static void draw_options_dialog(cui_ctx *ui) {
                                                  sizeof state.dlg.dialog_model_ctx, "%d", m->context_window);
                                     }
                                     if (cui_button(ui, T(&state, UI_MODEL_DELETE), .size = CUI_SIZE_SM)) {
-                                        for (int j = i; j < state.dlg.dialog_model_count - 1; j++)
-                                            state.dlg.dialog_models[j] = state.dlg.dialog_models[j + 1];
-                                        state.dlg.dialog_model_count--;
-                                        if (state.dlg.dialog_default >= state.dlg.dialog_model_count)
-                                            state.dlg.dialog_default = state.dlg.dialog_model_count - 1;
+                                        for (int j = i; j < state.dlg.draft.model_count - 1; j++)
+                                            state.dlg.draft.models[j] = state.dlg.draft.models[j + 1];
+                                        state.dlg.draft.model_count--;
+                                        if (state.dlg.draft.default_model >= state.dlg.draft.model_count)
+                                            state.dlg.draft.default_model = state.dlg.draft.model_count - 1;
                                         if (state.dlg.dialog_edit_index == i) state.dlg.dialog_edit_index = -1;
                                         else if (state.dlg.dialog_edit_index > i) state.dlg.dialog_edit_index--;
                                         i--;
                                     }
                                 }
                             }
-                            if (state.dlg.dialog_model_count == 0)
+                            if (state.dlg.draft.model_count == 0)
                                 cui_muted(ui, T(&state, UI_MODEL_EMPTY_HINT));
                             if (state.dlg.dialog_edit_index < 0) {
                                 if (cui_button(ui, T(&state, UI_MODEL_ADD)) &&
-                                    state.dlg.dialog_model_count < FC_MODEL_MAX) {
+                                    state.dlg.draft.model_count < FC_MODEL_MAX) {
                                     state.dlg.dialog_edit_index = FC_MODEL_MAX; /* 新增 */
                                     state.dlg.dialog_model_err[0] = 0;
                                     state.dlg.dialog_model_name[0] = 0;
@@ -5726,7 +5798,8 @@ static void draw_options_dialog(cui_ctx *ui) {
                             cui_row(ui, .id = "manual-git", .gap = 6, .width = CUI_FILL) {
                                 /* 留空＝自动（环境变量 → 常见安装目录），不再把
                                    探测结果回填成固化配置。 */
-                                cui_input(ui, "dialog-git", state.dlg.dialog_git, sizeof state.dlg.dialog_git,
+                                cui_input(ui, "dialog-git", state.dlg.draft.git_path,
+                                          sizeof state.dlg.draft.git_path,
                                           .size = 13.0f, .width = CUI_FILL,
                                           .placeholder = T(&state, UI_GIT_AUTO_HINT));
                                 cui_push_id(ui, "browse-git");
@@ -5735,56 +5808,36 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 if (browse_git)
                                     fc_browse_tool_dir(T(&state, UI_GIT_PICK_GIT),
                                                        (const char *[]){ "git" }, 1,
-                                                       state.dlg.dialog_git, sizeof state.dlg.dialog_git);
+                                                       state.dlg.draft.git_path, sizeof state.dlg.draft.git_path);
                             }
                         }
                     }
                 }
                 }
                 cui_dialog_footer(ui) {
-                    if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.open[FC_DIALOG_OPTIONS] = false;
-                    if (cui_button(ui, T(&state, UI_COMPILER_APPLY), .variant = CUI_BUTTON_PRIMARY)) {
-                        char cmake[FC_PATH_CAP];
-                        if (state.dlg.dialog_cmake_choice == cmake_count - 1)
-                            snprintf(cmake, sizeof cmake, "%s", state.dlg.dialog_cmake);
-                        else if (state.dlg.dialog_cmake_choice == 0) cmake[0] = 0;
-                        else snprintf(cmake, sizeof cmake, "%s", state.session.toolchains.cmake);
-                        if (strcmp(state.prefs.preferences.compiler_root, state.dlg.dialog_compiler_root)) {
-                            snprintf(state.prefs.preferences.compiler_root,
-                                     sizeof state.prefs.preferences.compiler_root, "%s",
-                                     state.dlg.dialog_compiler_root);
-                            rescan_toolchains(&state);
-                        }
-                        /* 0101：kit 卡片与高级区覆盖随应用提交。未选 kit（自动）
-                           时手动 cc/cxx 参与解析；留空即回退自动探测。 */
-                        snprintf(state.prefs.preferences.kit_id,
-                                 sizeof state.prefs.preferences.kit_id, "%s",
-                                 state.dlg.dialog_kit_id);
-                        snprintf(state.prefs.preferences.cc_path,
-                                 sizeof state.prefs.preferences.cc_path, "%s",
-                                 state.dlg.dialog_cc);
-                        snprintf(state.prefs.preferences.cxx_path,
-                                 sizeof state.prefs.preferences.cxx_path, "%s",
-                                 state.dlg.dialog_cxx);
-                        snprintf(state.prefs.preferences.cmake_path, sizeof state.prefs.preferences.cmake_path, "%s", cmake);
-                        snprintf(state.prefs.preferences.git_path, sizeof state.prefs.preferences.git_path, "%s", state.dlg.dialog_git);
-                        snprintf(state.prefs.preferences.generator, sizeof state.prefs.preferences.generator,
-                                 "%s", state.dlg.dialog_generator);
-                        memcpy(state.prefs.preferences.models, state.dlg.dialog_models,
-                               sizeof state.prefs.preferences.models);
-                        state.prefs.preferences.model_count = state.dlg.dialog_model_count;
-                        state.prefs.preferences.default_model = state.dlg.dialog_default;
-                        persist_preferences(&state);
-                        /* model list changed: drop the running session */
-                        fc_agent_destroy(state.agent.agent);
-                        state.agent.agent = NULL;
-                        state.agent.agent_busy = false;
-                        state.agent.agent_model_sel = state.dlg.dialog_default;
-                        state.agent.agent_block_count = 0;
-                        state.agent.agent_sid[0] = 0;
-                        agent_clear_attachments(&state);
-                        state.dlg.open[FC_DIALOG_OPTIONS] = false;
-                    }
+                    /* 0083 S1：IDEA 草稿式三钮。取消＝丢弃草稿零回写；应用＝
+                       校验后回写并按真实变更触发副作用；确定＝应用成功才关窗。 */
+                    if (cui_button(ui, T(&state, UI_CANCEL))) options_cancel(&state);
+                    if (cui_button(ui, T(&state, UI_COMPILER_APPLY))) options_apply(&state, ui, false);
+                    if (cui_button(ui, T(&state, UI_COMPILER_OK), .variant = CUI_BUTTON_PRIMARY))
+                        options_apply(&state, ui, true);
+                }
+            }
+        }
+        /* 模型变更触发的重建确认压在选项窗之上：确定＝续做本次应用，
+           取消＝中止应用、选项窗与草稿原样保留。 */
+        cui_dialog(ui, T(&state, UI_AGENT_REBUILD_TITLE), &state.dlg.open[FC_DIALOG_AGENT_REBUILD],
+                   .description = T(&state, UI_AGENT_REBUILD_MSG)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) {
+                    state.dlg.open[FC_DIALOG_AGENT_REBUILD] = false;
+                    state.dlg.options_pending_close = false;
+                }
+                if (cui_button(ui, T(&state, UI_COMPILER_OK), .variant = CUI_BUTTON_PRIMARY)) {
+                    bool close = state.dlg.options_pending_close;
+                    state.dlg.open[FC_DIALOG_AGENT_REBUILD] = false;
+                    state.dlg.options_pending_close = false;
+                    options_commit(&state, ui, close);
                 }
             }
         }
@@ -6230,6 +6283,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.confirm_ws_switch || state.dlg.disk_conflict ||
                                                state.dlg.confirm_reload ||
                                                state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
+                                               state.dlg.open[FC_DIALOG_AGENT_REBUILD] ||
                                                state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);

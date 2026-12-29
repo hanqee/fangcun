@@ -447,4 +447,8 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_CS_KEYMAP] = "Keymap",
     [UI_CS_CONFIGURE] = "Configure...",
     [UI_CS_IMPORT] = "Import Settings...",
+    [UI_COMPILER_OK] = "OK",
+    [UI_AGENT_REBUILD_TITLE] = "Rebuild AI Session",
+    [UI_AGENT_REBUILD_MSG] = "Model configuration changed. Applying will rebuild the current Agent session and clear the chat history. Continue?",
+    [UI_OPTIONS_INVALID] = "Settings validation failed; nothing was saved",
 };

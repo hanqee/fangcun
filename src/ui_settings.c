@@ -518,25 +518,32 @@ static int file_exists(const char *path) {
 
 static int ensure_dir(const char *dir);
 
-int ui_save_settings(const char *path, ui_settings settings) {
-    if (!path || settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
-        settings.text_zoom < -3 || settings.text_zoom > 11 ||
-        settings.font_size < 6 || settings.font_size > 72 ||
-        settings.tab_size < 1 || settings.tab_size > 16 ||
-        settings.use_tabs < 0 || settings.use_tabs > 1 ||
-        settings.soft_wrap < 0 || settings.soft_wrap > 1 ||
-        settings.auto_close_brackets < 0 || settings.auto_close_brackets > 1 ||
-        settings.dev_mode < 0 || settings.dev_mode > 1 ||
-        settings.log_level < 0 || settings.log_level > 3 ||
-        settings.recent_count < 0 || settings.recent_count > FC_RECENT_MAX) return 0;
-    if (settings.model_count < 0 || settings.model_count > FC_MODEL_MAX ||
-        settings.default_model >= settings.model_count ||
-        settings.default_model < (settings.model_count ? 0 : -1)) return 0;
-    for (int i = 0; i < settings.model_count; i++) {
-        const fc_model *m = &settings.models[i];
+/* 0083 S1：范围校验自 ui_save_settings 提出，供选项对话框"应用"前预检草稿。
+   1＝全部字段合法，0＝任一越界（调用方保持开窗提示，不落盘）。 */
+int ui_validate_settings(const ui_settings *s) {
+    if (!s || s->theme < UI_THEME_SYSTEM || s->theme > UI_THEME_DARK ||
+        s->text_zoom < -3 || s->text_zoom > 11 ||
+        s->font_size < 6 || s->font_size > 72 ||
+        s->tab_size < 1 || s->tab_size > 16 ||
+        s->use_tabs < 0 || s->use_tabs > 1 ||
+        s->soft_wrap < 0 || s->soft_wrap > 1 ||
+        s->auto_close_brackets < 0 || s->auto_close_brackets > 1 ||
+        s->dev_mode < 0 || s->dev_mode > 1 ||
+        s->log_level < 0 || s->log_level > 3 ||
+        s->recent_count < 0 || s->recent_count > FC_RECENT_MAX) return 0;
+    if (s->model_count < 0 || s->model_count > FC_MODEL_MAX ||
+        s->default_model >= s->model_count ||
+        s->default_model < (s->model_count ? 0 : -1)) return 0;
+    for (int i = 0; i < s->model_count; i++) {
+        const fc_model *m = &s->models[i];
         if (m->provider < FC_AGENT_ANTHROPIC || m->provider > FC_AGENT_CUSTOM) return 0;
         if (m->context_window < 0 || m->context_window > 100000000) return 0;
     }
+    return 1;
+}
+
+int ui_save_settings(const char *path, ui_settings settings) {
+    if (!path || !ui_validate_settings(&settings)) return 0;
     size_t length = strlen(path);
     if (length > FC_PATH_CAP - 5) return 0;
 
