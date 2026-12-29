@@ -1,6 +1,6 @@
 # 任务：欢迎页 1:1 复刻 IDEA 空态布局
 
-状态：已完成三轮（macOS 无头断言与回归已验证；第三轮实机截图比对与 Windows 7 未测试）
+状态：已完成五轮（macOS 无头断言、回归与中英实拍已验证；Windows 7 未测试）
 
 ## 目标、范围与验收条件
 
@@ -33,6 +33,11 @@
   2. 无障碍功能节的色觉缺陷整块删除（复选框＋运作方式链接＋灰字说明行；`UI_CS_COLORBLIND`/`UI_CS_HOW_IT_WORKS`/`UI_CS_RESTART_DETAIL` 键保留）。
   3. "IDE 字体"必须为 14..24 的整数。原 10% 缩放档换算出 16.9 这类小数且无法表示连续整号，故把缩放引擎的档位单位由 10% 改为 1pt（基准 13pt，步长范围 -3..11 即 10..24pt）：`text_scale`、`set_text_zoom` 钳位、菜单/工具栏放大禁用阈值、选项对话框滑杆（标签改 10pt..24pt）、`ui_settings` 读写校验范围同步；自定义页下拉列 14..24 共 11 档，选择即 `set_text_zoom`＋持久化。注意：旧配置里已存的 textZoom 值按新单位解释（如旧 5＝150% → 新 5＝18pt≈138%），alpha 阶段接受此语义漂移并在此记录。
 
+- 2026-12-29（第五轮：滚动条贴边与行内垂直居中）：用户比对后指出两处布局问题（其截图来自旧实例，含已删项，仅按两条口径修）。
+  1. 右侧滚动条须贴窗口右缘：原自定义列套在 `welcome-content`（pad=32）列内，滚动条被内缩约 35px。改为 `welcome_nav==3` 时自定义列直接作为分栏行的第二列铺满剩余宽度，左缘缩进由列自身 `pad_left=38`、内容右缩进 `pad_right=34`、上下 `pad_top/pad_bottom=32` 承接（CUI 滚动条滑块固定距容器右缘 3px，容器贴边即视觉贴边）。
+  2. 每个下拉框左右文字与下拉框垂直居中对齐（以"编辑器配色方案"行为基准）：主题/语言/区域/IDE 字体四个标签盒去掉 `.height=CUI_PX(33)` 固定高（原固定高使文字在盒内顶对齐、高于下拉框中心），交由行 `CUI_ALIGN_CENTER` 与 33px 下拉框、复选框、齿轮、(?) 图标同轴居中。
+  窗口 1100×720 预设不动；无头测试补断言（自定义列右缘 ≥1099、标签与下拉框中心 y 差 ≤2px、IDE 字体标签单行）。
+
 ## 验证记录
 
 | 项目 | 方法与环境 | 结果 | 证据 |
@@ -51,16 +56,19 @@
 | 第四轮：无头断言更新 | macOS，`tests/welcome_page_test.c` 8b 段改为断言删项不渲染＋字号整数档（默认落 14） | 通过 | PASS：需要重新启动／针对红–绿色觉缺陷调整颜色／运作方式／重启说明行均不再渲染，"14" 出现，其余节文本与几何断言不回退 |
 | 第四轮：字号引擎回归 | `workspace_tabs_test`（钳位 -3..11 与 15/13 缩放值）、`ui_settings_test`（v4/JSON 越界样例改 12）、`dialog_layout_test`（zoom 0/5 两档布局） | 通过 | 三项均 PASS；`ui_settings_test` 在 line 396 的失败为 0099/0101/0103 记录的基线既有问题，改动前后同点位、无劣化 |
 | 第四轮：中英实拍复核 | macOS 实机启动 build/fangcun（隔离 HOME 副本目录），合成鼠标点击切页＋`screencapture` 区域截图（屏幕录制授权已恢复） | 通过 | 中文版与英文版自定义页均确认：语言行无重启提示、无红绿色觉缺陷块、IDE 字体下拉显示整数 14；页面其余结构与 IDEA 参考一致 |
+| 第五轮：贴边与居中无头断言 | macOS，`tests/welcome_page_test.c` 8b 段新增断言后重跑 | 通过 | PASS：`welcome-customize` 列 x≈276 且右缘 ≥1099（贴窗口右缘）、主题/语言/IDE 字体标签中心 y 与对应下拉框差 ≤2px、IDE 字体标签高 <31（单行不折行） |
+| 第五轮：回归 | `i18n_test`（444 键）、`panel_close_id_test`、`dialog_layout_test`、`startup_last_project_test`、`workspace_context_menu_test`、`workspace_tabs_test`、`ui_settings_test`（全新 HOME 与工作目录复跑） | 通过 | 前六项均 PASS；`ui_settings_test` 仍在 line 396 基线既有失败点停止，无劣化 |
+| 第五轮：中英实拍＋滚动条复核 | macOS 实机启动 build/fangcun，合成点击切自定义页、`screencapture` 截图；再发滚轮事件使滚动条显现后复拍 | 通过 | 中英两版标签/复选框/齿轮/(?) 均与下拉框同行垂直居中，"IDE 字体:"单行；滚动条滑块贴窗口右缘（距边约 3–9px，此前内缩约 35px）；截图后已恢复 zh-CN 配置并关闭实例 |
 
 ## 产物清单
 
 | 文件 | 用途 | 状态 |
 | --- | --- | --- |
-| `src/main.c` | 欢迎页重绘（导航列/空态/占位页）、`app_ui.welcome_nav`、启动窗口几何；第三轮新增 `draw_welcome_customize` 内嵌设置页与 `cs_heading`，导航项"自定义"改为切页；第四轮字号引擎改 1pt 档并按用户裁定删两处渲染 | 已验证（macOS，无头断言＋实拍） |
+| `src/main.c` | 欢迎页重绘（导航列/空态/占位页）、`app_ui.welcome_nav`、启动窗口几何；第三轮新增 `draw_welcome_customize` 内嵌设置页与 `cs_heading`，导航项"自定义"改为切页；第四轮字号引擎改 1pt 档并按用户裁定删两处渲染；第五轮自定义列移出 pad=32 内容列贴边滚动、标签盒去固定高实现行内垂直居中 | 已验证（macOS，无头断言＋实拍） |
 | `src/ui_settings.c` / `src/ui_settings.h` | 第四轮：textZoom 读写与迁移校验范围 -3..5 → -3..11（1pt 档） | 已验证 |
 | `src/i18n_keys.inl` / `src/i18n_en.c` | 标题与说明改写、导航与占位新键；第三轮追加 `UI_CS_*` 自定义页 19 键（末尾追加；第四轮删除渲染的四个键按约定保留） | 已验证 |
 | `Makefile` | 注入 `FC_VERSION_STRING` | 已验证 |
-| `tests/welcome_page_test.c` | 新欢迎页几何与交互断言；第三轮第 8/8b 段覆盖自定义页全节文本、控件尺寸与链接行为；第四轮改为断言删项不渲染与整数字号档 | 已验证（macOS） |
+| `tests/welcome_page_test.c` | 新欢迎页几何与交互断言；第三轮第 8/8b 段覆盖自定义页全节文本、控件尺寸与链接行为；第四轮改为断言删项不渲染与整数字号档；第五轮新增滚动列贴右缘与标签垂直居中断言 | 已验证（macOS） |
 | `tests/workspace_tabs_test.c` / `tests/ui_settings_test.c` | 第四轮随 1pt 档更新钳位、缩放值与越界样例断言 | 已验证（macOS） |
 | `third_party/cui/cui.h` / `third_party/cui/cui.c` | Fangcun patch：主题新增 `nav_h`/`nav_pad`，`cui_nav_item_ex` 行高与缩进改读主题字段（默认值不变） | 已验证（macOS，欢迎页与其余界面回归通过） |
 
