@@ -2517,6 +2517,13 @@ static void open_options(app_state *a) {
     a->dlg.open[FC_DIALOG_OPTIONS] = true;
 }
 
+static app_state state;
+static cui_app *app;
+
+static void toggle_project_panel(app_state *a);
+static void toggle_git_panel(app_state *a);
+static void toggle_git_log(app_state *a);
+
 static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    switch (action) {
     case FC_ACTION_NEW_C: open_new_page(a, 0); break;
     case FC_ACTION_NEW_CPP: open_new_page(a, 1); break;
@@ -2526,15 +2533,45 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
         if (current(a)) save_file(a);
         else message_text(a, UI_NO_FILE);
         break;
+    case FC_ACTION_SAVE_ALL:
+        if (save_all(a)) message_text(a, UI_ALL_SAVED);
+        break;
+    case FC_ACTION_RELOAD: request_reload(a); break;
     case FC_ACTION_CLOSE_TAB: request_close(a, a->session.active); break;
+    case FC_ACTION_CLOSE_ALL: request_close_all(a); break;
+    case FC_ACTION_CLOSE_FOLDER: request_close_folder(a); break;
     case FC_ACTION_COMPILE: compile_action(a); break;
     case FC_ACTION_BUILD_RUN: build_run_action(a); break;
+    case FC_ACTION_SHOW_OUTPUT: a->ui.bottom_visible = true; break;
+    case FC_ACTION_HIDE_OUTPUT: a->ui.bottom_visible = false; break;
     case FC_ACTION_TOGGLE_OUTPUT: a->ui.bottom_visible = !a->ui.bottom_visible; break;
     case FC_ACTION_ZOOM_IN: set_text_zoom(a, ui, a->ui.text_zoom_step + 1); break;
     case FC_ACTION_ZOOM_OUT: set_text_zoom(a, ui, a->ui.text_zoom_step - 1); break;
     case FC_ACTION_ZOOM_RESET: set_text_zoom(a, ui, 0); break;
     case FC_ACTION_TAB_NEXT: switch_tab(a, 1); break;
     case FC_ACTION_TAB_PREV: switch_tab(a, -1); break;
+    case FC_ACTION_TOGGLE_WELCOME: a->ui.welcome_page = !a->ui.welcome_page; break;
+    case FC_ACTION_TOGGLE_PROJECT_PANEL: toggle_project_panel(a); break;
+    case FC_ACTION_TOGGLE_SOFT_WRAP: a->ui.wrap_view = wrap_active(a) ? 0 : 1; break;
+    case FC_ACTION_TOGGLE_MD_PREVIEW: {
+        editor_tab *tab = current(a);
+        if (tab && tab->doc.language == FC_MD) set_md_preview(a, tab, !tab->md_preview);
+    } break;
+    case FC_ACTION_OPTIONS: open_options(a); break;
+    case FC_ACTION_ABOUT:
+        a->dlg.open[FC_DIALOG_ABOUT] = true;
+        a->dlg.about_clicks = 0;
+        break;
+    case FC_ACTION_EXIT:
+        if (dirty_tabs(a)) a->session.confirm_exit = true;
+        else cui_app_quit(app);
+        break;
+    case FC_ACTION_GIT_PANEL: toggle_git_panel(a); break;
+    case FC_ACTION_GIT_LOG: toggle_git_log(a); break;
+    case FC_ACTION_GIT_INIT: a->dlg.open[FC_DIALOG_GIT_INIT] = true; break;
+    case FC_ACTION_GIT_STAGE_ALL: git_stage_all(a); break;
+    case FC_ACTION_GIT_PUSH: git_push(a); break;
+    case FC_ACTION_GIT_PULL: git_pull(a); break;
     case FC_ACTION_NONE: break;
     }
 }
@@ -4162,365 +4199,119 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
     }
 }
 
-static app_state state;
-static cui_app *app;
+/* === P3：draw_frame 分层外提 ===
+   以下各段从 draw_frame 体内原样搬移：绘制调用顺序与 CUI 作用域相对关系
+   保持不变（0077 约束），段内仍直接引用全局 state/app/welcome_choice。
+   菜单与工具条的动作已在统一改造中全部走 perform_action 单路径。 */
 
-static void draw_frame(cui_ctx *ui, void *user);
+typedef struct {
+    char hint_new[32], hint_open[32], hint_open_folder[32], hint_save[32],
+         hint_close[32], hint_output[32], hint_zoom_in[32], hint_zoom_out[32],
+         hint_zoom_reset[32];
+} fc_action_hints;
 
-/* Compute a default window size that fits the primary screen: 80% of the
-   screen, capped at max_w x max_h, with a minimum of min_w x min_h.
-   The window is centered both horizontally and vertically.
-   On Windows, placement coordinates are in physical pixels and
-   cui_app_desc size is in logical points; on macOS both are in points. */
-static void compute_window_geometry(cui_window_placement *pl,
-                                   int max_w, int max_h, int min_w, int min_h) {
-    int screen_w = 1920, screen_h = 1080;
-    float scale = 1.0f;
-
-#if defined(_WIN32)
-    SetProcessDPIAware();
-    screen_w = GetSystemMetrics(SM_CXSCREEN);
-    screen_h = GetSystemMetrics(SM_CYSCREEN);
-    HDC dc = GetDC(NULL);
-    int dpi = GetDeviceCaps(dc, LOGPIXELSX);
-    ReleaseDC(NULL, dc);
-    if (dpi > 0) scale = (float)dpi / 96.0f;
-#elif defined(__APPLE__)
-    CGDirectDisplayID display = CGMainDisplayID();
-    CGRect bounds = CGDisplayBounds(display);
-    screen_w = (int)bounds.size.width;
-    screen_h = (int)bounds.size.height;
-#endif
-
-    int win_w = (int)(screen_w / scale * 0.8f);
-    int win_h = (int)(screen_h / scale * 0.8f);
-    if (win_w > max_w) win_w = max_w;
-    if (win_h > max_h) win_h = max_h;
-    if (win_w < min_w) win_w = min_w;
-    if (win_h < min_h) win_h = min_h;
-
-    pl->width = win_w;
-    pl->height = win_h;
-    pl->state = CUI_WINDOW_NORMAL;
-    pl->has_position = true;
-
-#if defined(_WIN32)
-    pl->x = (int)((screen_w - win_w * scale) / 2.0f);
-    pl->y = (int)((screen_h - win_h * scale) / 2.0f);
-#else
-    pl->x = (screen_w - win_w) / 2;
-    pl->y = (screen_h - win_h) / 2;
-#endif
+static void build_action_hints(fc_action_hints *h) {
+    const char *primary = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
+    snprintf(h->hint_new, sizeof h->hint_new, "%s N", primary);
+    snprintf(h->hint_open, sizeof h->hint_open, "%s O", primary);
+    snprintf(h->hint_open_folder, sizeof h->hint_open_folder, "%s Shift O", primary);
+    snprintf(h->hint_save, sizeof h->hint_save, "%s S", primary);
+    snprintf(h->hint_close, sizeof h->hint_close, "%s W", primary);
+    snprintf(h->hint_output, sizeof h->hint_output, "%s J", primary);
+    snprintf(h->hint_zoom_in, sizeof h->hint_zoom_in, "%s =", primary);
+    snprintf(h->hint_zoom_out, sizeof h->hint_zoom_out, "%s -", primary);
+    snprintf(h->hint_zoom_reset, sizeof h->hint_zoom_reset, "%s 0", primary);
 }
 
-static int fangcun_main(void) {
-    state.session.active = -1;
-    state.session.pending_close = -1;
-    state.ui.sidebar_ratio = 0.22f;
-    state.ui.bottom_ratio = 0.68f; /* content-v split: fraction of the top pane */
-    state.ui.agent_ratio = 0.70f; /* editor:agent split; ratio is the editor pane's share */
-    state.ui.agent_panel_visible = true;
-    state.ui.project_panel_visible = true;
-    state.ui.git_panel_visible = false;
-    state.ui.bottom_visible = false;
-    state.ui.bottom_tab = 0;
-    state.session.last_message_key = UI_TEXT_COUNT;
-    state.prefs.preferences = ui_default_settings();
-    state.prefs.preferences_ready = ui_settings_path(state.prefs.preferences_path, sizeof state.prefs.preferences_path);
-    if (state.prefs.preferences_ready)
-        state.prefs.preferences_ready = ui_load_settings_migrating(state.prefs.preferences_path, &state.prefs.preferences);
-    {   /* 语言激活链：偏好 code → 系统 locale → 内置默认 */
-        const fc_bundle *lb = fc_bundle_find(state.prefs.preferences.lang_code);
-        if (!lb) {
-            char os_code[32];
-            lb = fc_bundle_find(fc_locale_default_code(os_code, sizeof os_code));
-        }
-        if (!lb) lb = fc_bundle_builtin(0);
-        fc_bundle_activate(lb);
-    }
-    /* Diagnostic log: developer mode setting plus environment overrides. */
-    log_apply(&state);
-    FC_LOGI("app", "start");
-    welcome_refresh_branches(&state);
-    if (!state.prefs.preferences.cc_path[0] && !state.prefs.preferences.cxx_path[0] &&
-        !state.prefs.preferences.cmake_path[0])
-        rescan_toolchains(&state);
-    state.ui.text_zoom_step = state.prefs.preferences.text_zoom;
-    state.agent.agent_model_sel = state.prefs.preferences.default_model;
-    state.ui.wrap_view = -1;   /* the View-menu toggle starts by following settings */
-    /* Test hook: a screenshot run can force a page/kind for visual smoke. */
-    if (getenv("FC_SMOKE_PAGE")) {
-        switch (getenv("FC_SMOKE_PAGE")[0]) {
-        case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
-        case 'o': state.dlg.open[FC_DIALOG_OPTIONS] = true;
-                  state.dlg.options_page = atoi(getenv("FC_SMOKE_PAGE") + 1); break;
-        case 'c': state.dlg.open[FC_DIALOG_CLONE] = true;
-                  snprintf(state.dlg.clone_url, sizeof state.dlg.clone_url, "%s",
-                           getenv("FC_SMOKE_PAGE") + 1); break;
-        case 'f': open_path(&state, getenv("FC_SMOKE_PAGE") + 1); break;
-        }
-    }
+static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
 
-    /* === Welcome phase: separate small window, no menu bar ===
-       The user picks an action (new file, open file/folder, recent project);
-       the welcome window closes and the main IDE opens with the result.
-       Screenshot smoke runs skip it and open a folder straight into the IDE. */
-    if (getenv("FC_SMOKE_WORKSPACE")) {
-        open_workspace(&state, getenv("FC_SMOKE_WORKSPACE"));
-        if (state.git.git_state.is_repo) {
-            state.ui.git_panel_visible = true;
-            show_bottom(&state, 2);
-        }
-        if (getenv("FC_SMOKE_CLOSE_FOLDER")) close_folder(&state);
-    } else if (startup_open_last_project(&state)) {
-        /* 设置允许且上次项目仍存在：跳过欢迎窗口，直接进入主界面。 */
-        state.ui.welcome_page = false;
-    } else {
-        cui_window_placement wpl;
-        compute_window_geometry(&wpl, 960, 640, 640, 420);
-        cui_app *wapp = cui_app_create(&(cui_app_desc){
-            .title = fc_brand_title(),
-            .placement = &wpl,
-            .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
-            .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-        if (!wapp) { FC_LOGE("app", "welcome window create failed"); return 1; }
-        if (fc_font_setup(cui_app_ui(wapp)) == FC_FONT_MISSING) {
-            cui_app_destroy(wapp);
-            return 1;
-        }
-        apply_text_scale(&state, cui_app_ui(wapp));
-        fc_editor_font_apply(cui_app_ui(wapp), state.prefs.preferences.font_family);
-        state.ui.welcome_page = true;
-        cui_app_set_frame_callback(wapp, draw_frame, NULL);
-        FC_LOGI("app", "welcome window ready");
-        while (cui_app_frame(wapp)) {
-            draw_frame(cui_app_ui(wapp), NULL);
-            if (welcome_choice >= 0) break;
-        }
-        FC_LOGI("app", "welcome loop end choice=%d", welcome_choice);
-        cui_app_destroy(wapp);
-        state.ui.welcome_page = false;
-        if (welcome_choice < 0) return 0; /* user closed without choosing */
-    }
-
-    /* === Main phase: the full IDE window === */
-    cui_window_placement placement;
-    compute_window_geometry(&placement, 1200, 780, 800, 500);
-
-    app = cui_app_create(&(cui_app_desc){
-        .title = fc_brand_title(),
-        .placement = &placement,
-        .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
-        .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-    if (!app) { FC_LOGE("app", "main window create failed"); return 1; }
-    if (fc_font_setup(cui_app_ui(app)) == FC_FONT_MISSING) {
-        fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
-        cui_app_destroy(app);
-        for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-        return 1;
-    }
-    apply_text_scale(&state, cui_app_ui(app));
-    fc_editor_font_apply(cui_app_ui(app), state.prefs.preferences.font_family);
-    fc_shortcut_attach(cui_app_ui(app), &state.session.shortcuts);
-    cui_app_set_frame_callback(app, draw_frame, NULL);
-
-    for (;;) {
-        if (!cui_app_frame(app)) {
-            if (getenv("CUI_SCREENSHOT") || !handle_window_close(&state)) break;
-            /* Hide the old window before creating the new one, so there
-               is no black gap between destroy and create. */
-#if defined(_WIN32)
-            void *old_hwnd = cui_app_native_window(app);
-            if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
-#endif
-            cui_app *new_app = cui_app_create(&(cui_app_desc){
-                .title = fc_brand_title(),
-                .placement = &placement,
-                .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
-                .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
-            if (!new_app) {
-                fprintf(stderr, "Fangcun: could not reopen window with unsaved files\n");
-                for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-                return 1;
-            }
-            if (fc_font_setup(cui_app_ui(new_app)) == FC_FONT_MISSING) {
-                fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
-                cui_app_destroy(new_app);
-                for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-                return 1;
-            }
-            apply_text_scale(&state, cui_app_ui(new_app));
-            fc_editor_font_apply(cui_app_ui(new_app), state.prefs.preferences.font_family);
-            fc_shortcut_attach(cui_app_ui(new_app), &state.session.shortcuts);
-            cui_app_set_frame_callback(new_app, draw_frame, NULL);
-            cui_app_destroy(app);
-            app = new_app;
-            continue;
-        }
-        draw_frame(cui_app_ui(app), NULL);
-        continue;
-    }
-    ws_persist(&state);
-    for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
-    fc_agent_destroy(state.agent.agent);
-    state.agent.agent = NULL;
-    fc_agent_store_close(state.agent.agent_store);
-    state.agent.agent_store = NULL;
-    cui_app_destroy(app);
-    return 0;
-}
-
-#if defined(_WIN32)
-/* 闪退取证：把未处理异常的异常码与故障地址（相对模块基址的 RVA）写进日志，
-   可在构建机上用 llvm-addr2line 对同一次构建的 fangcun.exe 还原到函数行。 */
-static LONG WINAPI fc_exception_filter(EXCEPTION_POINTERS *info) {
-    DWORD code = info->ExceptionRecord->ExceptionCode;
-    void *addr = info->ExceptionRecord->ExceptionAddress;
-    unsigned long rva = 0;
-    MEMORY_BASIC_INFORMATION mbi;
-    if (VirtualQuery(addr, &mbi, sizeof mbi))
-        rva = (unsigned long)((size_t)addr - (size_t)mbi.AllocationBase);
-    FC_LOGE("crash", "exception code=0x%08lx fault=+0x%lx", (unsigned long)code, rva);
-    /* 栈溢出场景下 EXCEPTION_EXECUTE_HANDLER 的展开会二次故障、进程滞留不退；
-       记完日志直接 ExitProcess，保证不产生僵尸进程。 */
-    ExitProcess(code);
-    return EXCEPTION_EXECUTE_HANDLER; /* 不可达 */
-}
-#endif
-
-int main(void) {
-#if defined(_WIN32)
-    SetUnhandledExceptionFilter(fc_exception_filter);
-#endif
-    int rc = fangcun_main();
-    FC_LOGI("app", "exit rc=%d", rc);
-    fc_log_close();
-    return rc;
-}
-
-/* Also runs from inside the backend's modal resize loop (cui_app_set_frame_callback):
-   while the main loop is blocked there, CUI re-runs this frame with the new viewport
-   instead of replaying stale draw data, so the picture follows the window being dragged. */
-
-static void draw_frame(cui_ctx *ui, void *user) {
-    (void)user;
-        /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
-        job_pump(&state);
-        /* F5, like the menu/toolbar, is available even while the editor has focus.
-           CUI's own find/copy/undo bindings are untouched. */
-        const char *primary = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
-        char hint_new[32], hint_open[32], hint_open_folder[32];
-        char hint_save[32], hint_close[32], hint_output[32], hint_zoom_in[32], hint_zoom_out[32], hint_zoom_reset[32];
-        snprintf(hint_new, sizeof hint_new, "%s N", primary);
-        snprintf(hint_open, sizeof hint_open, "%s O", primary);
-        snprintf(hint_open_folder, sizeof hint_open_folder, "%s Shift O", primary);
-        snprintf(hint_save, sizeof hint_save, "%s S", primary);
-        snprintf(hint_close, sizeof hint_close, "%s W", primary);
-        snprintf(hint_output, sizeof hint_output, "%s J", primary);
-        snprintf(hint_zoom_in, sizeof hint_zoom_in, "%s =", primary);
-        snprintf(hint_zoom_out, sizeof hint_zoom_out, "%s -", primary);
-        snprintf(hint_zoom_reset, sizeof hint_zoom_reset, "%s 0", primary);
-        fc_action shortcut = fc_shortcut_poll(&state.session.shortcuts,
-                                               state.session.confirm_close || state.session.confirm_exit ||
-                                               state.dlg.confirm_close_all || state.dlg.confirm_close_folder ||
-                                               state.dlg.confirm_ws_switch || state.dlg.disk_conflict ||
-                                               state.dlg.confirm_reload ||
-                                               state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
-                                               state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
-                                               state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
-        if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
-        if (!state.ui.welcome_page) {
         cui_menu_bar(ui, "menubar") {
             cui_menu_bar_menu(ui, T(&state, UI_FILE)) {
-                if (cui_menu_item(ui, T(&state, UI_NEW), .shortcut = hint_new)) open_new_page(&state, 0);
+                if (cui_menu_item(ui, T(&state, UI_NEW), .shortcut = h->hint_new)) perform_action(&state, ui, FC_ACTION_NEW_C);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_OPEN_FILE), .shortcut = hint_open)) open_file(&state);
-                if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER), .shortcut = hint_open_folder)) open_folder(&state);
+                if (cui_menu_item(ui, T(&state, UI_OPEN_FILE), .shortcut = h->hint_open)) perform_action(&state, ui, FC_ACTION_OPEN_FILE);
+                if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER), .shortcut = h->hint_open_folder)) perform_action(&state, ui, FC_ACTION_OPEN_FOLDER);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = hint_save)) save_file(&state);
+                if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = h->hint_save)) perform_action(&state, ui, FC_ACTION_SAVE);
                 if (cui_menu_item(ui, T(&state, UI_SAVE_ALL_MENU)))
-                    if (save_all(&state)) message_text(&state, UI_ALL_SAVED);
+                    perform_action(&state, ui, FC_ACTION_SAVE_ALL);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_RELOAD_FROM_DISK),
                                   .disabled = !current(&state) ||
                                               !current(&state)->doc.has_path))
-                    request_reload(&state);
+                    perform_action(&state, ui, FC_ACTION_RELOAD);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.session.active);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) request_close_all(&state);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = h->hint_close)) perform_action(&state, ui, FC_ACTION_CLOSE_TAB);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) perform_action(&state, ui, FC_ACTION_CLOSE_ALL);
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_FOLDER),
-                                  .disabled = !state.session.workspace[0])) request_close_folder(&state);
+                                  .disabled = !state.session.workspace[0])) perform_action(&state, ui, FC_ACTION_CLOSE_FOLDER);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_EXIT))) {
-                    if (dirty_tabs(&state)) state.session.confirm_exit = true;
-                    else cui_app_quit(app);
-                }
+                if (cui_menu_item(ui, T(&state, UI_EXIT)))
+                    perform_action(&state, ui, FC_ACTION_EXIT);
             }
             cui_menu_bar_menu(ui, T(&state, UI_EXECUTE_MENU)) {
                 if (cui_menu_item(ui, T(&state, UI_COMPILE), .shortcut = "F9",
                                   .disabled = !state.session.project_mode && !current(&state)))
-                    compile_action(&state);
+                    perform_action(&state, ui, FC_ACTION_COMPILE);
                 if (cui_menu_item(ui, T(&state, state.session.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
-                                  .shortcut = "F5")) build_run_action(&state);
+                                  .shortcut = "F5")) perform_action(&state, ui, FC_ACTION_BUILD_RUN);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) state.ui.bottom_visible = true;
-                if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) state.ui.bottom_visible = false;
+                if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) perform_action(&state, ui, FC_ACTION_SHOW_OUTPUT);
+                if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) perform_action(&state, ui, FC_ACTION_HIDE_OUTPUT);
             }
             cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
                 if (cui_menu_item(ui, T(&state, UI_WELCOME_PAGE)))
-                    state.ui.welcome_page = !state.ui.welcome_page;
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_WELCOME);
                 if (cui_menu_item(ui, T(&state, state.ui.project_panel_visible ?
                                              UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL)))
-                    toggle_project_panel(&state);
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = hint_zoom_in,
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
                                  .disabled = state.ui.text_zoom_step >= 5))
-                    set_text_zoom(&state, ui, state.ui.text_zoom_step + 1);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = hint_zoom_out,
+                    perform_action(&state, ui, FC_ACTION_ZOOM_IN);
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
                                  .disabled = state.ui.text_zoom_step <= -3))
-                    set_text_zoom(&state, ui, state.ui.text_zoom_step - 1);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = hint_zoom_reset))
-                    set_text_zoom(&state, ui, 0);
+                    perform_action(&state, ui, FC_ACTION_ZOOM_OUT);
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = h->hint_zoom_reset))
+                    perform_action(&state, ui, FC_ACTION_ZOOM_RESET);
                 cui_menu_separator(ui);
                 /* OpenIDEA: soft wrap toggles here without persisting the choice */
                 if (cui_menu_item(ui, T(&state, UI_SOFT_WRAP_LABEL), .checked = wrap_active(&state) != 0))
-                    state.ui.wrap_view = wrap_active(&state) ? 0 : 1;
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_SOFT_WRAP);
                 editor_tab *menu_tab = current(&state);
                 if (menu_tab && menu_tab->doc.language == FC_MD &&
                     cui_menu_item(ui, T(&state, UI_MD_PREVIEW),
                                   .checked = menu_tab->md_preview))
-                    set_md_preview(&state, menu_tab, !menu_tab->md_preview);
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_MD_PREVIEW);
             }
             cui_menu_bar_menu(ui, T(&state, UI_WINDOW_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) switch_tab(&state, 1);
-                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl PageUp")) switch_tab(&state, -1);
+                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) perform_action(&state, ui, FC_ACTION_TAB_NEXT);
+                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl PageUp")) perform_action(&state, ui, FC_ACTION_TAB_PREV);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = hint_close)) request_close(&state, state.session.active);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) request_close_all(&state);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = h->hint_close)) perform_action(&state, ui, FC_ACTION_CLOSE_TAB);
+                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) perform_action(&state, ui, FC_ACTION_CLOSE_ALL);
             }
             cui_menu_bar_menu(ui, T(&state, UI_TOOLS_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_OPTIONS))) open_options(&state);
+                if (cui_menu_item(ui, T(&state, UI_OPTIONS))) perform_action(&state, ui, FC_ACTION_OPTIONS);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_PANEL), .disabled = !state.git.git_state.is_repo))
-                    toggle_git_panel(&state);
+                    perform_action(&state, ui, FC_ACTION_GIT_PANEL);
                 if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git.git_state.is_repo,
                                   .checked = state.ui.bottom_visible && state.ui.bottom_tab == 2))
-                    toggle_git_log(&state);
+                    perform_action(&state, ui, FC_ACTION_GIT_LOG);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_INIT_REPO), .disabled = state.git.git_state.is_repo))
-                    state.dlg.open[FC_DIALOG_GIT_INIT] = true;
+                    perform_action(&state, ui, FC_ACTION_GIT_INIT);
                 if (cui_menu_item(ui, T(&state, UI_GIT_STAGE_ALL), .disabled = !state.git.git_state.is_repo || !state.git.git_state.file_count))
-                    git_stage_all(&state);
+                    perform_action(&state, ui, FC_ACTION_GIT_STAGE_ALL);
                 if (cui_menu_item(ui, T(&state, UI_GIT_PUSH), .disabled = !state.git.git_state.is_repo))
-                    git_push(&state);
+                    perform_action(&state, ui, FC_ACTION_GIT_PUSH);
                 if (cui_menu_item(ui, T(&state, UI_GIT_PULL), .disabled = !state.git.git_state.is_repo))
-                    git_pull(&state);
+                    perform_action(&state, ui, FC_ACTION_GIT_PULL);
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
-                if (cui_menu_item(ui, T(&state, UI_ABOUT))) {
-                    state.dlg.open[FC_DIALOG_ABOUT] = true;
-                    state.dlg.about_clicks = 0;
-                }
+                if (cui_menu_item(ui, T(&state, UI_ABOUT)))
+                    perform_action(&state, ui, FC_ACTION_ABOUT);
                 if (state.prefs.preferences.dev_mode) {
                     cui_menu_separator(ui);
                     cui_menu_item(ui, T(&state, UI_LOG_LEVEL), .disabled = true);
@@ -4543,82 +4334,45 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+}
+
+static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
         cui_toolbar(ui, "toolbar", .style = CUI_TOOLBAR_PLAIN) {
             cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_PLUS, .tooltip = T(&state, UI_NEW), .shortcut = hint_new))
-                    open_new_page(&state, 0);
-                if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = T(&state, UI_OPEN_FILE), .shortcut = hint_open)) open_file(&state);
-                if (cui_toolbar_button(ui, CUI_ICON_FOLDER, .tooltip = T(&state, UI_OPEN_FOLDER), .shortcut = hint_open_folder)) open_folder(&state);
-                if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = T(&state, UI_SAVE), .shortcut = hint_save,
-                                       .disabled = !current(&state))) save_file(&state);
+                if (cui_toolbar_button(ui, CUI_ICON_PLUS, .tooltip = T(&state, UI_NEW), .shortcut = h->hint_new))
+                    perform_action(&state, ui, FC_ACTION_NEW_C);
+                if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = T(&state, UI_OPEN_FILE), .shortcut = h->hint_open)) perform_action(&state, ui, FC_ACTION_OPEN_FILE);
+                if (cui_toolbar_button(ui, CUI_ICON_FOLDER, .tooltip = T(&state, UI_OPEN_FOLDER), .shortcut = h->hint_open_folder)) perform_action(&state, ui, FC_ACTION_OPEN_FOLDER);
+                if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = T(&state, UI_SAVE), .shortcut = h->hint_save,
+                                       .disabled = !current(&state))) perform_action(&state, ui, FC_ACTION_SAVE);
             }
             cui_toolbar_group(ui) {
                 if (cui_toolbar_button(ui, CUI_ICON_CHECK,
                                        .tooltip = T(&state, UI_COMPILE), .shortcut = "F9",
                                        .disabled = !state.session.project_mode && !current(&state)))
-                    compile_action(&state);
+                    perform_action(&state, ui, FC_ACTION_COMPILE);
                 if (cui_toolbar_button(ui, CUI_ICON_PLAY,
                                        .tooltip = T(&state, state.session.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
                                        .shortcut = "F5",
                                        .disabled = !state.session.project_mode && !current(&state)))
-                    build_run_action(&state);
-                cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = hint_output,
+                    perform_action(&state, ui, FC_ACTION_BUILD_RUN);
+                cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = h->hint_output,
                                    .toggle = &state.ui.bottom_visible);
             }
             cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = T(&state, UI_ZOOM_OUT), .shortcut = hint_zoom_out,
+                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
                                        .disabled = state.ui.text_zoom_step <= -3))
-                    set_text_zoom(&state, ui, state.ui.text_zoom_step - 1);
-                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = T(&state, UI_ZOOM_IN), .shortcut = hint_zoom_in,
+                    perform_action(&state, ui, FC_ACTION_ZOOM_OUT);
+                if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
                                        .disabled = state.ui.text_zoom_step >= 5))
-                    set_text_zoom(&state, ui, state.ui.text_zoom_step + 1);
-                if (cui_toolbar_button(ui, CUI_ICON_TYPE, .tooltip = T(&state, UI_ZOOM_RESET), .shortcut = hint_zoom_reset))
-                    set_text_zoom(&state, ui, 0);
+                    perform_action(&state, ui, FC_ACTION_ZOOM_IN);
+                if (cui_toolbar_button(ui, CUI_ICON_TYPE, .tooltip = T(&state, UI_ZOOM_RESET), .shortcut = h->hint_zoom_reset))
+                    perform_action(&state, ui, FC_ACTION_ZOOM_RESET);
             }
         }
-        }
+}
 
-        if (state.ui.welcome_page) {
-            draw_welcome_page(ui, &state);
-        } else {
-        cui_row(ui, .id = "main-area", .width = CUI_FILL, .height = CUI_FILL,
-                .gap = 0, .align = CUI_ALIGN_STRETCH) {
-            draw_project_entry(ui, &state);
-            cui_column(ui, .id = "content-area", .gap = 0,
-                       .width = CUI_FILL, .height = CUI_FILL) {
-                /* Snapshot before building the layout stack: a rail button click may
-                   change panel state while its split is still open. */
-                bool show_bottom_panel = state.ui.bottom_visible;
-                bool git_in_left_slot = state.ui.git_panel_visible && state.git.git_state.is_repo;
-                bool show_left_panel = git_in_left_slot || state.ui.project_panel_visible;
-                bool show_agent = state.ui.agent_panel_visible;
-                if (show_bottom_panel) {
-                    /* IDEA-style vertical split: the three-pane workspace above, the
-                       bottom tool window spanning the content width below. */
-                    cui_split_begin(ui, "content-v", &state.ui.bottom_ratio,
-                                    &(cui_split_opts){ .vertical = true, .min_first = 120,
-                                                      .min_second = 140,
-                                                      .width = CUI_FILL, .height = CUI_FILL });
-                }
-                cui_row(ui, .id = "workspace-layout", .width = CUI_FILL, .height = CUI_FILL,
-                        .gap = 0, .align = CUI_ALIGN_STRETCH) {
-                    if (show_left_panel) {
-                        cui_split_begin(ui, "main", &state.ui.sidebar_ratio,
-                                        &(cui_split_opts){ .min_first = 190, .min_second = 440,
-                                                          .width = CUI_FILL, .height = CUI_FILL });
-                        if (git_in_left_slot) draw_git_changes_panel(ui, &state);
-                        else draw_project_panel(ui, &state);
-                        cui_split_next(ui);
-                    }
-                    if (show_agent) {
-                        /* Right-docked chat pane: the editor column is pane one,
-                           the Agent panel pane two of a horizontal split. */
-                        cui_split_begin(ui, "agent", &state.ui.agent_ratio,
-                                        &(cui_split_opts){ .min_first = 380, .min_second = 280,
-                                                          .width = CUI_FILL, .height = CUI_FILL });
-                    }
-            cui_column(ui, .id = "editor-workspace", .gap = 0,
-                       .width = CUI_FILL, .height = CUI_FILL) {
+static void draw_editor_tab_bar(cui_ctx *ui) {
                 /* 0078：无标签时不建标签条行，空态提示区直接顶到工具条下方；
                    有标签时 flush_top 去掉条容器 4pt 顶距。 */
                 if (state.session.count > 0)
@@ -4659,9 +4413,51 @@ static void draw_frame(cui_ctx *ui, void *user) {
                         if (cui_icon_button(ui, CUI_ICON_EYE,
                                             .selected = active_tab->md_preview,
                                             .tooltip = T(&state, UI_MD_PREVIEW)))
-                            set_md_preview(&state, active_tab, !active_tab->md_preview);
+                            perform_action(&state, ui, FC_ACTION_TOGGLE_MD_PREVIEW);
                     }
                 }
+}
+
+static void draw_main_layout(cui_ctx *ui) {
+        cui_row(ui, .id = "main-area", .width = CUI_FILL, .height = CUI_FILL,
+                .gap = 0, .align = CUI_ALIGN_STRETCH) {
+            draw_project_entry(ui, &state);
+            cui_column(ui, .id = "content-area", .gap = 0,
+                       .width = CUI_FILL, .height = CUI_FILL) {
+                /* Snapshot before building the layout stack: a rail button click may
+                   change panel state while its split is still open. */
+                bool show_bottom_panel = state.ui.bottom_visible;
+                bool git_in_left_slot = state.ui.git_panel_visible && state.git.git_state.is_repo;
+                bool show_left_panel = git_in_left_slot || state.ui.project_panel_visible;
+                bool show_agent = state.ui.agent_panel_visible;
+                if (show_bottom_panel) {
+                    /* IDEA-style vertical split: the three-pane workspace above, the
+                       bottom tool window spanning the content width below. */
+                    cui_split_begin(ui, "content-v", &state.ui.bottom_ratio,
+                                    &(cui_split_opts){ .vertical = true, .min_first = 120,
+                                                      .min_second = 140,
+                                                      .width = CUI_FILL, .height = CUI_FILL });
+                }
+                cui_row(ui, .id = "workspace-layout", .width = CUI_FILL, .height = CUI_FILL,
+                        .gap = 0, .align = CUI_ALIGN_STRETCH) {
+                    if (show_left_panel) {
+                        cui_split_begin(ui, "main", &state.ui.sidebar_ratio,
+                                        &(cui_split_opts){ .min_first = 190, .min_second = 440,
+                                                          .width = CUI_FILL, .height = CUI_FILL });
+                        if (git_in_left_slot) draw_git_changes_panel(ui, &state);
+                        else draw_project_panel(ui, &state);
+                        cui_split_next(ui);
+                    }
+                    if (show_agent) {
+                        /* Right-docked chat pane: the editor column is pane one,
+                           the Agent panel pane two of a horizontal split. */
+                        cui_split_begin(ui, "agent", &state.ui.agent_ratio,
+                                        &(cui_split_opts){ .min_first = 380, .min_second = 280,
+                                                          .width = CUI_FILL, .height = CUI_FILL });
+                    }
+            cui_column(ui, .id = "editor-workspace", .gap = 0,
+                       .width = CUI_FILL, .height = CUI_FILL) {
+                draw_editor_tab_bar(ui);
                 editor_tab *pane_tab = current(&state);
                 if (pane_tab && pane_tab->doc.language == FC_MD && pane_tab->md_preview) {
                     /* Markdown tabs pair the live editor with a re-rendered
@@ -4692,6 +4488,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
             }
+}
+
+static void draw_status_bar(cui_ctx *ui) {
         /* Full-width status bar: the narrow project stripe above it runs down
            to its top edge, so the left rail stays continuous to the bottom. */
         cui_status_bar(ui, "statusbar") {
@@ -4779,25 +4578,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
             cui_status_bar_spacer(ui);
             if (state.session.message[0]) cui_status_bar_text(ui, state.session.message);
         }
-        }
-        cui_dialog(ui, T(&state, UI_EXIT_TITLE), &state.session.confirm_exit,
-                   .description = T(&state, UI_EXIT_DESC)) {
-            cui_dialog_footer(ui) {
-                if (cui_button(ui, T(&state, UI_CANCEL))) state.session.confirm_exit = false;
-                if (cui_button(ui, T(&state, UI_DISCARD_EXIT), .variant = CUI_BUTTON_DANGER)) {
-                    state.session.exit_approved = true;
-                    state.session.confirm_exit = false;
-                    cui_app_quit(app);
-                }
-                if (cui_button(ui, T(&state, UI_SAVE_ALL_EXIT), .variant = CUI_BUTTON_PRIMARY)) {
-                    if (save_all(&state)) {
-                        state.session.exit_approved = true;
-                        state.session.confirm_exit = false;
-                        cui_app_quit(app);
-                    }
-                }
-            }
-        }
+}
+
+static void draw_clone_dialog(cui_ctx *ui) {
         if (state.dlg.clone_job) {
             int pct = 0;
             char cerr[512] = "";
@@ -4878,17 +4661,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     welcome_start_clone(&state);
             }
         }
-        /* 气泡缩略图点开：CUI 现成的可缩放平移图片查看器。 */
-        cui_dialog(ui, T(&state, UI_AGENT_IMG_VIEW), &state.agent.image_view_open,
-                   .width = 680, .persistent = true) {
-            int iw = 0, ih = 0;
-            cui_texture tex = fc_tex_get(ui, state.agent.image_view_path, &iw, &ih);
-            if (tex)
-                cui_image_viewer_ex(ui, "agent-image-viewer", tex, iw, ih,
-                                    &state.agent.image_view, NULL);
-            else
-                cui_muted(ui, T(&state, UI_AGENT_IMG_BAD));
-        }
+}
+
+static void draw_confirm_dialogs(cui_ctx *ui) {
         cui_dialog(ui, T(&state, UI_CLOSE_TITLE), &state.session.confirm_close,
                    .description = T(&state, UI_CLOSE_DESC)) {
             cui_dialog_footer(ui) {
@@ -5022,26 +4797,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
-        ws_draw_dialogs(ui, &state);
-        /* 模型可用性后台校验：完成帧提交表单或显示失败原因；对话框关闭则丢弃结果 */
-        if (state.dlg.model_check) {
-            char verr[256] = "";
-            int vres = fc_agent_check_poll(state.dlg.model_check, verr, sizeof verr);
-            if (vres) {
-                if (vres == 1) {
-                    if (state.dlg.open[FC_DIALOG_OPTIONS] && state.dlg.dialog_edit_index >= 0)
-                        model_form_commit(&state);
-                } else {
-                    snprintf(state.dlg.dialog_model_err, sizeof state.dlg.dialog_model_err,
-                             "%s", verr);
-                }
-                fc_agent_check_free(state.dlg.model_check);
-                state.dlg.model_check = NULL;
-            } else if (!state.dlg.open[FC_DIALOG_OPTIONS]) {
-                fc_agent_check_free(state.dlg.model_check);
-                state.dlg.model_check = NULL;
-            }
-        }
+}
+
+static void draw_options_dialog(cui_ctx *ui) {
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
         {
@@ -5593,6 +5351,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                 }
             }
         }
+}
+
+static void draw_new_page_dialog(cui_ctx *ui) {
         /* 新建页同样无条件构建；kind 0/1 create untitled tabs, 2/3 run the
            project flow (0002). 计算放正文内，关闭时不做文件系统探测。 */
         cui_dialog(ui, T(&state, UI_NEW_PAGE_TITLE), &state.dlg.open[FC_DIALOG_NEW_PAGE], .width = 720,
@@ -5749,6 +5510,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     create_from_page(&state);
             }
         }
+}
+
+static void draw_git_dialogs(cui_ctx *ui) {
         /* Git init dialog */
         cui_dialog(ui, T(&state, UI_GIT_INIT_REPO), &state.dlg.open[FC_DIALOG_GIT_INIT],
                    .description = T(&state, UI_GIT_NO_REPO)) {
@@ -5775,6 +5539,328 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     git_do_commit(&state);
             }
         }
+}
+
+
+static void draw_frame(cui_ctx *ui, void *user);
+
+/* Compute a default window size that fits the primary screen: 80% of the
+   screen, capped at max_w x max_h, with a minimum of min_w x min_h.
+   The window is centered both horizontally and vertically.
+   On Windows, placement coordinates are in physical pixels and
+   cui_app_desc size is in logical points; on macOS both are in points. */
+static void compute_window_geometry(cui_window_placement *pl,
+                                   int max_w, int max_h, int min_w, int min_h) {
+    int screen_w = 1920, screen_h = 1080;
+    float scale = 1.0f;
+
+#if defined(_WIN32)
+    SetProcessDPIAware();
+    screen_w = GetSystemMetrics(SM_CXSCREEN);
+    screen_h = GetSystemMetrics(SM_CYSCREEN);
+    HDC dc = GetDC(NULL);
+    int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(NULL, dc);
+    if (dpi > 0) scale = (float)dpi / 96.0f;
+#elif defined(__APPLE__)
+    CGDirectDisplayID display = CGMainDisplayID();
+    CGRect bounds = CGDisplayBounds(display);
+    screen_w = (int)bounds.size.width;
+    screen_h = (int)bounds.size.height;
+#endif
+
+    int win_w = (int)(screen_w / scale * 0.8f);
+    int win_h = (int)(screen_h / scale * 0.8f);
+    if (win_w > max_w) win_w = max_w;
+    if (win_h > max_h) win_h = max_h;
+    if (win_w < min_w) win_w = min_w;
+    if (win_h < min_h) win_h = min_h;
+
+    pl->width = win_w;
+    pl->height = win_h;
+    pl->state = CUI_WINDOW_NORMAL;
+    pl->has_position = true;
+
+#if defined(_WIN32)
+    pl->x = (int)((screen_w - win_w * scale) / 2.0f);
+    pl->y = (int)((screen_h - win_h * scale) / 2.0f);
+#else
+    pl->x = (screen_w - win_w) / 2;
+    pl->y = (screen_h - win_h) / 2;
+#endif
+}
+
+static int fangcun_main(void) {
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.ui.sidebar_ratio = 0.22f;
+    state.ui.bottom_ratio = 0.68f; /* content-v split: fraction of the top pane */
+    state.ui.agent_ratio = 0.70f; /* editor:agent split; ratio is the editor pane's share */
+    state.ui.agent_panel_visible = true;
+    state.ui.project_panel_visible = true;
+    state.ui.git_panel_visible = false;
+    state.ui.bottom_visible = false;
+    state.ui.bottom_tab = 0;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    state.prefs.preferences_ready = ui_settings_path(state.prefs.preferences_path, sizeof state.prefs.preferences_path);
+    if (state.prefs.preferences_ready)
+        state.prefs.preferences_ready = ui_load_settings_migrating(state.prefs.preferences_path, &state.prefs.preferences);
+    {   /* 语言激活链：偏好 code → 系统 locale → 内置默认 */
+        const fc_bundle *lb = fc_bundle_find(state.prefs.preferences.lang_code);
+        if (!lb) {
+            char os_code[32];
+            lb = fc_bundle_find(fc_locale_default_code(os_code, sizeof os_code));
+        }
+        if (!lb) lb = fc_bundle_builtin(0);
+        fc_bundle_activate(lb);
+    }
+    /* Diagnostic log: developer mode setting plus environment overrides. */
+    log_apply(&state);
+    FC_LOGI("app", "start");
+    welcome_refresh_branches(&state);
+    if (!state.prefs.preferences.cc_path[0] && !state.prefs.preferences.cxx_path[0] &&
+        !state.prefs.preferences.cmake_path[0])
+        rescan_toolchains(&state);
+    state.ui.text_zoom_step = state.prefs.preferences.text_zoom;
+    state.agent.agent_model_sel = state.prefs.preferences.default_model;
+    state.ui.wrap_view = -1;   /* the View-menu toggle starts by following settings */
+    /* Test hook: a screenshot run can force a page/kind for visual smoke. */
+    if (getenv("FC_SMOKE_PAGE")) {
+        switch (getenv("FC_SMOKE_PAGE")[0]) {
+        case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
+        case 'o': state.dlg.open[FC_DIALOG_OPTIONS] = true;
+                  state.dlg.options_page = atoi(getenv("FC_SMOKE_PAGE") + 1); break;
+        case 'c': state.dlg.open[FC_DIALOG_CLONE] = true;
+                  snprintf(state.dlg.clone_url, sizeof state.dlg.clone_url, "%s",
+                           getenv("FC_SMOKE_PAGE") + 1); break;
+        case 'f': open_path(&state, getenv("FC_SMOKE_PAGE") + 1); break;
+        }
+    }
+
+    /* === Welcome phase: separate small window, no menu bar ===
+       The user picks an action (new file, open file/folder, recent project);
+       the welcome window closes and the main IDE opens with the result.
+       Screenshot smoke runs skip it and open a folder straight into the IDE. */
+    if (getenv("FC_SMOKE_WORKSPACE")) {
+        open_workspace(&state, getenv("FC_SMOKE_WORKSPACE"));
+        if (state.git.git_state.is_repo) {
+            state.ui.git_panel_visible = true;
+            show_bottom(&state, 2);
+        }
+        if (getenv("FC_SMOKE_CLOSE_FOLDER")) close_folder(&state);
+    } else if (startup_open_last_project(&state)) {
+        /* 设置允许且上次项目仍存在：跳过欢迎窗口，直接进入主界面。 */
+        state.ui.welcome_page = false;
+    } else {
+        cui_window_placement wpl;
+        compute_window_geometry(&wpl, 960, 640, 640, 420);
+        cui_app *wapp = cui_app_create(&(cui_app_desc){
+            .title = fc_brand_title(),
+            .placement = &wpl,
+            .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
+            .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
+        if (!wapp) { FC_LOGE("app", "welcome window create failed"); return 1; }
+        if (fc_font_setup(cui_app_ui(wapp)) == FC_FONT_MISSING) {
+            cui_app_destroy(wapp);
+            return 1;
+        }
+        apply_text_scale(&state, cui_app_ui(wapp));
+        fc_editor_font_apply(cui_app_ui(wapp), state.prefs.preferences.font_family);
+        state.ui.welcome_page = true;
+        cui_app_set_frame_callback(wapp, draw_frame, NULL);
+        FC_LOGI("app", "welcome window ready");
+        while (cui_app_frame(wapp)) {
+            draw_frame(cui_app_ui(wapp), NULL);
+            if (welcome_choice >= 0) break;
+        }
+        FC_LOGI("app", "welcome loop end choice=%d", welcome_choice);
+        cui_app_destroy(wapp);
+        state.ui.welcome_page = false;
+        if (welcome_choice < 0) return 0; /* user closed without choosing */
+    }
+
+    /* === Main phase: the full IDE window === */
+    cui_window_placement placement;
+    compute_window_geometry(&placement, 1200, 780, 800, 500);
+
+    app = cui_app_create(&(cui_app_desc){
+        .title = fc_brand_title(),
+        .placement = &placement,
+        .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
+        .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
+    if (!app) { FC_LOGE("app", "main window create failed"); return 1; }
+    if (fc_font_setup(cui_app_ui(app)) == FC_FONT_MISSING) {
+        fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
+        cui_app_destroy(app);
+        for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
+        return 1;
+    }
+    apply_text_scale(&state, cui_app_ui(app));
+    fc_editor_font_apply(cui_app_ui(app), state.prefs.preferences.font_family);
+    fc_shortcut_attach(cui_app_ui(app), &state.session.shortcuts);
+    cui_app_set_frame_callback(app, draw_frame, NULL);
+
+    for (;;) {
+        if (!cui_app_frame(app)) {
+            if (getenv("CUI_SCREENSHOT") || !handle_window_close(&state)) break;
+            /* Hide the old window before creating the new one, so there
+               is no black gap between destroy and create. */
+#if defined(_WIN32)
+            void *old_hwnd = cui_app_native_window(app);
+            if (old_hwnd) ShowWindow((HWND)old_hwnd, SW_HIDE);
+#endif
+            cui_app *new_app = cui_app_create(&(cui_app_desc){
+                .title = fc_brand_title(),
+                .placement = &placement,
+                .follow_system_theme = state.prefs.preferences.theme == UI_THEME_SYSTEM,
+                .theme = state.prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
+            if (!new_app) {
+                fprintf(stderr, "Fangcun: could not reopen window with unsaved files\n");
+                for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
+                return 1;
+            }
+            if (fc_font_setup(cui_app_ui(new_app)) == FC_FONT_MISSING) {
+                fprintf(stderr, "Fangcun: assets/fonts/SarasaFixedSC-Regular.ttf is required\n");
+                cui_app_destroy(new_app);
+                for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
+                return 1;
+            }
+            apply_text_scale(&state, cui_app_ui(new_app));
+            fc_editor_font_apply(cui_app_ui(new_app), state.prefs.preferences.font_family);
+            fc_shortcut_attach(cui_app_ui(new_app), &state.session.shortcuts);
+            cui_app_set_frame_callback(new_app, draw_frame, NULL);
+            cui_app_destroy(app);
+            app = new_app;
+            continue;
+        }
+        draw_frame(cui_app_ui(app), NULL);
+        continue;
+    }
+    ws_persist(&state);
+    for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
+    fc_agent_destroy(state.agent.agent);
+    state.agent.agent = NULL;
+    fc_agent_store_close(state.agent.agent_store);
+    state.agent.agent_store = NULL;
+    cui_app_destroy(app);
+    return 0;
+}
+
+#if defined(_WIN32)
+/* 闪退取证：把未处理异常的异常码与故障地址（相对模块基址的 RVA）写进日志，
+   可在构建机上用 llvm-addr2line 对同一次构建的 fangcun.exe 还原到函数行。 */
+static LONG WINAPI fc_exception_filter(EXCEPTION_POINTERS *info) {
+    DWORD code = info->ExceptionRecord->ExceptionCode;
+    void *addr = info->ExceptionRecord->ExceptionAddress;
+    unsigned long rva = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(addr, &mbi, sizeof mbi))
+        rva = (unsigned long)((size_t)addr - (size_t)mbi.AllocationBase);
+    FC_LOGE("crash", "exception code=0x%08lx fault=+0x%lx", (unsigned long)code, rva);
+    /* 栈溢出场景下 EXCEPTION_EXECUTE_HANDLER 的展开会二次故障、进程滞留不退；
+       记完日志直接 ExitProcess，保证不产生僵尸进程。 */
+    ExitProcess(code);
+    return EXCEPTION_EXECUTE_HANDLER; /* 不可达 */
+}
+#endif
+
+int main(void) {
+#if defined(_WIN32)
+    SetUnhandledExceptionFilter(fc_exception_filter);
+#endif
+    int rc = fangcun_main();
+    FC_LOGI("app", "exit rc=%d", rc);
+    fc_log_close();
+    return rc;
+}
+
+/* Also runs from inside the backend's modal resize loop (cui_app_set_frame_callback):
+   while the main loop is blocked there, CUI re-runs this frame with the new viewport
+   instead of replaying stale draw data, so the picture follows the window being dragged. */
+
+static void draw_frame(cui_ctx *ui, void *user) {
+    (void)user;
+        /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
+        job_pump(&state);
+        /* F5, like the menu/toolbar, is available even while the editor has focus.
+           CUI's own find/copy/undo bindings are untouched. */
+        fc_action_hints hints;
+        build_action_hints(&hints);
+        fc_action shortcut = fc_shortcut_poll(&state.session.shortcuts,
+                                               state.session.confirm_close || state.session.confirm_exit ||
+                                               state.dlg.confirm_close_all || state.dlg.confirm_close_folder ||
+                                               state.dlg.confirm_ws_switch || state.dlg.disk_conflict ||
+                                               state.dlg.confirm_reload ||
+                                               state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
+                                               state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
+                                               state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
+        if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
+        if (!state.ui.welcome_page) {
+        draw_menubar(ui, &hints);
+        draw_toolbar(ui, &hints);
+        }
+
+        if (state.ui.welcome_page) {
+            draw_welcome_page(ui, &state);
+        } else {
+        draw_main_layout(ui);
+        draw_status_bar(ui);
+        }
+        cui_dialog(ui, T(&state, UI_EXIT_TITLE), &state.session.confirm_exit,
+                   .description = T(&state, UI_EXIT_DESC)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL))) state.session.confirm_exit = false;
+                if (cui_button(ui, T(&state, UI_DISCARD_EXIT), .variant = CUI_BUTTON_DANGER)) {
+                    state.session.exit_approved = true;
+                    state.session.confirm_exit = false;
+                    cui_app_quit(app);
+                }
+                if (cui_button(ui, T(&state, UI_SAVE_ALL_EXIT), .variant = CUI_BUTTON_PRIMARY)) {
+                    if (save_all(&state)) {
+                        state.session.exit_approved = true;
+                        state.session.confirm_exit = false;
+                        cui_app_quit(app);
+                    }
+                }
+            }
+        }
+        draw_clone_dialog(ui);
+        /* 气泡缩略图点开：CUI 现成的可缩放平移图片查看器。 */
+        cui_dialog(ui, T(&state, UI_AGENT_IMG_VIEW), &state.agent.image_view_open,
+                   .width = 680, .persistent = true) {
+            int iw = 0, ih = 0;
+            cui_texture tex = fc_tex_get(ui, state.agent.image_view_path, &iw, &ih);
+            if (tex)
+                cui_image_viewer_ex(ui, "agent-image-viewer", tex, iw, ih,
+                                    &state.agent.image_view, NULL);
+            else
+                cui_muted(ui, T(&state, UI_AGENT_IMG_BAD));
+        }
+        draw_confirm_dialogs(ui);
+        ws_draw_dialogs(ui, &state);
+        /* 模型可用性后台校验：完成帧提交表单或显示失败原因；对话框关闭则丢弃结果 */
+        if (state.dlg.model_check) {
+            char verr[256] = "";
+            int vres = fc_agent_check_poll(state.dlg.model_check, verr, sizeof verr);
+            if (vres) {
+                if (vres == 1) {
+                    if (state.dlg.open[FC_DIALOG_OPTIONS] && state.dlg.dialog_edit_index >= 0)
+                        model_form_commit(&state);
+                } else {
+                    snprintf(state.dlg.dialog_model_err, sizeof state.dlg.dialog_model_err,
+                             "%s", verr);
+                }
+                fc_agent_check_free(state.dlg.model_check);
+                state.dlg.model_check = NULL;
+            } else if (!state.dlg.open[FC_DIALOG_OPTIONS]) {
+                fc_agent_check_free(state.dlg.model_check);
+                state.dlg.model_check = NULL;
+            }
+        }
+        draw_options_dialog(ui);
+        draw_new_page_dialog(ui);
+        draw_git_dialogs(ui);
         /* 首帧完成标记：闪退取证用，区分“崩在首帧内”与“崩在后续帧”。 */
         static bool first_frame_logged;
         if (!first_frame_logged) {
