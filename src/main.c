@@ -99,7 +99,7 @@ typedef struct {
     char welcome_branches[FC_RECENT_MAX][128]; /* branch cache per recent folder */
     bool welcome_page;               /* IDEA-style welcome window shown instead of the editor */
     int welcome_nav;                 /* welcome sidebar page: 0=projects, 1=plugins, 2=learn, 3=customize */
-    int text_zoom_step; /* -3..5; one step = 10% */
+    int text_zoom_step; /* -3..11; one step = 1pt over 13pt base (10..24pt) */
     /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
        提交记录标签仅在工作区是 Git 仓库时可选。 */
     bool bottom_visible;
@@ -254,7 +254,7 @@ static int wrap_active(const app_state *a) {
     return a->ui.wrap_view >= 0 ? a->ui.wrap_view : a->prefs.preferences.soft_wrap;
 }
 
-static float text_scale(const app_state *a) { return 1.0f + 0.1f * a->ui.text_zoom_step; }
+static float text_scale(const app_state *a) { return (13.0f + (float)a->ui.text_zoom_step) / 13.0f; }
 
 static void apply_text_scale(app_state *a, cui_ctx *ui) {
     cui_theme_get(ui)->font_scale = text_scale(a);
@@ -262,7 +262,7 @@ static void apply_text_scale(app_state *a, cui_ctx *ui) {
 
 static void set_text_zoom(app_state *a, cui_ctx *ui, int step) {
     if (step < -3) step = -3;
-    if (step > 5) step = 5;
+    if (step > 11) step = 11;
     a->ui.text_zoom_step = step;
     if (ui) apply_text_scale(a, ui);
 }
@@ -3960,9 +3960,6 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
                     if (langs[i] == cur) lang = i + 1;
             if (cui_select(ui, "cs-language", lang_names, lang_n, &lang, .width = CUI_PX(228)))
                 change_language(a, lang ? langs[lang - 1] : NULL);
-            cui_box(ui, .width = CUI_PX(20), .height = CUI_PX(1)) {}
-            cui_text_ex(ui, T(a, UI_CS_RESTART_HINT), &(cui_text_opts){
-                .size = 14.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.2f });
         }
         cui_gap(ui, 16);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
@@ -3983,39 +3980,26 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
             cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
                 cui_label(ui, T(a, UI_CS_IDE_FONT));
             }
-            /* IDEA 的"IDE 字体"即界面字号；方寸C 以 13pt 基准 × 缩放档实现，
-               档位显示为换算后的字号，选择即生效并持久化。 */
-            static char font_items[9][8];
-            static const char *font_ptrs[9];
+            /* IDEA 的"IDE 字体"即界面字号：方寸C 以 13pt 基准 ± 1pt 档实现，
+               下拉列出 14..24 的整号，选择即生效并持久化。 */
+            static char font_items[11][8];
+            static const char *font_ptrs[11];
             static bool font_ready = false;
             if (!font_ready) {
-                for (int i = 0; i < 9; i++) {
-                    snprintf(font_items[i], sizeof font_items[i], "%.1f", 13.0 * (1.0 + i * 0.1));
+                for (int i = 0; i < 11; i++) {
+                    snprintf(font_items[i], sizeof font_items[i], "%d", 14 + i);
                     font_ptrs[i] = font_items[i];
                 }
                 font_ready = true;
             }
-            int zoom = a->prefs.preferences.text_zoom + 3;
+            int zoom = a->prefs.preferences.text_zoom - 1;
             if (zoom < 0) zoom = 0;
-            if (zoom > 8) zoom = 8;
-            if (cui_select(ui, "cs-ide-font", font_ptrs, 9, &zoom, .width = CUI_PX(100))) {
-                a->prefs.preferences.text_zoom = zoom - 3;
+            if (zoom > 10) zoom = 10;
+            if (cui_select(ui, "cs-ide-font", font_ptrs, 11, &zoom, .width = CUI_PX(100))) {
+                a->prefs.preferences.text_zoom = zoom + 1;
                 set_text_zoom(a, ui, a->prefs.preferences.text_zoom);
                 persist_preferences(a);
             }
-        }
-        cui_gap(ui, 16);
-        static bool colorblind = false;   /* 方寸C 暂无色觉缺陷配色，占位复刻（遗留） */
-        cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 16) {
-            cui_checkbox(ui, T(a, UI_CS_COLORBLIND), &colorblind, .disabled = true);
-            cui_box(ui, .width = CUI_PX(24), .height = CUI_PX(1)) {}
-            cui_link(ui, T(a, UI_CS_HOW_IT_WORKS));
-        }
-        cui_gap(ui, 10);
-        cui_row(ui, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(33), .height = CUI_PX(1)) {}
-            cui_text_ex(ui, T(a, UI_CS_RESTART_DETAIL), &(cui_text_opts){
-                .size = 14.0f, .color = CUI_COLOR_TEXT_MUTED, .line_height = 1.2f });
         }
         cui_gap(ui, 46);
         cs_heading(ui, UI_CS_KEYMAP);
@@ -4614,7 +4598,7 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                     perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
-                                 .disabled = state.ui.text_zoom_step >= 5))
+                                 .disabled = state.ui.text_zoom_step >= 11))
                     perform_action(&state, ui, FC_ACTION_ZOOM_IN);
                 if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
                                  .disabled = state.ui.text_zoom_step <= -3))
@@ -4714,7 +4698,7 @@ static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
                                        .disabled = state.ui.text_zoom_step <= -3))
                     perform_action(&state, ui, FC_ACTION_ZOOM_OUT);
                 if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
-                                       .disabled = state.ui.text_zoom_step >= 5))
+                                       .disabled = state.ui.text_zoom_step >= 11))
                     perform_action(&state, ui, FC_ACTION_ZOOM_IN);
                 if (cui_toolbar_button(ui, CUI_ICON_TYPE, .tooltip = T(&state, UI_ZOOM_RESET), .shortcut = h->hint_zoom_reset))
                     perform_action(&state, ui, FC_ACTION_ZOOM_RESET);
@@ -5231,13 +5215,15 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 if (cui_segmented(ui, "options-theme", themes, 3, &theme))
                                     change_theme(&state, app, ui, (ui_theme)theme);
                             }
-                            /* Stops are the same 10% steps the menu zoom uses;
-                               the choice persists as the startup default. */
+                            /* Stops are the same 1pt steps the menu zoom uses
+                               (10..24pt over the 13pt base); the choice
+                               persists as the startup default. */
                             static const char *const zoom_labels[] = {
-                                "70%", "80%", "90%", "100%", "110%", "120%", "130%", "140%", "150%"
+                                "10pt", "11pt", "12pt", "13pt", "14pt", "15pt", "16pt", "17pt",
+                                "18pt", "19pt", "20pt", "21pt", "22pt", "23pt", "24pt"
                             };
                             if (cui_step_slider(ui, T(&state, UI_DEFAULT_TEXT_SIZE),
-                                                &state.prefs.preferences.text_zoom, -3, 5,
+                                                &state.prefs.preferences.text_zoom, -3, 11,
                                                 .labels = zoom_labels) & CUI_WELL_CHANGED) {
                                 set_text_zoom(&state, ui, state.prefs.preferences.text_zoom);
                                 persist_preferences(&state);

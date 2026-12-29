@@ -24,8 +24,8 @@ int main(int argc, char **argv) {
     a->prefs.preferences = ui_default_settings();
     a->session.last_message_key = UI_TEXT_COUNT;
     assert(text_scale(a) == 1.0f);
-    set_text_zoom(a, NULL, 8);
-    assert(a->ui.text_zoom_step == 5);
+    set_text_zoom(a, NULL, 14);
+    assert(a->ui.text_zoom_step == 11);
     set_text_zoom(a, NULL, -8);
     assert(a->ui.text_zoom_step == -3);
     set_text_zoom(a, NULL, 0);
@@ -33,10 +33,10 @@ int main(int argc, char **argv) {
     cui_app *zoom_app = cui_app_create(&(cui_app_desc){ .title = "Zoom test", .hidden = true });
     assert(zoom_app);
     cui_ctx *zoom_ui = cui_app_ui(zoom_app);
-    set_text_zoom(a, zoom_ui, 2);
-    assert(cui_theme_get(zoom_ui)->font_scale > 1.19f && cui_theme_get(zoom_ui)->font_scale < 1.21f);
+    set_text_zoom(a, zoom_ui, 2);   /* 15pt over the 13pt base */
+    assert(cui_theme_get(zoom_ui)->font_scale > 1.14f && cui_theme_get(zoom_ui)->font_scale < 1.17f);
     change_theme(a, zoom_app, zoom_ui, UI_THEME_DARK);
-    assert(cui_theme_get(zoom_ui)->font_scale > 1.19f && cui_theme_get(zoom_ui)->font_scale < 1.21f);
+    assert(cui_theme_get(zoom_ui)->font_scale > 1.14f && cui_theme_get(zoom_ui)->font_scale < 1.17f);
     set_text_zoom(a, zoom_ui, 0);
     assert(cui_theme_get(zoom_ui)->font_scale == 1.0f);
     cui_app_destroy(zoom_app);

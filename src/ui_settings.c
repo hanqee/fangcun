@@ -138,7 +138,7 @@ static int ui_load_txt_text(char *data, ui_settings *out) {
         if (sscanf(values, "%d %d %d", &language, &theme, &zoom) != 3 ||
             (language != UI_ZH_CN && language != UI_EN) ||
             (theme < UI_THEME_SYSTEM || theme > UI_THEME_DARK) ||
-            zoom < -3 || zoom > 5) return 0;
+            zoom < -3 || zoom > 11) return 0;
         if (strlen(cc) >= FC_PATH_CAP || strlen(cxx) >= FC_PATH_CAP ||
             strlen(cmake) >= FC_PATH_CAP || strlen(git) >= FC_PATH_CAP ||
             strlen(generator) >= UI_GENERATOR_MAX) return 0;
@@ -397,7 +397,7 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
         v = (int)out->theme;
         if (!json_enum(root, "theme", ui_theme_names, 3, &v)) break;
         out->theme = (ui_theme)v;
-        if (!json_int(root, "textZoom", -3, 5, &out->text_zoom, &found)) break;
+        if (!json_int(root, "textZoom", -3, 11, &out->text_zoom, &found)) break;
         const cJSON *tc = cJSON_GetObjectItemCaseSensitive(root, "toolchain");
         if (tc) {
             if (!cJSON_IsObject(tc)) break;
@@ -520,7 +520,7 @@ static int ensure_dir(const char *dir);
 
 int ui_save_settings(const char *path, ui_settings settings) {
     if (!path || settings.theme < UI_THEME_SYSTEM || settings.theme > UI_THEME_DARK ||
-        settings.text_zoom < -3 || settings.text_zoom > 5 ||
+        settings.text_zoom < -3 || settings.text_zoom > 11 ||
         settings.font_size < 6 || settings.font_size > 72 ||
         settings.tab_size < 1 || settings.tab_size > 16 ||
         settings.use_tabs < 0 || settings.use_tabs > 1 ||

@@ -24,7 +24,7 @@ typedef struct {
        空串＝跟随系统。二进制降级或语言包卸载时旧值仍可按 code 找回。 */
     char lang_code[16];
     ui_theme theme;
-    int text_zoom;                    /* default editor scale: -3..5 (10% steps) */
+    int text_zoom;                    /* UI font steps: -3..11 (1pt each, 10..24pt) */
     char cc_path[FC_PATH_CAP], cxx_path[FC_PATH_CAP];
     /* v15: kit 选择（0005 §四）。空＝未选：解析走 cc_path 手动伪 kit →
        FC_CC 环境 → 首个探测 kit，与 v14 行为逐路径一致。v14 的散字段

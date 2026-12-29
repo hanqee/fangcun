@@ -187,13 +187,15 @@ int main(void) {
     assert(find_text("外观"));
     assert(find_text("与操作系统同步"));
     assert(find_text("编辑器配色方案:"));
-    assert(find_text("需要重新启动"));
     assert(find_text("中国大陆"));
     assert(find_text("IDE 字体:"));
-    assert(find_text("针对红–绿色觉缺陷调整颜色"));
-    assert(find_text("运作方式"));
-    assert(find_text("需要重启。针对红色盲和绿色盲。"));
+    assert(find_text("14"));   /* IDE 字号为 14..24 的整数档（默认落在 14） */
     assert(find_text("配置..."));
+    /* 用户裁定的删项：语言行"需要重新启动"提示与色觉缺陷整块不再渲染。 */
+    assert(!find_text("需要重新启动"));
+    assert(!find_text("针对红–绿色觉缺陷调整颜色"));
+    assert(!find_text("运作方式"));
+    assert(!find_text("需要重启。针对红色盲和绿色盲。"));
     /* 标签列 78px：主题与语言标签左缘同列（IDEA 口径的标签/控件两列布局）。 */
     cui_node *lbl_theme = find_text("主题:");
     cui_node *lbl_lang = find_text("语言:");

@@ -164,11 +164,11 @@ int main(int argc, char **argv) {
     /* v1 and unknown versions are rejected. */
     write_bytes(path, "fangcun-ui-v1 1 2");
     assert(!ui_load_settings(path, &s) && !s.lang_code[0] && s.theme == UI_THEME_SYSTEM);
-    /* v4 loads its zoom; values outside -3..5 or malformed zoom fail. */
+    /* v4 loads its zoom; values outside -3..11 or malformed zoom fail. */
     write_bytes(path, "fangcun-ui-v4\n1 2 3\nc\ncxx\ncmake\nNinja\n");
     assert(ui_load_settings(path, &s));
     assert(!strcmp(s.lang_code, "en") && s.theme == UI_THEME_DARK && s.text_zoom == 3);
-    write_bytes(path, "fangcun-ui-v4\n0 0 6\n\n\n\n\n");
+    write_bytes(path, "fangcun-ui-v4\n0 0 12\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
     write_bytes(path, "fangcun-ui-v4\n0 0 -4\n\n\n\n\n");
     assert(!ui_load_settings(path, &s));
@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
     assert(!ui_load_settings(path, &s));
     {
         ui_settings zoom_bad = ui_default_settings();
-        zoom_bad.text_zoom = 6;
+        zoom_bad.text_zoom = 12;
         assert(!ui_save_settings(path, zoom_bad));
     }
     assert(!ui_save_settings(path, (ui_settings){ .theme = (ui_theme)9 }));
@@ -446,7 +446,7 @@ int main(int argc, char **argv) {
     /* P3：未知语言 code 保留原值（语言包卸载后重装即恢复），不再判坏档 */
     write_bytes(path, "{\"version\":2,\"language\":\"fr\"}");
     assert(ui_load_settings(path, &s) && !strcmp(s.lang_code, "fr"));
-    write_bytes(path, "{\"version\":1,\"textZoom\":9}");
+    write_bytes(path, "{\"version\":1,\"textZoom\":12}");
     assert(!ui_load_settings(path, &s));
     write_bytes(path, "{\"version\":1,\"editor\":{\"fontSize\":5}}");
     assert(!ui_load_settings(path, &s));
