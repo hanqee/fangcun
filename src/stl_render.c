@@ -202,13 +202,29 @@ fc_result fc_stl_render(const char *type, const fc_stl_member *rows,
         }
         case FC_STL_MAP:
         case FC_STL_SET: {
-            /* P-a 只给规模摘要；红黑树中序逐节点展开属 P-b。 */
+            /* P-b 首段：给出规模＋中序遍历所需 value_type 拼写。
+               value_type 缺失（模板实参解析失败）时退回仅摘要。 */
             const fc_stl_member *nc = row_find(rows, nrows, "_M_node_count");
             unsigned long long n = 0;
-            if (nc && parse_u64(nc->value, &n)) {
-                out->ok = 1;
-                snprintf(out->summary, sizeof out->summary, "size=%llu", n);
+            if (!nc || !parse_u64(nc->value, &n)) return FC_OK;
+            out->ok = 1;
+            snprintf(out->summary, sizeof out->summary, "size=%llu", n);
+            if (n == 0) { out->count = 0; return FC_OK; }
+            char vt[FC_STL_EXPR_CAP];
+            int typed = 0;
+            if (out->kind == FC_STL_MAP && elem[0] && elem2[0])
+                typed = snprintf(vt, sizeof vt, "std::pair<const %s, %s>",
+                                 elem, elem2) < (int)sizeof vt;
+            else if (out->kind == FC_STL_SET && elem[0])
+                typed = snprintf(vt, sizeof vt, "%s", elem) < (int)sizeof vt;
+            if (!typed) return FC_OK;
+            snprintf(out->expr, sizeof out->expr, "%s", vt);
+            out->expand = FC_STL_RB_WALK;
+            if (n > FC_STL_RB_MAX_NODES) {
+                out->truncated = 1;
+                n = FC_STL_RB_MAX_NODES;
             }
+            out->count = (int)n;
             return FC_OK;
         }
         case FC_STL_PAIR:
@@ -238,4 +254,22 @@ fc_result fc_stl_render(const char *type, const fc_stl_member *rows,
         default:
             return FC_OK; /* FC_STL_NONE：ok=0，调用方回落 */
     }
+}
+
+void fc_stl_rb_node_expr(unsigned long long addr, char *out, size_t cap) {
+    if (out && cap)
+        snprintf(out, cap, "*(std::_Rb_tree_node_base*)0x%llx", addr);
+}
+
+int fc_stl_rb_value_expr(const char *value_type, unsigned long long addr,
+                         char *out, size_t cap) {
+    if (!value_type || !value_type[0] || !out || !cap) return 0;
+    size_t vl = strlen(value_type);
+    /* 值类型以 > 收尾时补空格：libstdc++ 规范拼写 "> >"，避免 ">>" */
+    const char *gap = value_type[vl - 1] == '>' ? " " : "";
+    int l = snprintf(out, cap,
+                     "((std::_Rb_tree_node<%s%s>*)0x%llx)->_M_value_field",
+                     value_type, gap, addr);
+    if (l < 0 || l >= (int)cap) { out[0] = 0; return 0; }
+    return 1;
 }

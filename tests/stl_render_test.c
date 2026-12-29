@@ -197,14 +197,42 @@ int main(void) {
     assert(fc_stl_render("std::shared_ptr<int>", hr, 1, 0, &v) == FC_OK);
     assert(v.ok == 0); /* (nil) 不是可解析的 0：宁回落不误读 */
 
-    /* ---- map/set：本批只出规模摘要 ---- */
+    /* ---- map/set：规模摘要＋红黑树中序模式（P-b） ---- */
     fc_stl_member mr[1];
     row(&mr[0], "m._M_t._M_impl._M_node_count", "4");
     assert(fc_stl_render("std::map<std::string, int>", mr, 1, 0, &v) == FC_OK);
-    assert(v.ok == 1 && v.expand == FC_STL_RAW &&
-           !strcmp(v.summary, "size=4") && v.count == -1);
+    assert(v.ok == 1 && v.expand == FC_STL_RB_WALK &&
+           !strcmp(v.summary, "size=4") && v.count == 4 && !v.truncated);
+    assert(!strcmp(v.expr, "std::pair<const std::string, int>"));
+    row(&mr[0], "s._M_t._M_impl._M_node_count", "70");
+    assert(fc_stl_render("std::set<int>", mr, 1, 0, &v) == FC_OK);
+    assert(v.ok == 1 && v.expand == FC_STL_RB_WALK &&
+           v.count == FC_STL_RB_MAX_NODES && v.truncated == 1);
+    assert(!strcmp(v.expr, "int"));
+    row(&mr[0], "e._M_t._M_impl._M_node_count", "0");
+    assert(fc_stl_render("std::map<int, int>", mr, 1, 0, &v) == FC_OK);
+    assert(v.ok == 1 && v.expand == FC_STL_RAW && v.count == 0 &&
+           !strcmp(v.summary, "size=0"));
+    /* 模板实参解析不出来：只出摘要，不配中序 */
+    row(&mr[0], "x._M_t._M_impl._M_node_count", "2");
+    assert(fc_stl_render("std::map<>", mr, 1, 0, &v) == FC_OK);
+    assert(v.ok == 1 && v.expand == FC_STL_RAW && v.expr[0] == 0);
     assert(fc_stl_render("std::set<int>", NULL, 0, 0, &v) == FC_OK);
     assert(v.ok == 0); /* 无成员行：回落 */
+
+    /* ---- 红黑树导航/取值表达式构造 ---- */
+    char rb[FC_STL_EXPR_CAP];
+    fc_stl_rb_node_expr(0x5555abcdef0ULL, rb, sizeof rb);
+    assert(!strcmp(rb, "*(std::_Rb_tree_node_base*)0x5555abcdef0"));
+    assert(fc_stl_rb_value_expr("std::pair<const int, int>", 0x1000, rb,
+                                sizeof rb));
+    assert(!strcmp(rb, "((std::_Rb_tree_node<std::pair<const int, int> >*)"
+                       "0x1000)->_M_value_field"));
+    assert(!fc_stl_rb_value_expr("", 0x1000, rb, sizeof rb));
+    assert(!fc_stl_rb_value_expr(NULL, 0x1000, rb, sizeof rb));
+    char tiny[8];
+    assert(!fc_stl_rb_value_expr("int", 0x1000, tiny, sizeof tiny) &&
+           !tiny[0]);
 
     /* ---- 未识别类型与参数防护 ---- */
     assert(fc_stl_render("int", NULL, 0, 0, &v) == FC_OK);
