@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <unistd.h>
 
 enum { TK_EXEC_RUN = 1, TK_EXEC_CONT, TK_EXEC_NEXT, TK_EXEC_STEP };
@@ -33,12 +34,17 @@ enum {
     XS_RAW_WAIT,      /* 非容器／CHILDREN 形态：等 dv 的直接子级 */
     XS_ARR_ISSUE,     /* 渲染出伪数组：children(va) */
     XS_ARR_WAIT,
-    XS_DONE = 9
+    XS_DONE = 9,
+    XS_RB_STAGED = 10,/* 红黑树：摘要已出，等用户点开才走树 */
+    XS_RB_INIT_W,     /* 等 &_M_header 求值回执 */
+    XS_RB_WALK,       /* 后继算法决策／补发导航命令 */
+    XS_RB_WAIT        /* 等上一条导航命令回执 */
 };
 
 #define TASKQ 16
 #define BK_PRE 64
 #define DEADLINE_TICKS 300      /* 约 6s：单任务超时即弃，回落原值 */
+#define RB_DEADLINE_MULT 3      /* 红黑树走树命令多，放宽到 3× */
 #define BFS_MAX_CMDS 12          /* 每容器补发 children 上限 */
 #define EAGER_CAP 24             /* 每次停止自动渲染的容器数上限 */
 
@@ -54,18 +60,27 @@ typedef struct {
 
 /* 与 pool 平行的内部字段（不发布给 UI）。 */
 typedef struct {
-    char expr[FC_DBG_VARO_NAME]; /* 建树用的求值表达式（局部名/成员路径） */
+    char expr[FC_DBG_CMD_CAP]; /* 建树用的求值表达式（局部名/成员路径/
+                                  红黑树值字段 cast，长度可到命令上限） */
     char var[FC_DBG_VARO_NAME];  /* 根 varobj 名 "dv<key>"；未建为空 */
     char van[FC_DBG_VARO_NAME];  /* 伪数组 varobj 名 "va<key>" */
+    char rbnm[FC_DBG_VARO_NAME]; /* 红黑树当前导航节点 varobj 名 */
     fc_stl_view view;
     int view_valid;
     int stage;
     int cmdn;             /* 本节点已发的 children 命令数（BFS 预算） */
     int bfs_at;           /* varos 扫描游标 */
     unsigned long long elem_size;
+    unsigned long long rbH;    /* 红黑树 header 节点地址 */
+    unsigned long long rbcur;  /* 红黑树当前节点地址 */
+    unsigned long long rbneed; /* ASCEND 相：上溯起点（已发出的节点） */
+    int rbn;               /* 红黑树已发导航命令数 */
+    int rbcnt;             /* 红黑树已挂 [i] 节点数 */
     unsigned loaded : 1;    /* 子级已挂 */
     unsigned listed_root : 1; /* dv 直接子级已列出 */
     unsigned user_open : 1;
+    unsigned rb : 1;        /* 本节点走红黑树链（时限放宽） */
+    unsigned rbmode : 1;    /* 0＝ENTER（可下潜/挂值），1＝ASCEND（找后继） */
 } db_priv;
 
 static pthread_mutex_t dbglk = PTHREAD_MUTEX_INITIALIZER;
@@ -310,6 +325,139 @@ static void expand_begin(int idx) {
     }
 }
 
+/* ---------- 红黑树中序（P-b：map/set） ---------- */
+
+/* 导航节点平名：nb<poolkey>_<地址十六进制>。地址嵌进名字，测试桩与
+   真 gdb 都只需按名回显；<96 字符上限，避免路径链深名超限。 */
+static void rb_name(int key, unsigned long long addr, char *out, size_t cap) {
+    snprintf(out, cap, "nb%d_%llx", key, addr);
+}
+
+/* 读导航节点某字段行的无符号值（地址/0）；行缺失或不可解析返回 0。 */
+static int rb_row_u64(const char *nm, const char *leaf,
+                      unsigned long long *out) {
+    char full[FC_DBG_VARO_NAME];
+    if (snprintf(full, sizeof full, "%s.%s", nm, leaf) >= (int)sizeof full)
+        return 0;
+    const fc_debug_varobj *r = varo_find(full);
+    if (!r) return 0;
+    char *e;
+    unsigned long long u = strtoull(r->value, &e, 0);
+    if (e == r->value) return 0;
+    *out = u;
+    return 1;
+}
+
+static void rb_finish(int idx) {
+    db_priv *pp = &priv[idx];
+    pp->loaded = 1;
+    pp->stage = XS_DONE;
+}
+
+/* 挂一个中序 [i] 节点，值表达式留给懒建；失败返回 0（截断收尾）。 */
+static int rb_attach(int idx) {
+    db_priv *pp = &priv[idx];
+    char exp[FC_DBG_CMD_CAP];
+    if (!fc_stl_rb_value_expr(pp->view.expr, pp->rbcur, exp, sizeof exp))
+        return 0;
+    char lab[16];
+    snprintf(lab, sizeof lab, "[%d]", pp->rbcnt);
+    int c = pool_add(idx, lab, pp->view.expr, "{...}", 1);
+    if (c < 0) return 0;
+    snprintf(priv[c].expr, sizeof priv[c].expr, "%s", exp);
+    pp->rbcnt++;
+    return 1;
+}
+
+static void rb_begin(int idx) {
+    db_priv *pp = &priv[idx];
+    char q[FC_DBG_CMD_CAP];
+    snprintf(q, sizeof q, "&%s._M_t._M_impl._M_header", pp->var);
+    unsigned long w = snap_done();
+    if (fc_debug_eval(&sess, q) == FC_OK) {
+        cur.wait = w;
+        pp->rb = 1;
+        pp->rbmode = 0;
+        pp->stage = XS_RB_INIT_W;
+    } else
+        pp->stage = -1;
+}
+
+/* 一拍：ENTER 相下潜最左并挂值；挂完后转 ASCEND 相找后继。相内需要
+   未取回的祖先行时，把 rbcur 指向它回环顶补 create/list，一拍一命令。 */
+static void rb_walk_step(int idx) {
+    db_priv *pp = &priv[idx];
+    int key = pool[idx].key;
+    for (int guard = 0; guard < FC_STL_RB_MAX_NODES * 4 + 16; guard++) {
+        if (pp->rbcnt >= pp->view.count ||
+            pp->rbn >= pp->view.count * 2 + 12) { rb_finish(idx); return; }
+        rb_name(key, pp->rbcur, pp->rbnm, sizeof pp->rbnm);
+        char fl[FC_DBG_VARO_NAME];
+        snprintf(fl, sizeof fl, "%s._M_left", pp->rbnm);
+        unsigned long w;
+        if (!varo_find(pp->rbnm)) {
+            char exp[FC_STL_EXPR_CAP];
+            fc_stl_rb_node_expr(pp->rbcur, exp, sizeof exp);
+            w = snap_done();
+            if (fc_debug_var_create(&sess, pp->rbnm, exp) == FC_OK) {
+                pp->rbn++;
+                cur.wait = w;
+                pp->stage = XS_RB_WAIT;
+            } else
+                pp->stage = -1;
+            return;
+        }
+        if (!varo_find(fl)) {
+            w = snap_done();
+            fc_result r = fc_debug_var_children(&sess, pp->rbnm);
+            if (r == FC_OK) {
+                pp->rbn++;
+                cur.wait = w;
+                pp->stage = XS_RB_WAIT;
+            } else if (r != FC_CONFLICT)
+                pp->stage = -1;
+            return;
+        }
+        unsigned long long v;
+        if (!pp->rbmode) { /* ENTER：左子树可能未出，先下潜再挂 */
+            if (!rb_row_u64(pp->rbnm, "_M_left", &v)) { pp->stage = -1; return; }
+            if (v && v != pp->rbH) { pp->rbcur = v; continue; }
+            if (!rb_attach(idx)) { rb_finish(idx); return; }
+            if (pp->rbcnt >= pp->view.count) { rb_finish(idx); return; }
+            if (!rb_row_u64(pp->rbnm, "_M_right", &v)) { pp->stage = -1; return; }
+            if (v && v != pp->rbH) { pp->rbcur = v; continue; }
+            pp->rbmode = 1;
+            pp->rbneed = pp->rbcur;
+            continue;
+        }
+        /* ASCEND：从 rbneed 上溯，首个"非右孩子"祖先之父即后继。
+           祖先行未齐时借环顶补取（一拍一命令）。 */
+        unsigned long long x = pp->rbneed;
+        char xn[FC_DBG_VARO_NAME];
+        rb_name(key, x, xn, sizeof xn);
+        unsigned long long px;
+        if (!rb_row_u64(xn, "_M_parent", &px)) { pp->stage = -1; return; }
+        if (!px || px == pp->rbH) { rb_finish(idx); return; }
+        char pn[FC_DBG_VARO_NAME];
+        rb_name(key, px, pn, sizeof pn);
+        char pf[FC_DBG_VARO_NAME];
+        snprintf(pf, sizeof pf, "%s._M_right", pn);
+        if (!varo_find(pn) || !varo_find(pf)) {
+            pp->rbcur = px; /* 回环顶为祖先补行，rbneed 不变 */
+            continue;
+        }
+        if (!rb_row_u64(pn, "_M_right", &v)) { pp->stage = -1; return; }
+        if (v == x) { pp->rbneed = px; continue; } /* 继续上溯 */
+        pp->rbcur = px; /* 后继＝px，其左子树已尽，直接挂 */
+        if (!rb_attach(idx)) { rb_finish(idx); return; }
+        if (pp->rbcnt >= pp->view.count) { rb_finish(idx); return; }
+        if (!rb_row_u64(pn, "_M_right", &v)) { pp->stage = -1; return; }
+        if (v && v != pp->rbH) { pp->rbcur = v; pp->rbmode = 0; continue; }
+        pp->rbneed = px; /* 无右子树：接着上溯 */
+    }
+    rb_finish(idx); /* 防链异常死循环 */
+}
+
 /* 渲染＋挂子级（XS_ARR_ISSUE 前的汇合点）。 */
 static void expand_render(int idx) {
     db_priv *pp = &priv[idx];
@@ -331,6 +479,13 @@ static void expand_render(int idx) {
     }
     pp->view = view;
     pp->view_valid = 1;
+    if (view.expand == FC_STL_RB_WALK) {
+        snprintf(pool[idx].value, sizeof pool[idx].value, "%s", view.summary);
+        if (view.count <= 0) { pp->loaded = 1; pp->stage = XS_DONE; return; }
+        if (!pp->user_open) { pp->stage = XS_RB_STAGED; return; }
+        rb_begin(idx); /* 用户点开：先求 header 地址 */
+        return;
+    }
     if (view.expand == FC_STL_ARRAY_EXPR && view.expr[0]) {
         char name[FC_DBG_VARO_NAME];
         snprintf(name, sizeof name, "va%d", pool[idx].key);
@@ -478,6 +633,27 @@ static void expand_step(void) {
             pp->loaded = 1;
             pp->stage = XS_DONE;
             break;
+        case XS_RB_STAGED:
+            if (pp->user_open) rb_begin(idx);
+            else cur_active = 0;
+            break;
+        case XS_RB_INIT_W: {
+            if (!got) break;
+            if (sess.st.eval_state != 2) { pp->stage = -1; break; }
+            char *e;
+            pp->rbH = strtoull(sess.st.eval_value, &e, 0);
+            if (!pp->rbH || pp->rbH == ULLONG_MAX) { pp->stage = -1; break; }
+            pp->rbcur = pp->rbH;
+            pp->stage = XS_RB_WALK;
+            break;
+        }
+        case XS_RB_WAIT:
+            if (!got) break;
+            pp->stage = XS_RB_WALK;
+            break;
+        case XS_RB_WALK:
+            rb_walk_step(idx);
+            break;
         default:
             cur_active = 0;
             return;
@@ -519,7 +695,12 @@ static void stopsync_step(void) {
 
 static void task_step(void) {
     cur.ticks++;
-    if (cur.ticks > DEADLINE_TICKS) {
+    int dl = DEADLINE_TICKS;
+    if (cur.kind == TASK_EXPAND) {
+        int idx = pool_find(cur.key);
+        if (idx >= 0 && priv[idx].rb) dl = DEADLINE_TICKS * RB_DEADLINE_MULT;
+    }
+    if (cur.ticks > dl) {
         if (cur.kind == TASK_EXPAND) {
             int idx = pool_find(cur.key);
             if (idx >= 0) priv[idx].stage = -1;
@@ -598,7 +779,8 @@ static void publish(void) {
         t->flags = 0;
         if (priv[i].user_open && pool[i].first >= 0) t->flags |= CUI_TREE_OPEN;
         if (pool[i].expandable) t->flags |= CUI_TREE_HAS_CHILDREN;
-        if (pool[i].expandable && !priv[i].loaded && priv[i].stage > 0)
+        if (pool[i].expandable && !priv[i].loaded && priv[i].stage > 0 &&
+            priv[i].stage != XS_RB_STAGED)
             t->flags |= CUI_TREE_LOADING;
     }
     const char *msg = NULL;

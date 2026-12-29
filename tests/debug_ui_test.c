@@ -1,6 +1,8 @@
 /* 0103 第三批：debug_ui 层行为测试——假 gdb（/bin/sh 罐头脚本）驱动
    真实 worker 线程，覆盖预置断点、阶段推进、停止后重建、容器急展开
-   全链（create→list→扫描→sizeof→渲染→伪数组→元素）与停止收尾。
+   全链（create→list→扫描→sizeof→渲染→伪数组→元素）、map 红黑树
+   急展开只出摘要（STAGED）与点开后中序挂子级、值域惰性建 pair 子级，
+   以及停止收尾。
    不依赖真 gdb，也不触任何 cui 绘制路径。 */
 #include "../src/debug_ui.h"
 #include <assert.h>
@@ -37,11 +39,21 @@ static const char *FAKE_GDB =
     "    \"-stack-list-variables \"*)\n"
     "      printf '%s^done,variables=[{name=\"v\",numchild=\"1\","
     "type=\"std::vector<int, std::allocator<int> >\",value=\"{...}\"},"
-    "{name=\"i\",numchild=\"0\",type=\"int\",value=\"4\"}]\\n(gdb) \\n' \"$tok\" ;;\n"
+    "{name=\"i\",numchild=\"0\",type=\"int\",value=\"4\"},"
+    "{name=\"m\",numchild=\"1\",type=\"std::map<int, int>\","
+    "value=\"{...}\"}]\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-var-create nb\"*)\n"
+    "      set -- $cmd\n"
+    "      printf '%s^done,name=\"%s\",numchild=\"4\",value=\"{...}\","
+    "type=\"std::_Rb_tree_node_base\"\\n(gdb) \\n' \"$tok\" \"$2\" ;;\n"
     "    \"-var-create \"*)\n"
     "      set -- $cmd\n"
     "      case \"$4\" in\n"
-    "        '\"v\"') t='std::vector<int, std::allocator<int> >' ;;\n"
+    "        '\"v\"') t='std::vector<int, std::allocator<int> >'; "
+    "eval \"kind_${2#dv}=vector\" ;;\n"
+    "        '\"m\"') t='std::map<int, int>'; eval \"kind_${2#dv}=map\" ;;\n"
+    "        *_Rb_tree_node*) t='std::pair<const int, int>'; "
+    "eval \"kind_${2#dv}=pair\" ;;\n"
     "        *'(int*)0x'*) t='int' ;;\n"
     "        *) t='int' ;;\n"
     "      esac\n"
@@ -51,6 +63,46 @@ static const char *FAKE_GDB =
     "      set -- $cmd\n"
     "      p=\"$3\"\n"
     "      case \"$p\" in\n"
+    "        nb[0-9]*_*)\n"
+    "          a=\"${p#*_}\"\n"
+    "          case \"$a\" in\n"
+    "            1000) l=0x2000; r=0x4000; pa=0x0 ;;\n"
+    "            2000) l=0x0; r=0x0; pa=0x3000 ;;\n"
+    "            3000) l=0x2000; r=0x4000; pa=0x1000 ;;\n"
+    "            4000) l=0x0; r=0x0; pa=0x3000 ;;\n"
+    "            *) l=0x0; r=0x0; pa=0x0 ;;\n"
+    "          esac\n"
+    "          printf '%s^done,numchild=\"4\",children=["
+    "child={name=\"%s._M_color\",numchild=\"0\",value=\"1\","
+    "type=\"std::_Rb_tree_color\"},"
+    "child={name=\"%s._M_parent\",numchild=\"0\",value=\"%s\","
+    "type=\"std::_Rb_tree_node_base *\"},"
+    "child={name=\"%s._M_left\",numchild=\"0\",value=\"%s\","
+    "type=\"std::_Rb_tree_node_base *\"},"
+    "child={name=\"%s._M_right\",numchild=\"0\",value=\"%s\","
+    "type=\"std::_Rb_tree_node_base *\"}]"
+    "\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" \"$pa\" \"$p\" \"$l\" \"$p\" \"$r\" ;;\n"
+    "        dv[0-9]*._M_t)\n"
+    "          printf '%s^done,numchild=\"1\",children=["
+    "child={name=\"%s._M_impl\",numchild=\"2\",value=\"{...}\","
+    "type=\"std::_Rb_tree_impl\"}]\\n(gdb) \\n' \"$tok\" \"$p\" ;;\n"
+    "        dv[0-9]*._M_t._M_impl)\n"
+    "          printf '%s^done,numchild=\"2\",children=["
+    "child={name=\"%s._M_header\",numchild=\"4\",value=\"{...}\","
+    "type=\"std::_Rb_tree_node_base\"},"
+    "child={name=\"%s._M_node_count\",numchild=\"0\",value=\"3\","
+    "type=\"unsigned long\"}]\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" ;;\n"
+    "        dv[0-9]*._M_header)\n"
+    "          printf '%s^done,numchild=\"4\",children=["
+    "child={name=\"%s._M_color\",numchild=\"0\",value=\"0\","
+    "type=\"std::_Rb_tree_color\"},"
+    "child={name=\"%s._M_parent\",numchild=\"0\",value=\"0x3000\","
+    "type=\"std::_Rb_tree_node_base *\"},"
+    "child={name=\"%s._M_left\",numchild=\"0\",value=\"0x2000\","
+    "type=\"std::_Rb_tree_node_base *\"},"
+    "child={name=\"%s._M_right\",numchild=\"0\",value=\"0x4000\","
+    "type=\"std::_Rb_tree_node_base *\"}]"
+    "\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" \"$p\" \"$p\" \"$p\" ;;\n"
     "        *_M_impl)\n"
     "          printf '%s^done,numchild=\"2\",children=["
     "child={name=\"%s._M_start\",numchild=\"0\",value=\"0x555555559000\","
@@ -58,9 +110,21 @@ static const char *FAKE_GDB =
     "child={name=\"%s._M_finish\",numchild=\"0\",value=\"0x555555559010\","
     "type=\"int *\"}]\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" ;;\n"
     "        dv[0-9]*)\n"
-    "          printf '%s^done,numchild=\"1\",children=["
+    "          kvar=\"kind_${p#dv}\"; kv=0; eval \"kv=\\$$kvar\"\n"
+    "          case \"$kv\" in\n"
+    "            map) printf '%s^done,numchild=\"1\",children=["
+    "child={name=\"%s._M_t\",numchild=\"1\",value=\"{...}\","
+    "type=\"std::_Rb_tree<int, std::pair<const int, int>, "
+    "std::_Select1st<std::pair<const int, int> >, std::less<int> >\"}]"
+    "\\n(gdb) \\n' \"$tok\" \"$p\" ;;\n"
+    "            pair) printf '%s^done,numchild=\"2\",children=["
+    "child={name=\"%s.first\",numchild=\"0\",value=\"7\",type=\"int\"},"
+    "child={name=\"%s.second\",numchild=\"0\",value=\"8\",type=\"int\"}]"
+    "\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" ;;\n"
+    "            *) printf '%s^done,numchild=\"1\",children=["
     "child={name=\"%s._M_impl\",numchild=\"2\",value=\"{...}\","
     "type=\"std::_Vector_impl\"}]\\n(gdb) \\n' \"$tok\" \"$p\" ;;\n"
+    "          esac ;;\n"
     "        va[0-9]*)\n"
     "          printf '%s^done,numchild=\"4\",children=["
     "child={name=\"%s.[0]\",numchild=\"0\",value=\"10\",type=\"int\"},"
@@ -70,6 +134,8 @@ static const char *FAKE_GDB =
     "\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" \"$p\" \"$p\" ;;\n"
     "        *) printf '%s^done,numchild=\"0\",children=[]\\n(gdb) \\n' \"$tok\" ;;\n"
     "      esac ;;\n"
+    "    \"-data-evaluate-expression \\\"&\"*)\n"
+    "      printf '%s^done,value=\"0x1000\"\\n(gdb) \\n' \"$tok\" ;;\n"
     "    \"-data-evaluate-expression \"*)\n"
     "      printf '%s^done,value=\"4\"\\n(gdb) \\n' \"$tok\" ;;\n"
     "    \"-var-delete \"*)\n"
@@ -172,6 +238,30 @@ int main(int argc, char **argv) {
     assert(count_children(vc) == 4); /* 折叠不清数据 */
     assert(fc_dbgui_toggle_expand(v.nodes[vc].key) == FC_OK);
     assert(fc_dbgui_toggle_expand(-999) != FC_OK);
+
+    /* 5b. map 红黑树：急展开只到 STAGED（有 size 摘要、不预挂子级）；
+       点开后按中序挂 [0][1][2]；再点开 [1] 走 value_field 惰性建
+       varobj，pair 出 first/second */
+    int mi;
+    WAITV((mi = find_node("m")) >= 0 &&
+          strstr(v.nodes[mi].value, "size=3") != NULL &&
+          count_children(mi) == 0);
+    assert(fc_dbgui_toggle_expand(v.nodes[mi].key) == FC_OK);
+    WAITV((mi = find_node("m")) >= 0 && count_children(mi) == 3);
+    int tn = v.nodes[mi].first;
+    assert(!strcmp(v.nodes[tn].label, "[0]"));
+    assert(!strcmp(v.nodes[tn].value, "{...}")); /* 待点开才出 pair 值 */
+    assert(v.nodes[tn].expandable);
+    tn = v.nodes[tn].next;
+    assert(!strcmp(v.nodes[tn].label, "[1]"));
+    int mid_key = v.nodes[tn].key;
+    tn = v.nodes[tn].next;
+    assert(!strcmp(v.nodes[tn].label, "[2]"));
+    assert(v.nodes[v.nodes[mi].first].next >= 0 && tn >= 0);
+    assert(fc_dbgui_toggle_expand(mid_key) == FC_OK);
+    int fi, se;
+    WAITV((fi = find_node("first")) >= 0 && !strcmp(v.nodes[fi].value, "7") &&
+          (se = find_node("second")) >= 0 && !strcmp(v.nodes[se].value, "8"));
 
     /* 6. 切帧与断点切换（在会话上删预置断点，两侧同步移除） */
     assert(fc_dbgui_select_frame(0) == FC_OK);
