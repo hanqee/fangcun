@@ -2057,6 +2057,8 @@ typedef struct cui_code_editor_opts {
     int mark_count;            /* number of `marks` */
     const cui_diag_mark *diags;    /* Fangcun patch: gutter dots on marked lines; unsorted, repeats per line allowed */
     int diag_count;                /* Fangcun patch: number of `diags` */
+    const int *bkpts;              /* Fangcun patch: 1 based lines holding a breakpoint (red gutter dot, takes precedence over `diags`) */
+    int bkpt_count;                /* Fangcun patch: number of `bkpts` */
     bool square_corners;       /* Fangcun patch: pure right angles instead of the theme's control radius */
     bool join_tabs;            /* Fangcun patch: surface background without the outer border, fusing into a doc tab strip above */
 } cui_code_editor_opts;
@@ -2072,6 +2074,9 @@ typedef struct cui_code_editor_result {
     bool context_menu;       /* Fangcun patch: a right-click hit the text (not the gutter or
                                 scrollbars); ui->last_id is anchored on the lines so
                                 cui_context_menu_begin opens at the pointer */
+    bool gutter_click;       /* Fangcun patch: a left press landed on the line-number gutter;
+                                gutter_line is its 1 based logical line (breakpoint toggle) */
+    int gutter_line;
 } cui_code_editor_result;
 CUI_API cui_code_editor_result cui_code_editor_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_code_editor_opts *opts);
 /* On the editor's next frame: put the caret at a line and column (1 based),

@@ -22653,6 +22653,7 @@ typedef struct {
     const cui_text_mark *marks; int nmarks;   /* the app's marks that reach the lines in view */
     cui_color mark_colors[7];
     const cui_diag_mark *diags; int ndiags;   /* Fangcun patch: the marked lines in view */
+    const int *bkpts; int nbkpts;             /* Fangcun patch: the breakpoint lines in view */
     const char *placeholder;
     float size, lh, cw, gutter, view_h;
     double sy, max_sy;
@@ -22745,10 +22746,15 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
             float w = cui__text_width(ui, CUI_FONT_MONO, p->size, num, -1, true);
             bool on = p->show_line && line == p->caret_line;
             cui__draw_text_line(ui, CUI_FONT_MONO, p->size, gx - 10 - w, y + ty, on ? p->num_on : p->num, num, -1, true);
+            bool bp = false;   /* Fangcun patch: a breakpoint dot wins over the diagnostics dot */
+            for (int q = 0; q < p->nbkpts; q++)
+                if (p->bkpts[q] - 1 == line) { bp = true; break; }
             int sev = -1;   /* Fangcun patch: the harshest diagnostics marker on this line */
             for (int q = 0; q < p->ndiags; q++)
                 if (p->diags[q].line - 1 == line && (sev < 0 || p->diags[q].severity < sev)) sev = p->diags[q].severity;
-            if (sev >= 0 && sev <= 2)
+            if (bp)
+                cui_draw_circle(ui, (cui_vec2){ r.x + 6.5f, y + p->lh * 0.5f }, 4.5f, CUI_C(ui, DANGER));
+            else if (sev >= 0 && sev <= 2)
                 cui_draw_circle(ui, (cui_vec2){ r.x + 6.5f, y + p->lh * 0.5f }, 3.0f,
                                 sev == 0 ? CUI_C(ui, DANGER) : sev == 1 ? CUI_C(ui, WARNING) : CUI_C(ui, INFO));
         }
@@ -22952,6 +22958,7 @@ typedef struct {
     bool word_mod, line_mod;            /* the platform's word and line modifiers */
     cui_interact lr;
     bool focused;
+    bool gutter_click; int gutter_line;   /* Fangcun patch: a left press on the gutter, 1 based line */
     int caret_line, caret_col;  /* the caret's logical line and column within it */
     int caret_row, caret_lcol;  /* the caret's visual row and column within it (wrap) */
 } cui__edf;
@@ -23095,6 +23102,12 @@ static void cui__edf_press(cui__edf *f, int line, float col) {
     }
     int pos = ui->mx < f->gx ? cui__ed_pos(E, cui__edf_hit_line(f, line), 0) : cui__edf_hit_pos(f, line, col);
     int clicks = ui->click_count;
+    if (ui->mx < f->gx) {   /* Fangcun patch: the gutter press's logical line, for breakpoint toggling */
+        int gl = cui__edf_hit_line(f, line) + 1;
+        if (gl < 1) gl = 1;
+        if (E->nl && gl > E->nl) gl = E->nl;
+        f->gutter_click = true; f->gutter_line = gl;
+    }
     st->drag = ui->mx < f->gx ? 3 : clicks >= 3 ? 3 : clicks == 2 ? 2 : 1;
     if (st->drag == 1) {
         e->cursor = pos;
@@ -23633,6 +23646,15 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
         }
         p->diags = keep; p->ndiags = c;
     }
+    if (f->o->bkpts && f->o->bkpt_count > 0) {   /* Fangcun patch: the breakpoint lines in view, copied */
+        int c = 0;
+        int *keep = cui__frame_alloc(ui, sizeof *keep * (size_t)CUI_MAX(1, f->o->bkpt_count));
+        for (int k = 0; k < f->o->bkpt_count; k++) {
+            int l = f->o->bkpts[k] - 1;
+            if (l >= first && l < last) keep[c++] = f->o->bkpts[k];
+        }
+        p->bkpts = keep; p->nbkpts = c;
+    }
     cui__syntax_colors(ui, p->colors);
     cui_color fg = CUI_C(ui, FOREGROUND);
     cui_color acc = ui->accent == CUI_ACCENT_NEUTRAL ? cui_oklch(0.6f, 0.13f, 250, 1) : CUI_C(ui, ACCENT);
@@ -23773,6 +23795,8 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
        opens at the pointer right after this call. */
     res.context_menu = ui->mpressed[CUI_MOUSE_RIGHT] && f.lr.hovered &&
                        !f.over_vbar && !f.over_hbar && ui->mx >= f.gx;
+    res.gutter_click = f.gutter_click;   /* Fangcun patch: a left press on the gutter */
+    res.gutter_line = f.gutter_line;
     ui->last_id = res.context_menu ? f.lid : f.id;
 
     res.changed = E.changed;
