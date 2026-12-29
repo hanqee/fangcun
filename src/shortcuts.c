@@ -20,8 +20,9 @@ static const binding bindings[] = {
     /* Ctrl rather than the platform primary: Cmd+Tab is the system switcher. */
     { FC_ACTION_TAB_NEXT, CUI_MOD_CTRL, CUI_KEY_TAB },
     { FC_ACTION_TAB_PREV, CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_TAB },
-    { FC_ACTION_TAB_NEXT, CUI_MOD_CTRL, CUI_KEY_PAGE_DOWN },
-    { FC_ACTION_TAB_PREV, CUI_MOD_CTRL, CUI_KEY_PAGE_UP },
+    /* 0083 S3：翻页组合无系统冲突，跟随平台主修饰键（文案同走 Cmd/Ctrl 分支）。 */
+    { FC_ACTION_TAB_NEXT, P, CUI_KEY_PAGE_DOWN },
+    { FC_ACTION_TAB_PREV, P, CUI_KEY_PAGE_UP },
     /* 0103 R4：调试键位（无启动快捷键：启动需要先有产物）。 */
     { FC_ACTION_DEBUG_CONTINUE, 0, CUI_KEY_F8 },
     { FC_ACTION_DEBUG_STEP_OVER, 0, CUI_KEY_F10 },

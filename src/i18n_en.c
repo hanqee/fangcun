@@ -4,7 +4,6 @@
 
 const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_FILE] = "File",
-    [UI_EXECUTE_MENU] = "Execute",
     [UI_HELP] = "Help",
     [UI_TOOLS_MENU] = "Tools",
     [UI_NEW_C] = "C file",
@@ -112,7 +111,6 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_STATIC_DESC] = "Compiled into the programs that use it; one file, simplest to deploy",
     [UI_SHARED_DESC] = "Loaded at runtime; shared across programs and upgradable independently",
     [UI_WIZARD_HINT] = "Both templates target CMake 3.16 (C11 / C++17)",
-    [UI_WINDOW_MENU] = "Window",
     [UI_SAVE_ALL_MENU] = "Save All",
     [UI_CLOSE_ALL_MENU] = "Close All Tabs",
     [UI_EXIT] = "Exit",
@@ -450,4 +448,7 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_AGENT_REBUILD_TITLE] = "Rebuild AI Session",
     [UI_AGENT_REBUILD_MSG] = "Model configuration changed. Applying will rebuild the current Agent session and clear the chat history. Continue?",
     [UI_OPTIONS_INVALID] = "Settings validation failed; nothing was saved",
+    [UI_EDIT_MENU] = "Edit",
+    [UI_RUN_MENU] = "Run",
+    [UI_GIT_MENU] = "Git",
 };

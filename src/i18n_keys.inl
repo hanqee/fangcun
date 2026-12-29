@@ -7,7 +7,6 @@
 #endif
 
 X(UI_FILE, "文件")
-X(UI_EXECUTE_MENU, "执行")
 X(UI_HELP, "帮助")
 X(UI_TOOLS_MENU, "工具")
 X(UI_NEW_C, "C 文件")
@@ -112,7 +111,6 @@ X(UI_LIB_TYPE_DESC, "区分公开头文件与内部实现，构建为静态或�
 X(UI_STATIC_DESC, "编译进使用它的程序，单文件即完整，部署最简单")
 X(UI_SHARED_DESC, "运行时单独加载，可被多个程序共享，便于独立升级")
 X(UI_WIZARD_HINT, "C 与 C++ 模板均遵循 CMake 3.16 基线（C11 / C++17）")
-X(UI_WINDOW_MENU, "窗口")
 X(UI_SAVE_ALL_MENU, "全部保存")
 X(UI_CLOSE_ALL_MENU, "关闭全部标签页")
 X(UI_EXIT, "退出")
@@ -454,3 +452,6 @@ X(UI_COMPILER_OK, "确定")
 X(UI_AGENT_REBUILD_TITLE, "重建 AI 会话")
 X(UI_AGENT_REBUILD_MSG, "模型配置已变更，应用后当前 Agent 会话将被重建，聊天记录会清空。是否继续？")
 X(UI_OPTIONS_INVALID, "设置项校验未通过，未保存任何改动")
+X(UI_EDIT_MENU, "编辑")
+X(UI_RUN_MENU, "运行")
+X(UI_GIT_MENU, "Git")

@@ -113,6 +113,11 @@ typedef struct {
     float md_ratio;                /* editor:preview split for Markdown tabs, session-only */
     int editor_line, editor_column; /* caret of the active editor, for the status bar */
     int wrap_view;               /* View-menu soft wrap override: -1 follows settings */
+    /* 0083 S3：编辑菜单命令延后一帧回投 draw_editor 作用域消费，
+       与右键菜单同路径；undo/redo 可用性取上一帧快照供菜单禁用态。 */
+    int edit_cmd;
+    bool edit_find;
+    bool editor_can_undo, editor_can_redo;
 } app_ui;
 
 typedef struct {
@@ -2575,6 +2580,7 @@ static cui_app *app;
 static void toggle_project_panel(app_state *a);
 static void toggle_git_panel(app_state *a);
 static void toggle_git_log(app_state *a);
+static void toggle_agent_panel(app_state *a);
 
 /* 0103 第三批：启动调试入口。解析 kit gdb、可执行产物与工作目录后
    交给 debug_ui worker；产物缺失或未配 gdb 时给出可操作的提示。 */
@@ -2629,8 +2635,6 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_CLOSE_FOLDER: request_close_folder(a); break;
     case FC_ACTION_COMPILE: compile_action(a); break;
     case FC_ACTION_BUILD_RUN: build_run_action(a); break;
-    case FC_ACTION_SHOW_OUTPUT: a->ui.bottom_visible = true; break;
-    case FC_ACTION_HIDE_OUTPUT: a->ui.bottom_visible = false; break;
     case FC_ACTION_TOGGLE_OUTPUT: a->ui.bottom_visible = !a->ui.bottom_visible; break;
     case FC_ACTION_ZOOM_IN: set_text_zoom(a, ui, a->ui.text_zoom_step + 1); break;
     case FC_ACTION_ZOOM_OUT: set_text_zoom(a, ui, a->ui.text_zoom_step - 1); break;
@@ -2669,6 +2673,17 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
         if (fc_dbgui_step_into() == FC_INVALID) message_text(a, UI_DEBUG_NOT_STARTED);
         break;
     case FC_ACTION_DEBUG_STOP: fc_dbgui_stop(); break;
+    /* 0083 S3：编辑菜单命令只挂起，由 draw_editor 在编辑器作用域内回投，
+       与右键菜单共用同一执行路径；无标签页时不动作。 */
+    case FC_ACTION_EDIT_UNDO: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_UNDO; break;
+    case FC_ACTION_EDIT_REDO: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_REDO; break;
+    case FC_ACTION_EDIT_CUT: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_CUT; break;
+    case FC_ACTION_EDIT_COPY: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_COPY; break;
+    case FC_ACTION_EDIT_PASTE: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_PASTE; break;
+    case FC_ACTION_EDIT_PASTE_PLAIN: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_PASTE_PLAIN; break;
+    case FC_ACTION_EDIT_SELECT_ALL: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_SELECT_ALL; break;
+    case FC_ACTION_EDIT_FIND: if (current(a)) a->ui.edit_find = true; break;
+    case FC_ACTION_TOGGLE_AGENT: toggle_agent_panel(a); break;
     case FC_ACTION_NONE: break;
     }
 }
@@ -2779,6 +2794,11 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         a->ui.jump_tab_id = 0;
     }
     editor_context_menu(ui, a, &edit);
+    /* 0083 S3：编辑菜单的可用性快照与延后命令回投（与右键菜单同作用域）。 */
+    a->ui.editor_can_undo = cui_code_editor_can_undo(ui, "source");
+    a->ui.editor_can_redo = cui_code_editor_can_redo(ui, "source");
+    if (a->ui.edit_cmd) { cui_code_editor_exec(ui, "source", a->ui.edit_cmd); a->ui.edit_cmd = 0; }
+    if (a->ui.edit_find) { cui_code_editor_find(ui, "source", ""); a->ui.edit_find = false; }
     if (edit.changed) tab->doc.dirty = 1;
     if (edit.refused) message_text(a, UI_EDITOR_LIMIT);
     a->ui.editor_line = edit.line;
@@ -2882,17 +2902,18 @@ static void toggle_git_log(app_state *a) {
 static void draw_project_entry(cui_ctx *ui, app_state *a) {
     cui_column(ui, .id = "project-entry", .width = CUI_PX(48), .height = CUI_FILL,
                .pad_x = 5, .pad_y = 8, .bg = CUI_COLOR_SURFACE_MUTED) {
+        /* 0083 S3：窄条四钮全部收编进 perform_action 单路径。 */
         if (cui_icon_button(ui, CUI_ICON_FOLDER_OPEN,
                             .tooltip = T(a, a->ui.project_panel_visible ?
                                          UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL),
                             .selected = a->ui.project_panel_visible))
-            toggle_project_panel(a);
+            perform_action(a, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
         if (a->git.git_state.is_repo) {
             cui_separator(ui);
             if (cui_icon_button(ui, CUI_ICON_GIT_BRANCH,
                                 .tooltip = T(a, UI_GIT_PANEL),
                                 .selected = a->ui.git_panel_visible))
-                toggle_git_panel(a);
+                perform_action(a, ui, FC_ACTION_GIT_PANEL);
         }
         /* spacer 常在底部落位：历史图标（有仓库时）随后，Agent 图标永远在最底部。 */
         cui_spacer(ui);
@@ -2900,13 +2921,13 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
             if (cui_icon_button(ui, CUI_ICON_HISTORY,
                                 .tooltip = T(a, UI_GIT_LOG_PANEL),
                                 .selected = a->ui.bottom_visible && a->ui.bottom_tab == 3))
-                toggle_git_log(a);
+                perform_action(a, ui, FC_ACTION_GIT_LOG);
         }
         if (cui_icon_button(ui, CUI_ICON_SPARKLES,
                             .tooltip = T(a, a->ui.agent_panel_visible ?
                                          UI_AGENT_CLOSE : UI_AGENT_PANEL),
                             .selected = a->ui.agent_panel_visible))
-            toggle_agent_panel(a);
+            perform_action(a, ui, FC_ACTION_TOGGLE_AGENT);
     }
 }
 
@@ -4537,7 +4558,7 @@ static void draw_project_panel(cui_ctx *ui, app_state *a) {
 typedef struct {
     char hint_new[32], hint_open[32], hint_open_folder[32], hint_save[32],
          hint_close[32], hint_output[32], hint_zoom_in[32], hint_zoom_out[32],
-         hint_zoom_reset[32];
+         hint_zoom_reset[32], hint_tab_next[32], hint_tab_prev[32];
 } fc_action_hints;
 
 static void build_action_hints(fc_action_hints *h) {
@@ -4551,6 +4572,8 @@ static void build_action_hints(fc_action_hints *h) {
     snprintf(h->hint_zoom_in, sizeof h->hint_zoom_in, "%s =", primary);
     snprintf(h->hint_zoom_out, sizeof h->hint_zoom_out, "%s -", primary);
     snprintf(h->hint_zoom_reset, sizeof h->hint_zoom_reset, "%s 0", primary);
+    snprintf(h->hint_tab_next, sizeof h->hint_tab_next, "%s PageDown", primary);
+    snprintf(h->hint_tab_prev, sizeof h->hint_tab_prev, "%s PageUp", primary);
 }
 
 static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
@@ -4576,10 +4599,82 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                 if (cui_menu_item(ui, T(&state, UI_CLOSE_FOLDER),
                                   .disabled = !state.session.workspace[0])) perform_action(&state, ui, FC_ACTION_CLOSE_FOLDER);
                 cui_menu_separator(ui);
+                /* 0083 S3：最近项目直开工作区（open_workspace 单入口）；
+                   菜单项无 tooltip，用全路径保证行行可辨。 */
+                cui_menu_item(ui, T(&state, UI_RECENT_PROJECTS), .disabled = true);
+                if (!state.prefs.preferences.recent_count)
+                    cui_menu_item(ui, T(&state, UI_NO_RECENT), .disabled = true);
+                for (int i = 0; i < state.prefs.preferences.recent_count; i++) {
+                    const char *recent = state.prefs.preferences.recent_folders[i];
+                    if (cui_menu_item(ui, recent)) open_workspace(&state, recent);
+                }
+                cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_EXIT)))
                     perform_action(&state, ui, FC_ACTION_EXIT);
             }
-            cui_menu_bar_menu(ui, T(&state, UI_EXECUTE_MENU)) {
+            cui_menu_bar_menu(ui, T(&state, UI_EDIT_MENU)) {
+                /* 0083 S3：编辑菜单。命令经 perform_action 挂起、draw_editor
+                   回投，与右键菜单同路径；文案同走主修饰键分支。 */
+                bool has_tab = current(&state) != NULL;
+                const char *prim = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
+                char hint[16];
+                snprintf(hint, sizeof hint, "%s Z", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_UNDO), .shortcut = hint,
+                                  .disabled = !has_tab || !state.ui.editor_can_undo))
+                    perform_action(&state, ui, FC_ACTION_EDIT_UNDO);
+                snprintf(hint, sizeof hint, "%s ⇧Z", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_REDO), .shortcut = hint,
+                                  .disabled = !has_tab || !state.ui.editor_can_redo))
+                    perform_action(&state, ui, FC_ACTION_EDIT_REDO);
+                cui_menu_separator(ui);
+                snprintf(hint, sizeof hint, "%s X", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_CUT), .shortcut = hint, .disabled = !has_tab))
+                    perform_action(&state, ui, FC_ACTION_EDIT_CUT);
+                snprintf(hint, sizeof hint, "%s C", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_COPY), .shortcut = hint, .disabled = !has_tab))
+                    perform_action(&state, ui, FC_ACTION_EDIT_COPY);
+                snprintf(hint, sizeof hint, "%s V", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_PASTE), .shortcut = hint, .disabled = !has_tab))
+                    perform_action(&state, ui, FC_ACTION_EDIT_PASTE);
+                snprintf(hint, sizeof hint, "%s Shift V", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_PASTE_PLAIN), .shortcut = hint, .disabled = !has_tab))
+                    perform_action(&state, ui, FC_ACTION_EDIT_PASTE_PLAIN);
+                snprintf(hint, sizeof hint, "%s A", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_SELECT_ALL), .shortcut = hint, .disabled = !has_tab))
+                    perform_action(&state, ui, FC_ACTION_EDIT_SELECT_ALL);
+                cui_menu_separator(ui);
+                snprintf(hint, sizeof hint, "%s F", prim);
+                if (cui_menu_item(ui, T(&state, UI_CTX_FIND), .shortcut = hint, .disabled = !has_tab))
+                    perform_action(&state, ui, FC_ACTION_EDIT_FIND);
+            }
+            cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
+                if (cui_menu_item(ui, T(&state, state.ui.project_panel_visible ?
+                                             UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL)))
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
+                cui_menu_separator(ui);
+                /* 0083 S3：标签切换自删除的"窗口"菜单移入，文案走主修饰键分支。 */
+                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = h->hint_tab_next)) perform_action(&state, ui, FC_ACTION_TAB_NEXT);
+                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = h->hint_tab_prev)) perform_action(&state, ui, FC_ACTION_TAB_PREV);
+                cui_menu_separator(ui);
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
+                                 .disabled = state.ui.text_zoom_step >= 11))
+                    perform_action(&state, ui, FC_ACTION_ZOOM_IN);
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
+                                 .disabled = state.ui.text_zoom_step <= -3))
+                    perform_action(&state, ui, FC_ACTION_ZOOM_OUT);
+                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = h->hint_zoom_reset))
+                    perform_action(&state, ui, FC_ACTION_ZOOM_RESET);
+                cui_menu_separator(ui);
+                /* OpenIDEA: soft wrap toggles here without persisting the choice */
+                if (cui_menu_item(ui, T(&state, UI_SOFT_WRAP_LABEL), .checked = wrap_active(&state) != 0))
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_SOFT_WRAP);
+                editor_tab *menu_tab = current(&state);
+                if (menu_tab && menu_tab->doc.language == FC_MD &&
+                    cui_menu_item(ui, T(&state, UI_MD_PREVIEW),
+                                  .checked = menu_tab->md_preview))
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_MD_PREVIEW);
+            }
+            cui_menu_bar_menu(ui, T(&state, UI_RUN_MENU)) {
                 if (cui_menu_item(ui, T(&state, UI_COMPILE), .shortcut = "F9",
                                   .disabled = !state.session.project_mode && !current(&state)))
                     perform_action(&state, ui, FC_ACTION_COMPILE);
@@ -4602,42 +4697,15 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                                   .disabled = !fc_dbgui_alive()))
                     perform_action(&state, ui, FC_ACTION_DEBUG_STOP);
                 cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_SHOW_OUTPUT))) perform_action(&state, ui, FC_ACTION_SHOW_OUTPUT);
-                if (cui_menu_item(ui, T(&state, UI_HIDE_OUTPUT))) perform_action(&state, ui, FC_ACTION_HIDE_OUTPUT);
+                /* 0083 S3：显示/隐藏输出合并为单切换项。 */
+                if (cui_menu_item(ui, T(&state, state.ui.bottom_visible ?
+                                             UI_HIDE_OUTPUT : UI_SHOW_OUTPUT),
+                                  .shortcut = h->hint_output,
+                                  .checked = state.ui.bottom_visible))
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
             }
-            cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
-                if (cui_menu_item(ui, T(&state, state.ui.project_panel_visible ?
-                                             UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL)))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
-                                 .disabled = state.ui.text_zoom_step >= 11))
-                    perform_action(&state, ui, FC_ACTION_ZOOM_IN);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
-                                 .disabled = state.ui.text_zoom_step <= -3))
-                    perform_action(&state, ui, FC_ACTION_ZOOM_OUT);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = h->hint_zoom_reset))
-                    perform_action(&state, ui, FC_ACTION_ZOOM_RESET);
-                cui_menu_separator(ui);
-                /* OpenIDEA: soft wrap toggles here without persisting the choice */
-                if (cui_menu_item(ui, T(&state, UI_SOFT_WRAP_LABEL), .checked = wrap_active(&state) != 0))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_SOFT_WRAP);
-                editor_tab *menu_tab = current(&state);
-                if (menu_tab && menu_tab->doc.language == FC_MD &&
-                    cui_menu_item(ui, T(&state, UI_MD_PREVIEW),
-                                  .checked = menu_tab->md_preview))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_MD_PREVIEW);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_WINDOW_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = "Ctrl PageDown")) perform_action(&state, ui, FC_ACTION_TAB_NEXT);
-                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = "Ctrl PageUp")) perform_action(&state, ui, FC_ACTION_TAB_PREV);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = h->hint_close)) perform_action(&state, ui, FC_ACTION_CLOSE_TAB);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) perform_action(&state, ui, FC_ACTION_CLOSE_ALL);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_TOOLS_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_OPTIONS))) perform_action(&state, ui, FC_ACTION_OPTIONS);
-                cui_menu_separator(ui);
+            cui_menu_bar_menu(ui, T(&state, UI_GIT_MENU)) {
+                /* 0083 S3：Git 项自"工具"菜单平移为顶层，禁用条件不变。 */
                 if (cui_menu_item(ui, T(&state, UI_GIT_PANEL), .disabled = !state.git.git_state.is_repo))
                     perform_action(&state, ui, FC_ACTION_GIT_PANEL);
                 if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git.git_state.is_repo,
@@ -4652,6 +4720,9 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                     perform_action(&state, ui, FC_ACTION_GIT_PUSH);
                 if (cui_menu_item(ui, T(&state, UI_GIT_PULL), .disabled = !state.git.git_state.is_repo))
                     perform_action(&state, ui, FC_ACTION_GIT_PULL);
+            }
+            cui_menu_bar_menu(ui, T(&state, UI_TOOLS_MENU)) {
+                if (cui_menu_item(ui, T(&state, UI_OPTIONS))) perform_action(&state, ui, FC_ACTION_OPTIONS);
             }
             cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
                 if (cui_menu_item(ui, T(&state, UI_ABOUT)))
@@ -4703,8 +4774,12 @@ static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
                 if (cui_toolbar_button(ui, CUI_ICON_BUG,
                                        .tooltip = T(&state, UI_DEBUG_START)))
                     perform_action(&state, ui, FC_ACTION_DEBUG_START);
-                cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = h->hint_output,
-                                   .toggle = &state.ui.bottom_visible);
+                /* 0083 S3：输出钮改走 perform_action 单路径；toggle 态用帧内
+                   局部镜像显示，点击回投 TOGGLE_OUTPUT 统一翻转。 */
+                bool output_on = state.ui.bottom_visible;
+                if (cui_toolbar_button(ui, CUI_ICON_SQUARE_TERMINAL, .tooltip = T(&state, UI_OUTPUT), .shortcut = h->hint_output,
+                                       .toggle = &output_on))
+                    perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
             }
             cui_toolbar_group(ui) {
                 if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
