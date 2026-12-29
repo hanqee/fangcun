@@ -1,0 +1,995 @@
+/* 0103 第三批（0005 §十 R4 UI 层）：变量／调用栈／断点标记的驱动端。
+   会话仅由本文件的 worker 线程 pump（fc_proc_write 在 Windows 可能阻塞，
+   UI 线程禁止触泵）；UI 只读 view 快照、写请求信箱。展开机把
+   debugger 的 varobj 命令与 stl_render 的渲染结果串成树，MI 文本不外露。 */
+#include "debug_ui.h"
+#include "i18n.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+enum { TK_EXEC_RUN = 1, TK_EXEC_CONT, TK_EXEC_NEXT, TK_EXEC_STEP };
+
+enum {
+    TASK_NONE = 0,
+    TASK_BK_ADD,     /* file:line 下断点（会话层自登记 pending） */
+    TASK_BK_DEL,     /* 删除会话中的 file:line 断点 */
+    TASK_EXEC,       /* 运行／继续／步过／步入（arg=TK_EXEC_*），入队即完 */
+    TASK_FRAME,      /* 切换帧并按新帧重建根节点 */
+    TASK_STOPSYNC,   /* 停止后自动链：栈→局部→建根＋排队容器 */
+    TASK_EXPAND      /* 展开 node key（容器走渲染链，普通走 raw 子级） */
+};
+
+/* 展开机阶段。-1＝本节点展开失败（保留原值不再自动重试）。 */
+enum {
+    XS_NONE = 0,      /* 尚未 -var-create */
+    XS_WAIT_CREATE,   /* 等根 varobj 行出现 */
+    XS_BFS_ISSUE,     /* 补发下一层 children */
+    XS_BFS_WAIT,
+    XS_SIZE_ISSUE,    /* vector：sizeof(元素) */
+    XS_SIZE_WAIT,
+    XS_RAW_WAIT,      /* 非容器／CHILDREN 形态：等 dv 的直接子级 */
+    XS_ARR_ISSUE,     /* 渲染出伪数组：children(va) */
+    XS_ARR_WAIT,
+    XS_DONE = 9
+};
+
+#define TASKQ 16
+#define BK_PRE 64
+#define DEADLINE_TICKS 300      /* 约 6s：单任务超时即弃，回落原值 */
+#define BFS_MAX_CMDS 12          /* 每容器补发 children 上限 */
+#define EAGER_CAP 24             /* 每次停止自动渲染的容器数上限 */
+
+typedef struct {
+    int kind;
+    char file[FC_DBG_FILE_CAP];
+    int line;
+    int key;
+    unsigned long wait;   /* 发送时记录的 cmd_done，超过即回执已到 */
+    int ticks;
+    int stage;            /* TASK_STOPSYNC：0 发栈，1 发局部，2 等局部 */
+} dbg_task;
+
+/* 与 pool 平行的内部字段（不发布给 UI）。 */
+typedef struct {
+    char expr[FC_DBG_VARO_NAME]; /* 建树用的求值表达式（局部名/成员路径） */
+    char var[FC_DBG_VARO_NAME];  /* 根 varobj 名 "dv<key>"；未建为空 */
+    char van[FC_DBG_VARO_NAME];  /* 伪数组 varobj 名 "va<key>" */
+    fc_stl_view view;
+    int view_valid;
+    int stage;
+    int cmdn;             /* 本节点已发的 children 命令数（BFS 预算） */
+    int bfs_at;           /* varos 扫描游标 */
+    unsigned long long elem_size;
+    unsigned loaded : 1;    /* 子级已挂 */
+    unsigned listed_root : 1; /* dv 直接子级已列出 */
+    unsigned user_open : 1;
+} db_priv;
+
+static pthread_mutex_t dbglk = PTHREAD_MUTEX_INITIALIZER;
+static fc_debug_session sess;
+static int th_alive, stop_req, term_sent;
+
+static dbg_task taskq[TASKQ];
+static int tqh, tqn;
+static dbg_task cur;
+static int cur_active;
+
+static fc_dbgui_node pool[FC_DBGUI_MAX_NODES];
+static db_priv priv[FC_DBGUI_MAX_NODES];
+static int pool_count, pool_seq;
+static int eagerq[FC_DBGUI_MAX_NODES];
+static int eqh, eqn;
+
+static struct {
+    char file[FC_DBG_FILE_CAP];
+    int line;
+} pre[BK_PRE];
+static int pre_count;
+
+static int pub_sel_frame;
+static fc_dbgui_view pub;      /* worker 每拍重建，UI 加锁读 */
+static int tree_gen;           /* 根重建后翻 id，树表展开态不残留 */
+static float split_ratio = 0.5f;
+
+/* ---------- 小工具 ---------- */
+
+static const char *path_base(const char *p) {
+    const char *s = p, *s2;
+    for (s2 = p; *s2; s2++)
+        if (*s2 == '/' || *s2 == '\\') s = s2 + 1;
+    return s;
+}
+
+/* 断点行归属判定：全路径相等或基名相等（gdb 回执常缺目录段）。 */
+static int file_matches(const char *a, const char *b) {
+    if (!a[0] || !b[0]) return 0;
+    if (!strcmp(a, b)) return 1;
+    const char *ba = path_base(a), *bb = path_base(b);
+    return ba[0] && bb[0] && !strcmp(ba, bb);
+}
+
+/* pool 内按 key 找下标。 */
+static int pool_find(int key) {
+    for (int i = 0; i < pool_count; i++)
+        if (pool[i].key == key) return i;
+    return -1;
+}
+
+static void pool_link(int parent, int child) {
+    pool[child].parent = parent;
+    pool[child].next = -1;
+    if (parent >= 0) {
+        if (pool[parent].first < 0) pool[parent].first = child;
+        else pool[pool[parent].last].next = child;
+        pool[parent].last = child;
+    }
+}
+
+/* 追加一个节点；池满返回 -1。 */
+static int pool_add(int parent, const char *label, const char *type,
+                    const char *value, int expandable) {
+    if (pool_count >= FC_DBGUI_MAX_NODES) return -1;
+    fc_dbgui_node *n = &pool[pool_count];
+    db_priv *pp = &priv[pool_count];
+    memset(n, 0, sizeof *n);
+    memset(pp, 0, sizeof *pp);
+    snprintf(n->label, sizeof n->label, "%s", label);
+    snprintf(n->type, sizeof n->type, "%s", type ? type : "");
+    snprintf(n->value, sizeof n->value, "%s", value ? value : "");
+    n->key = ++pool_seq;
+    n->parent = parent;
+    n->first = n->next = n->last = -1;
+    n->expandable = (unsigned)expandable;
+    pool_link(parent, pool_count);
+    return pool_count++;
+}
+
+static const fc_debug_varobj *varo_find(const char *name) {
+    for (int i = 0; i < sess.st.varo_count; i++)
+        if (!strcmp(sess.st.varos[i].name, name)) return &sess.st.varos[i];
+    return NULL;
+}
+
+/* prefix 后的直接子级：成员为 ".name"，数组元素为 ".[i]"；孙代以下剔除。 */
+static int varo_immediate_children(const char *prefix,
+                                   const fc_debug_varobj **out, int cap) {
+    size_t pl = strlen(prefix);
+    int n = 0;
+    for (int i = 0; i < sess.st.varo_count && n < cap; i++) {
+        const fc_debug_varobj *r = &sess.st.varos[i];
+        if (strncmp(r->name, prefix, pl) || r->name[pl] != '.') continue;
+        const char *rest = r->name + pl + 1;
+        if (rest[0] == '[') { /* "[i]"：右括号后不得再有内容 */
+            const char *e = strchr(rest, ']');
+            if (!e || e[1]) continue;
+        } else if (strpbrk(rest, ".[")) {
+            continue;
+        }
+        out[n++] = r;
+    }
+    return n;
+}
+
+/* 某根 varobj 下的全部后代行（渲染层按末段查叶子，点分前缀过滤即可）。 */
+static int varo_descendant_rows(const char *prefix, fc_stl_member *rows,
+                                int cap) {
+    size_t pl = strlen(prefix);
+    int n = 0;
+    for (int i = 0; i < sess.st.varo_count && n < cap; i++) {
+        const fc_debug_varobj *r = &sess.st.varos[i];
+        if (strncmp(r->name, prefix, pl) || r->name[pl] != '.') continue;
+        snprintf(rows[n].name, sizeof rows[n].name, "%s", r->name);
+        snprintf(rows[n].value, sizeof rows[n].value, "%s", r->value);
+        n++;
+    }
+    return n;
+}
+
+/* 容器类别对应的必需叶子（stl_render 的布局成员名）。 */
+static const char *const *needed_leaves(fc_stl_kind kind) {
+    static const char *vec[] = {"_M_start", "_M_finish", NULL};
+    static const char *str[] = {"_M_p", "_M_string_length", NULL};
+    static const char *cnt[] = {"_M_node_count", NULL};
+    static const char *uptr[] = {"_M_head_ptr", NULL};
+    static const char *sptr[] = {"_M_ptr", NULL};
+    switch (kind) {
+        case FC_STL_VECTOR: return vec;
+        case FC_STL_STRING: return str;
+        case FC_STL_MAP:
+        case FC_STL_SET: return cnt;
+        case FC_STL_UNIQUE_PTR: return uptr;
+        case FC_STL_SHARED_PTR: return sptr;
+        default: return NULL;
+    }
+}
+
+static int leaves_present(const char *var, fc_stl_kind kind) {
+    const char *const *leaves = needed_leaves(kind);
+    if (!leaves) return 1; /* pair：无必需叶子，raw 子级即 first/second */
+    for (int i = 0; leaves[i]; i++) {
+        char full[FC_DBG_VARO_NAME];
+        snprintf(full, sizeof full, "%s.%s", var, leaves[i]);
+        if (varo_find(full)) continue;
+        /* libstdc++ 嵌套层级不定（_M_impl._M_start 等）：扫后代尾段 */
+        size_t fl = strlen(leaves[i]);
+        int found = 0;
+        for (int k = 0; k < sess.st.varo_count; k++) {
+            const char *nm = sess.st.varos[k].name;
+            size_t nl = strlen(nm);
+            if (nl > fl + 1 && nm[nl - fl - 1] == '.' &&
+                !strcmp(nm + (nl - fl), leaves[i]) &&
+                !strncmp(nm, var, strlen(var))) { found = 1; break; }
+        }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+/* 无锁版本要求：以下函数只在 worker 线程（持 dbglk）调用。 */
+
+/* 停止/换帧后重建根层；按旧根名保留开合态。 */
+static void rebuild_roots(void) {
+    char keep[FC_DBGUI_MAX_NODES][FC_DBG_VARO_NAME];
+    int nk = 0;
+    for (int i = 0; i < pool_count && nk < FC_DBGUI_MAX_NODES; i++)
+        if (priv[i].user_open && pool[i].parent < 0)
+            snprintf(keep[nk++], sizeof keep[0], "%s", priv[i].expr);
+
+    pool_count = 0;
+    eqh = eqn = 0;
+    int budget = EAGER_CAP;
+    for (int i = 0; i < sess.st.var_count; i++) {
+        const fc_debug_var *v = &sess.st.vars[i];
+        char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
+        fc_stl_kind kind = fc_stl_classify(v->type, e1, sizeof e1, e2,
+                                           sizeof e2);
+        int expandable = kind != FC_STL_NONE ||
+                         !strcmp(v->value, "{...}");
+        int idx = pool_add(-1, v->name, v->type, v->value, expandable);
+        if (idx < 0) break;
+        snprintf(priv[idx].expr, sizeof priv[idx].expr, "%s", v->name);
+        for (int k = 0; k < nk; k++)
+            if (!strcmp(keep[k], priv[idx].expr)) priv[idx].user_open = 1;
+        if (kind != FC_STL_NONE && budget > 0 && eqn < FC_DBGUI_MAX_NODES) {
+            eagerq[eqn++] = pool[idx].key;
+            budget--;
+        }
+    }
+    tree_gen ^= 1;
+}
+
+/* 挂某 varobj 根的直接子级为节点（raw 视图；元素行同样适用）。 */
+static void attach_children(int parent, const char *varprefix) {
+    const fc_debug_varobj *rows[64];
+    int n = varo_immediate_children(varprefix, rows, 64);
+    for (int i = 0; i < n; i++) {
+        const fc_debug_varobj *r = rows[i];
+        const char *label = r->name + strlen(varprefix) + 1; /* 首点已切 */
+        char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
+        int kind = fc_stl_classify(r->type, e1, sizeof e1, e2, sizeof e2);
+        int idx = pool_add(parent, label, r->type, r->value,
+                           kind != FC_STL_NONE || r->numchild > 0 ||
+                           !strcmp(r->value, "{...}"));
+        if (idx < 0) return; /* 池满：截断即止 */
+        snprintf(priv[idx].expr, sizeof priv[idx].expr, "%s", r->name);
+    }
+    if (n > 0) pool[parent].expandable = 1;
+}
+
+/* ---------- 任务机 ---------- */
+
+static int task_push(dbg_task t) {
+    if (tqn >= TASKQ) return FC_CONFLICT;
+    int tail = (tqh + tqn) % TASKQ;
+    taskq[tail] = t;
+    tqn++;
+    return FC_OK;
+}
+
+static unsigned long snap_done(void) { return sess.st.cmd_done; }
+
+static void expand_begin(int idx) {
+    db_priv *pp = &priv[idx];
+    cur.key = pool[idx].key;
+    if (pp->stage == XS_NONE) {
+        char name[FC_DBG_VARO_NAME];
+        snprintf(name, sizeof name, "dv%d", pool[idx].key);
+        unsigned long w = snap_done();
+        fc_result r = fc_debug_var_create(&sess, name, pp->expr);
+        if (r == FC_OK) {
+            snprintf(pp->var, sizeof pp->var, "%s", name);
+            cur.wait = w;
+            pp->stage = XS_WAIT_CREATE;
+        } else if (r != FC_CONFLICT) {
+            pp->stage = -1; /* 真拒绝（非法名/池满）：不重试 */
+        }
+        /* FC_CONFLICT：会话命令队积压，下一拍再发 */
+    }
+}
+
+/* 渲染＋挂子级（XS_ARR_ISSUE 前的汇合点）。 */
+static void expand_render(int idx) {
+    db_priv *pp = &priv[idx];
+    const fc_debug_varobj *root = varo_find(pp->var);
+    if (!root) { pp->stage = -1; return; }
+    fc_stl_member rows[48];
+    int n = varo_descendant_rows(pp->var, rows, 48);
+    fc_stl_view view;
+    if (fc_stl_render(root->type, rows, n, pp->elem_size, &view) != FC_OK ||
+        !view.ok) {
+        pp->view_valid = 0;
+        /* 渲染失败：回落 raw 子级（仍可能有可展开成员） */
+        unsigned long w = snap_done();
+        if (fc_debug_var_children(&sess, pp->var) == FC_OK) {
+            cur.wait = w;
+            pp->stage = XS_RAW_WAIT;
+        } else pp->stage = -1;
+        return;
+    }
+    pp->view = view;
+    pp->view_valid = 1;
+    if (view.expand == FC_STL_ARRAY_EXPR && view.expr[0]) {
+        char name[FC_DBG_VARO_NAME];
+        snprintf(name, sizeof name, "va%d", pool[idx].key);
+        unsigned long w = snap_done();
+        if (fc_debug_var_create(&sess, name, view.expr) == FC_OK) {
+            snprintf(pp->van, sizeof pp->van, "%s", name);
+            cur.wait = w;
+            pp->stage = XS_ARR_ISSUE; /* 回执后发 children */
+            snprintf(pool[idx].value, sizeof pool[idx].value, "%s",
+                     view.summary);
+        } else pp->stage = -1;
+        return;
+    }
+    /* CHILDREN／RAW 摘要形态：dv 的直接子级 */
+    if (view.expand == FC_STL_CHILDREN || n > 0) {
+        snprintf(pool[idx].value, sizeof pool[idx].value, "%s",
+                 view.summary[0] ? view.summary : "{...}");
+        unsigned long w = snap_done();
+        if (fc_debug_var_children(&sess, pp->var) == FC_OK) {
+            cur.wait = w;
+            pp->stage = XS_RAW_WAIT;
+            return;
+        }
+    }
+    pp->stage = XS_DONE;
+}
+
+/* 一次 tick 推进 cur（TASK_EXPAND）。 */
+static void expand_step(void) {
+    int idx = pool_find(cur.key);
+    if (idx < 0) { cur_active = 0; return; }
+    db_priv *pp = &priv[idx];
+    int got = sess.st.cmd_done > cur.wait;
+    switch (pp->stage) {
+        case XS_NONE:
+            expand_begin(idx);
+            break;
+        case XS_WAIT_CREATE: {
+            if (!got) break;
+            if (!varo_find(pp->var)) { pp->stage = -1; break; }
+            char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
+            const fc_debug_varobj *root = varo_find(pp->var);
+            fc_stl_kind kind = fc_stl_classify(root->type, e1, sizeof e1, e2,
+                                                sizeof e2);
+            if (kind == FC_STL_NONE) {
+                unsigned long w = snap_done();
+                if (fc_debug_var_children(&sess, pp->var) == FC_OK) {
+                    cur.wait = w;
+                    pp->stage = XS_RAW_WAIT;
+                } else pp->stage = -1;
+            } else {
+                pp->stage = XS_BFS_ISSUE;
+            }
+            break;
+        }
+        case XS_BFS_ISSUE: {
+            if (pp->cmdn >= BFS_MAX_CMDS) { expand_render(idx); break; }
+            if (!pp->listed_root) { /* 先列根直接子级，后代行才存在 */
+                unsigned long w = snap_done();
+                fc_result r = fc_debug_var_children(&sess, pp->var);
+                if (r == FC_OK) {
+                    pp->listed_root = 1;
+                    pp->cmdn++;
+                    cur.wait = w;
+                    pp->stage = XS_BFS_WAIT;
+                } else if (r != FC_CONFLICT) pp->stage = -1;
+                break;
+            }
+            const fc_debug_varobj *root = varo_find(pp->var);
+            char ce1[FC_STL_TYPE_ARG], ce2[FC_STL_TYPE_ARG];
+            fc_stl_kind kind = root ? fc_stl_classify(root->type, ce1, sizeof ce1,
+                                                      ce2, sizeof ce2)
+                                    : FC_STL_NONE;
+            if (leaves_present(pp->var, kind)) {
+                if (kind == FC_STL_VECTOR) pp->stage = XS_SIZE_ISSUE;
+                else expand_render(idx);
+                break;
+            }
+            /* 找下一条未列出的可展开后代：numchild>0（-1 未知也试） */
+            size_t vl = strlen(pp->var);
+            for (int i = pp->bfs_at; i < sess.st.varo_count; i++) {
+                const fc_debug_varobj *r = &sess.st.varos[i];
+                if (strncmp(r->name, pp->var, vl) || r->name[vl] != '.') continue;
+                pp->bfs_at = i + 1;
+                if (r->numchild == 0) continue;
+                unsigned long w = snap_done();
+                if (fc_debug_var_children(&sess, r->name) == FC_OK) {
+                    cur.wait = w;
+                    pp->cmdn++;
+                    pp->stage = XS_BFS_WAIT;
+                } else pp->stage = -1;
+                return;
+            }
+            expand_render(idx); /* 无更多可下钻：直接试渲染（缺叶子自会 ok=0） */
+            break;
+        }
+        case XS_BFS_WAIT:
+            if (!got) break;
+            pp->stage = XS_BFS_ISSUE;
+            break;
+        case XS_SIZE_ISSUE: {
+            char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
+            const fc_debug_varobj *root = varo_find(pp->var);
+            fc_stl_classify(root ? root->type : "", e1, sizeof e1, e2,
+                            sizeof e2);
+            char q[FC_DBG_CMD_CAP];
+            snprintf(q, sizeof q, "sizeof(%s)", e1);
+            unsigned long w = snap_done();
+            if (fc_debug_eval(&sess, q) == FC_OK) {
+                cur.wait = w;
+                pp->stage = XS_SIZE_WAIT;
+            } else {
+                pp->elem_size = 0;
+                expand_render(idx);
+            }
+            break;
+        }
+        case XS_SIZE_WAIT:
+            if (!got) break;
+            pp->elem_size = sess.st.eval_state == 2 ?
+                strtoull(sess.st.eval_value, NULL, 0) : 0;
+            expand_render(idx);
+            break;
+        case XS_ARR_ISSUE:
+            if (!got) break;
+            if (!varo_find(pp->van)) { pp->stage = -1; break; }
+            {
+                unsigned long w = snap_done();
+                if (fc_debug_var_children(&sess, pp->van) == FC_OK) {
+                    cur.wait = w;
+                    pp->stage = XS_ARR_WAIT;
+                } else pp->stage = -1;
+            }
+            break;
+        case XS_ARR_WAIT:
+            if (!got) break;
+            attach_children(idx, pp->van);
+            pp->loaded = 1;
+            pp->user_open = 1; /* 自动展开在停止时直接可见 */
+            pp->stage = XS_DONE;
+            break;
+        case XS_RAW_WAIT:
+            if (!got) break;
+            attach_children(idx, pp->var);
+            pp->loaded = 1;
+            pp->stage = XS_DONE;
+            break;
+        default:
+            cur_active = 0;
+            return;
+    }
+    if (pp->stage == XS_DONE || pp->stage == -1) cur_active = 0;
+}
+
+static void stopsync_step(void) {
+    switch (cur.stage) {
+        case 0: {
+            unsigned long w = snap_done();
+            if (fc_debug_refresh_stack(&sess) == FC_OK) {
+                cur.wait = w;
+                cur.stage = 1;
+            } else cur_active = 0;
+            break;
+        }
+        case 1:
+            if (sess.st.cmd_done <= cur.wait) break;
+            cur.stage = 2;
+            /* fallthrough：同一拍继续发 locals */
+        case 2: {
+            unsigned long w = snap_done();
+            if (fc_debug_refresh_locals(&sess, pub_sel_frame) == FC_OK) {
+                cur.wait = w;
+                cur.stage = 3;
+            } else cur_active = 0;
+            break;
+        }
+        case 3:
+            if (sess.st.cmd_done <= cur.wait) break;
+            rebuild_roots();
+            cur_active = 0;
+            break;
+        default:
+            cur_active = 0;
+    }
+}
+
+static void task_step(void) {
+    cur.ticks++;
+    if (cur.ticks > DEADLINE_TICKS) {
+        if (cur.kind == TASK_EXPAND) {
+            int idx = pool_find(cur.key);
+            if (idx >= 0) priv[idx].stage = -1;
+        }
+        cur_active = 0;
+        return;
+    }
+    switch (cur.kind) {
+        case TASK_BK_ADD: {
+            fc_result r = fc_debug_breakpoint(&sess, cur.file, cur.line);
+            if (r == FC_CONFLICT) break; /* 下拍重试 */
+            cur_active = 0;
+            break;
+        }
+        case TASK_BK_DEL: {
+            fc_debug_delete_breakpoint(&sess, cur.file, cur.line);
+            cur_active = 0;
+            break;
+        }
+        case TASK_EXEC: {
+            fc_result r;
+            switch (cur.line) {
+                case TK_EXEC_RUN: r = fc_debug_run(&sess); break;
+                case TK_EXEC_CONT: r = fc_debug_continue(&sess); break;
+                case TK_EXEC_NEXT: r = fc_debug_step_over(&sess); break;
+                case TK_EXEC_STEP: r = fc_debug_step_into(&sess); break;
+                default: r = FC_INVALID;
+            }
+            if (r == FC_CONFLICT) break;
+            cur_active = 0;
+            break;
+        }
+        case TASK_FRAME: {
+            if (cur.stage == 0) {
+                unsigned long w = snap_done();
+                if (fc_debug_refresh_locals(&sess, cur.line) == FC_OK) {
+                    cur.wait = w;
+                    cur.stage = 1;
+                } else cur_active = 0;
+                break;
+            }
+            if (sess.st.cmd_done <= cur.wait) break;
+            rebuild_roots();
+            cur_active = 0;
+            break;
+        }
+        case TASK_STOPSYNC:
+            stopsync_step();
+            break;
+        case TASK_EXPAND:
+            expand_step();
+            break;
+        default:
+            cur_active = 0;
+    }
+}
+
+/* ---------- 发布快照 ---------- */
+
+static void publish(void) {
+    pub.alive = th_alive;
+    pub.phase = sess.st.phase;
+    pub.frame_count = sess.st.frame_count > FC_DBG_MAX_FRAMES
+                          ? FC_DBG_MAX_FRAMES
+                          : sess.st.frame_count;
+    memcpy(pub.frames, sess.st.frames,
+           (size_t)pub.frame_count * sizeof(fc_debug_frame));
+    pub.sel_frame = pub_sel_frame;
+    pub.node_count = pool_count;
+    for (int i = 0; i < pool_count; i++) {
+        pub.nodes[i] = pool[i];
+        cui_tree_node *t = &pub.tn[i];
+        t->parent = pool[i].parent;
+        t->first_child = pool[i].first;
+        t->next_sibling = pool[i].next;
+        t->flags = 0;
+        if (priv[i].user_open && pool[i].first >= 0) t->flags |= CUI_TREE_OPEN;
+        if (pool[i].expandable) t->flags |= CUI_TREE_HAS_CHILDREN;
+        if (pool[i].expandable && !priv[i].loaded && priv[i].stage > 0)
+            t->flags |= CUI_TREE_LOADING;
+    }
+    const char *msg = NULL;
+    switch (sess.st.phase) {
+        case FC_DBG_STARTING: msg = fc_text(UI_DEBUG_STATE_STARTING); break;
+        case FC_DBG_READY: msg = fc_text(UI_DEBUG_STATE_READY); break;
+        case FC_DBG_RUNNING: msg = fc_text(UI_DEBUG_STATE_RUNNING); break;
+        case FC_DBG_STOPPED: {
+            const char *rs = sess.st.stop_reason;
+            if (!strcmp(rs, "breakpoint-hit")) rs = fc_text(UI_DEBUG_R_BKPT);
+            else if (!strcmp(rs, "end-stepping-range") || !strcmp(rs, "done-stepping"))
+                rs = fc_text(UI_DEBUG_R_STEP);
+            else if (!strcmp(rs, "exited-normally") || !strcmp(rs, "exited-signalled") ||
+                     !strcmp(rs, "exited"))
+                rs = fc_text(UI_DEBUG_R_EXIT);
+            else if (!strcmp(rs, "signal-received")) rs = fc_text(UI_DEBUG_R_SIGNAL);
+            static char stopped[192];
+            fc_format(stopped, sizeof stopped, UI_DEBUG_STATE_STOPPED, rs);
+            msg = stopped;
+            break;
+        }
+        case FC_DBG_EXITED: msg = fc_text(UI_DEBUG_STATE_EXITED); break;
+        case FC_DBG_FAILED: msg = sess.st.error_msg[0] ? sess.st.error_msg
+                                                       : fc_text(UI_DEBUG_STATE_FAILED); break;
+        default: break;
+    }
+    snprintf(pub.status, sizeof pub.status, "%s", msg ? msg : "");
+}
+
+/* ---------- worker 线程 ---------- */
+
+static void *dbg_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&dbglk);
+
+        if (stop_req) {
+            fc_debug_phase ph = sess.st.phase;
+            if (ph == FC_DBG_EXITED || ph == FC_DBG_FAILED || !sess.proc) {
+                fc_debug_close(&sess);
+                th_alive = 0;
+                stop_req = 0;
+                term_sent = 0;
+                pool_count = 0; eqh = eqn = 0;
+                tqh = tqn = 0; cur_active = 0;
+                publish(); /* 终态快照：alive=0 */
+                pthread_mutex_unlock(&dbglk);
+                return NULL;
+            }
+            if (!term_sent) { fc_debug_terminate(&sess); term_sent = 1; }
+        }
+
+        /* 取下一个任务（停止自动链由阶段迁移直接置入 cur，优先级最高） */
+        if (!cur_active && tqn > 0) {
+            cur = taskq[tqh];
+            tqh = (tqh + 1) % TASKQ;
+            tqn--;
+            cur_active = 1;
+            cur.ticks = 0;
+            cur.stage = 0;
+            cur.wait = 0;
+            if (cur.kind == TASK_EXPAND) {
+                int idx = pool_find(cur.key);
+                if (idx >= 0 && priv[idx].stage == XS_NONE)
+                    expand_begin(idx);
+                else if (idx < 0) cur_active = 0;
+            }
+        } else if (!cur_active && eqh < eqn) {
+            int idx = pool_find(eagerq[eqh++]); /* 池已重建时 key 自然失效 */
+            if (idx >= 0 && !priv[idx].loaded && priv[idx].stage != -1) {
+                cur.kind = TASK_EXPAND;
+                cur.key = pool[idx].key;
+                cur_active = 1;
+                cur.ticks = 0;
+                cur.stage = 0;
+                cur.wait = 0;
+                expand_begin(idx);
+            }
+        }
+
+        if (cur_active) task_step();
+
+        fc_debug_phase prev = sess.st.phase;
+        fc_debug_pump(&sess);
+        if (sess.st.phase != prev) {
+            if (sess.st.phase == FC_DBG_READY && prev == FC_DBG_STARTING) {
+                for (int i = 0; i < pre_count; i++) {
+                    dbg_task t = { .kind = TASK_BK_ADD };
+                    snprintf(t.file, sizeof t.file, "%s", pre[i].file);
+                    t.line = pre[i].line;
+                    task_push(t);
+                }
+            } else if (sess.st.phase == FC_DBG_STOPPED) {
+                if (!cur_active) {
+                    cur.kind = TASK_STOPSYNC;
+                    cur.ticks = 0;
+                    cur.stage = 0;
+                    cur.wait = 0;
+                    cur_active = 1;
+                } else {
+                    dbg_task t = { .kind = TASK_STOPSYNC };
+                    task_push(t);
+                }
+            } else if (sess.st.phase == FC_DBG_RUNNING) {
+                pool_count = 0;
+                eqh = eqn = 0;
+                tqh = tqn = 0;
+                cur_active = 0;
+            } else if (sess.st.phase == FC_DBG_EXITED ||
+                       sess.st.phase == FC_DBG_FAILED) {
+                pool_count = 0;
+                eqh = eqn = 0;
+            }
+        }
+
+        publish();
+        pthread_mutex_unlock(&dbglk);
+        usleep(20000);
+    }
+}
+
+/* ---------- 公共入口 ---------- */
+
+fc_result fc_dbgui_start(const char *gdb_path, const char *exe_path,
+                         const char *cwd) {
+    if (!gdb_path || !gdb_path[0]) return FC_INVALID;
+    pthread_mutex_lock(&dbglk);
+    if (stop_req) {
+        pthread_mutex_unlock(&dbglk);
+        return FC_CONFLICT;
+    }
+    int dead = !th_alive || sess.st.phase == FC_DBG_EXITED ||
+               sess.st.phase == FC_DBG_FAILED || sess.st.phase == FC_DBG_IDLE;
+    if (!dead) { /* 会话仍在跑：先停再开，不双开会话 */
+        pthread_mutex_unlock(&dbglk);
+        return FC_CONFLICT;
+    }
+    if (th_alive) fc_debug_close(&sess); /* 终态会话就地重开 */
+    fc_result r = fc_debug_start(&sess, gdb_path, exe_path, cwd);
+    /* 启动失败也（继续用/拉起）线程，把 FAILED 状态发布出去 */
+    pool_count = 0; eqh = eqn = 0;
+    tqh = tqn = 0; cur_active = 0;
+    pub_sel_frame = 0;
+    stop_req = 0; term_sent = 0;
+    if (!th_alive) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, dbg_thread, NULL) != 0) {
+            fc_debug_close(&sess);
+            pthread_mutex_unlock(&dbglk);
+            return FC_IO;
+        }
+        pthread_detach(th);
+        th_alive = 1;
+    }
+    publish();
+    pthread_mutex_unlock(&dbglk);
+    return r;
+}
+
+void fc_dbgui_stop(void) {
+    pthread_mutex_lock(&dbglk);
+    if (th_alive) {
+        stop_req = 1; /* 收尾由 worker 完成（terminate→close→线程退出） */
+    } else {
+        fc_debug_close(&sess); /* 无人在跑：就地清零，保证可再 start */
+        pool_count = 0; eqh = eqn = 0;
+        tqh = tqn = 0; cur_active = 0;
+        publish();
+    }
+    pthread_mutex_unlock(&dbglk);
+}
+
+int fc_dbgui_alive(void) {
+    pthread_mutex_lock(&dbglk);
+    int a = th_alive;
+    pthread_mutex_unlock(&dbglk);
+    return a;
+}
+
+static fc_result push_simple(int kind, int line) {
+    pthread_mutex_lock(&dbglk);
+    if (!th_alive) { pthread_mutex_unlock(&dbglk); return FC_INVALID; }
+    dbg_task t = { .kind = kind, .line = line };
+    fc_result r = task_push(t);
+    pthread_mutex_unlock(&dbglk);
+    return r;
+}
+
+fc_result fc_dbgui_run(void) { return push_simple(TASK_EXEC, TK_EXEC_RUN); }
+fc_result fc_dbgui_continue(void) { return push_simple(TASK_EXEC, TK_EXEC_CONT); }
+fc_result fc_dbgui_step_over(void) { return push_simple(TASK_EXEC, TK_EXEC_NEXT); }
+fc_result fc_dbgui_step_into(void) { return push_simple(TASK_EXEC, TK_EXEC_STEP); }
+
+fc_result fc_dbgui_select_frame(int level) {
+    pthread_mutex_lock(&dbglk);
+    if (!th_alive) { pthread_mutex_unlock(&dbglk); return FC_INVALID; }
+    pub_sel_frame = level;
+    dbg_task t = { .kind = TASK_FRAME, .line = level };
+    fc_result r = task_push(t);
+    pthread_mutex_unlock(&dbglk);
+    return r;
+}
+
+fc_result fc_dbgui_toggle_breakpoint(const char *file, int line) {
+    if (!file || !file[0] || line <= 0) return FC_INVALID;
+    pthread_mutex_lock(&dbglk);
+    int at = -1;
+    for (int i = 0; i < pre_count; i++)
+        if (pre[i].line == line && file_matches(pre[i].file, file)) { at = i; break; }
+    fc_result r = FC_OK;
+    int alive = th_alive;
+    if (at >= 0) { /* 移除：预置表退登记，会话内一并下发删除 */
+        memmove(&pre[at], &pre[at + 1],
+                (size_t)(pre_count - at - 1) * sizeof pre[0]);
+        pre_count--;
+        if (alive) {
+            dbg_task t = { .kind = TASK_BK_DEL, .line = line };
+            snprintf(t.file, sizeof t.file, "%s", file);
+            task_push(t);
+        }
+    } else { /* 新增：先落预置表（跨会话保留），会话在途则同步下发 */
+        if (pre_count >= BK_PRE) { r = FC_CONFLICT; goto done; }
+        snprintf(pre[pre_count].file, FC_DBG_FILE_CAP, "%s", file);
+        pre[pre_count].line = line;
+        pre_count++;
+        if (alive) {
+            dbg_task t = { .kind = TASK_BK_ADD, .line = line };
+            snprintf(t.file, sizeof t.file, "%s", file);
+            task_push(t);
+        }
+    }
+done:
+    pthread_mutex_unlock(&dbglk);
+    return r;
+}
+
+int fc_dbgui_bkpt_lines(const char *file, int *out, int cap) {
+    if (!file || !out || cap <= 0) return 0;
+    int n = 0;
+    pthread_mutex_lock(&dbglk);
+    for (int i = 0; i < pre_count; i++) {
+        if (!file_matches(pre[i].file, file)) continue;
+        int dup = 0;
+        for (int k = 0; k < n; k++) if (out[k] == pre[i].line) { dup = 1; break; }
+        if (!dup && n < cap) out[n++] = pre[i].line;
+    }
+    if (th_alive) {
+        for (int i = 0; i < sess.st.bkpt_count; i++) {
+            if (!file_matches(sess.st.bkpts[i].file, file)) continue;
+            int dup = 0;
+            for (int k = 0; k < n; k++)
+                if (out[k] == sess.st.bkpts[i].line) { dup = 1; break; }
+            if (!dup && n < cap) out[n++] = sess.st.bkpts[i].line;
+        }
+    }
+    pthread_mutex_unlock(&dbglk);
+    for (int i = 1; i < n; i++) { /* 升序（条数极少） */
+        int v = out[i], j = i - 1;
+        while (j >= 0 && out[j] > v) { out[j + 1] = out[j]; j--; }
+        out[j + 1] = v;
+    }
+    return n;
+}
+
+fc_result fc_dbgui_toggle_expand(int key) {
+    pthread_mutex_lock(&dbglk);
+    int idx = pool_find(key);
+    if (idx < 0 || !pool[idx].expandable) {
+        pthread_mutex_unlock(&dbglk);
+        return FC_INVALID;
+    }
+    if (priv[idx].user_open) {
+        priv[idx].user_open = 0; /* 折叠：子级留在池里，下次秒开 */
+        pthread_mutex_unlock(&dbglk);
+        return FC_OK;
+    }
+    priv[idx].user_open = 1;
+    fc_result r = FC_OK;
+    if (!priv[idx].loaded) {
+        if (priv[idx].stage == -1) priv[idx].stage = XS_NONE; /* 失败后允许重试 */
+        dbg_task t = { .kind = TASK_EXPAND, .key = key };
+        r = task_push(t);
+    }
+    pthread_mutex_unlock(&dbglk);
+    return r;
+}
+
+void fc_dbgui_read_view(fc_dbgui_view *out) {
+    if (!out) return;
+    pthread_mutex_lock(&dbglk);
+    publish(); /* 保证即便 worker 已停也读到终态 */
+    *out = pub;
+    pthread_mutex_unlock(&dbglk);
+}
+
+/* ---------- 本体绘制 ---------- */
+
+static const fc_dbgui_view *draw_v; /* 本帧快照，label 回调取用 */
+
+static const char *var_label(void *user, int node) {
+    (void)user;
+    if (node < 0 || node >= draw_v->node_count) return "";
+    return draw_v->nodes[node].label;
+}
+
+void fc_dbgui_draw_body(cui_ctx *ui) {
+    static fc_dbgui_view v;
+    fc_dbgui_read_view(&v);
+    draw_v = &v;
+
+    int alive = v.alive;
+    int at_stop = v.phase == FC_DBG_STOPPED;
+
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 4) {
+        cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+            int dead = v.phase == FC_DBG_EXITED || v.phase == FC_DBG_FAILED;
+            if (cui_button(ui, fc_text(UI_DEBUG_CONTINUE), .size = CUI_SIZE_SM,
+                           .disabled = !alive || dead || v.phase == FC_DBG_RUNNING))
+                fc_dbgui_continue();
+            if (cui_button(ui, fc_text(UI_DEBUG_STEP_OVER), .size = CUI_SIZE_SM,
+                           .disabled = !at_stop))
+                fc_dbgui_step_over();
+            if (cui_button(ui, fc_text(UI_DEBUG_STEP_INTO), .size = CUI_SIZE_SM,
+                           .disabled = !at_stop))
+                fc_dbgui_step_into();
+            if (cui_button(ui, fc_text(UI_DEBUG_STOP_SESS), .size = CUI_SIZE_SM,
+                           .variant = CUI_BUTTON_DANGER, .disabled = !alive))
+                fc_dbgui_stop();
+            cui_spacer(ui);
+            cui_text_ex(ui, v.status[0] ? v.status : fc_text(UI_DEBUG_NOT_STARTED),
+                        &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
+        }
+        cui_separator(ui);
+
+        cui_split_begin(ui, "debug-h", &split_ratio,
+                        &(cui_split_opts){ .vertical = false, .min_first = 160,
+                                           .min_second = 120,
+                                           .width = CUI_FILL, .height = CUI_FILL });
+        /* 左：变量树 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 2) {
+            cui_text_ex(ui, fc_text(UI_DEBUG_VARS),
+                        &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
+            if (v.node_count > 0) {
+                cui_grid_column cols[] = {
+                    { .title = fc_text(UI_DEBUG_COL_NAME) },
+                    { .title = fc_text(UI_DEBUG_COL_VALUE) },
+                };
+                int cursor = -1, row;
+                cui_tree_table_begin_ex(ui, tree_gen ? "debug-vars-b" : "debug-vars",
+                                        cols, 2, v.tn, v.node_count,
+                                    &(cui_tree_table_opts){
+                                        .cursor = &cursor, .label = var_label,
+                                        .row_height = 24, .bare = true,
+                                    });
+                while ((row = cui_tree_table_row(ui)) >= 0) {
+                    const fc_dbgui_node *nd = &v.nodes[row];
+                    cui_tree_table_name(ui, nd->label, NULL);
+                    cui_data_grid_cell_text(ui, nd->value);
+                }
+                cui_tree_table_events ev = cui_tree_table_end(ui);
+                if (ev.expanded >= 0 && ev.expanded < v.node_count)
+                    fc_dbgui_toggle_expand(v.nodes[ev.expanded].key);
+                if (ev.collapsed >= 0 && ev.collapsed < v.node_count)
+                    fc_dbgui_toggle_expand(v.nodes[ev.collapsed].key);
+                if (ev.activated >= 0 && ev.activated < v.node_count)
+                    fc_dbgui_toggle_expand(v.nodes[ev.activated].key);
+            } else {
+                cui_muted(ui, alive ? fc_text(UI_DEBUG_WAIT_STOP)
+                                    : fc_text(UI_DEBUG_NOT_STARTED));
+            }
+        }
+        cui_split_next(ui);
+        /* 右：调用栈 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 2) {
+            cui_text_ex(ui, fc_text(UI_DEBUG_STACK),
+                        &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
+            if (v.frame_count > 0) {
+                cui_scroll(ui, .id = "debug-frames", .width = CUI_FILL, .height = CUI_FILL) {
+                    for (int i = 0; i < v.frame_count; i++) {
+                        const fc_debug_frame *fr = &v.frames[i];
+                        char line[256];
+                        snprintf(line, sizeof line, "%s  %s:%d", fr->func,
+                                 path_base(fr->file), fr->line);
+                        if (cui_list_item_ex(ui, line, &(cui_list_item_opts){
+                                .icon = i == v.sel_frame ? CUI_ICON_PLAY : NULL,
+                                .selected = i == v.sel_frame }))
+                            fc_dbgui_select_frame(fr->level);
+                    }
+                }
+            } else cui_muted(ui, fc_text(UI_DEBUG_WAIT_STOP));
+        }
+        cui_split_end(ui);
+    }
+}

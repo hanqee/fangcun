@@ -1,0 +1,191 @@
+/* 0103 第三批：debug_ui 层行为测试——假 gdb（/bin/sh 罐头脚本）驱动
+   真实 worker 线程，覆盖预置断点、阶段推进、停止后重建、容器急展开
+   全链（create→list→扫描→sizeof→渲染→伪数组→元素）与停止收尾。
+   不依赖真 gdb，也不触任何 cui 绘制路径。 */
+#include "../src/debug_ui.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char *FAKE_GDB =
+    "#!/bin/sh\n"
+    "printf '(gdb) \\n'\n"
+    "while IFS= read -r line; do\n"
+    "  tok=\"${line%% *}\"; cmd=\"${line#* }\"\n"
+    "  case \"$cmd\" in\n"
+    "    \"-gdb-exit\") printf '%s^done\\n' \"$tok\"; exit 0 ;;\n"
+    "    \"-break-insert \"*)\n"
+    "      printf '=breakpoint-created,bkpt={number=\"1\",type=\"breakpoint\","
+    "disp=\"keep\",enabled=\"y\",file=\"t.c\",line=\"7\",func=\"main\"}\\n'\n"
+    "      printf '%s^done,bkpt={number=\"1\",file=\"t.c\",line=\"7\"}\\n(gdb) "
+    "\\n' \"$tok\" ;;\n"
+    "    \"-break-delete \"*)\n"
+    "      printf '=breakpoint-deleted,id=\"1\"\\n%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-exec-run\")\n"
+    "      printf '%s^done\\n' \"$tok\"\n"
+    "      printf '*running,thread-id=\"all\"\\n'\n"
+    "      printf '*stopped,reason=\"breakpoint-hit\",disp=\"keep\","
+    "bkpt=\"1\",thread-id=\"1\",frame={level=\"0\",addr=\"0x100000f2c\","
+    "func=\"main\",args=[],file=\"t.c\",line=\"7\"}\\n'\n"
+    "      printf '(gdb) \\n' ;;\n"
+    "    \"-stack-list-frames\")\n"
+    "      printf '%s^done,stack=[frame={level=\"0\",func=\"main\",file=\"t.c\","
+    "line=\"7\"}]\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-stack-list-variables \"*)\n"
+    "      printf '%s^done,variables=[{name=\"v\",numchild=\"1\","
+    "type=\"std::vector<int, std::allocator<int> >\",value=\"{...}\"},"
+    "{name=\"i\",numchild=\"0\",type=\"int\",value=\"4\"}]\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-var-create \"*)\n"
+    "      set -- $cmd\n"
+    "      case \"$4\" in\n"
+    "        '\"v\"') t='std::vector<int, std::allocator<int> >' ;;\n"
+    "        *'(int*)0x'*) t='int' ;;\n"
+    "        *) t='int' ;;\n"
+    "      esac\n"
+    "      printf '%s^done,name=\"%s\",numchild=\"1\",value=\"{...}\","
+    "type=\"%s\"\\n(gdb) \\n' \"$tok\" \"$2\" \"$t\" ;;\n"
+    "    \"-var-list-children \"*)\n"
+    "      set -- $cmd\n"
+    "      p=\"$3\"\n"
+    "      case \"$p\" in\n"
+    "        *_M_impl)\n"
+    "          printf '%s^done,numchild=\"2\",children=["
+    "child={name=\"%s._M_start\",numchild=\"0\",value=\"0x555555559000\","
+    "type=\"int *\"},"
+    "child={name=\"%s._M_finish\",numchild=\"0\",value=\"0x555555559010\","
+    "type=\"int *\"}]\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" ;;\n"
+    "        dv[0-9]*)\n"
+    "          printf '%s^done,numchild=\"1\",children=["
+    "child={name=\"%s._M_impl\",numchild=\"2\",value=\"{...}\","
+    "type=\"std::_Vector_impl\"}]\\n(gdb) \\n' \"$tok\" \"$p\" ;;\n"
+    "        va[0-9]*)\n"
+    "          printf '%s^done,numchild=\"4\",children=["
+    "child={name=\"%s.[0]\",numchild=\"0\",value=\"10\",type=\"int\"},"
+    "child={name=\"%s.[1]\",numchild=\"0\",value=\"11\",type=\"int\"},"
+    "child={name=\"%s.[2]\",numchild=\"0\",value=\"12\",type=\"int\"},"
+    "child={name=\"%s.[3]\",numchild=\"0\",value=\"13\",type=\"int\"}]"
+    "\\n(gdb) \\n' \"$tok\" \"$p\" \"$p\" \"$p\" \"$p\" ;;\n"
+    "        *) printf '%s^done,numchild=\"0\",children=[]\\n(gdb) \\n' \"$tok\" ;;\n"
+    "      esac ;;\n"
+    "    \"-data-evaluate-expression \"*)\n"
+    "      printf '%s^done,value=\"4\"\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    \"-var-delete \"*)\n"
+    "      printf '%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
+    "    *) printf '%s^done\\n(gdb) \\n' \"$tok\" ;;\n"
+    "  esac\n"
+    "done\n";
+
+static fc_dbgui_view v;
+
+/* 轮询快照直至条件成立（约 6 秒上限），超时打印现场再失败。 */
+#define WAITV(cond)                                                        \
+    do {                                                                   \
+        int _k = 0;                                                        \
+        int _ok = 0;                                                       \
+        while (_k++ < 300) {                                               \
+            fc_dbgui_read_view(&v);                                        \
+            if (cond) { _ok = 1; break; }                                  \
+            usleep(20000);                                                 \
+        }                                                                  \
+        if (!_ok) {                                                        \
+            fprintf(stderr, "timeout: %s\n", #cond);                       \
+            fprintf(stderr, "alive=%d phase=%d frames=%d nodes=%d "        \
+                    "status=[%s]\n", v.alive, (int)v.phase,               \
+                    v.frame_count, v.node_count, v.status);                \
+            for (int _i = 0; _i < v.node_count; _i++)                      \
+                fprintf(stderr, " node[%d] %s=%s type=[%s] key=%d "        \
+                        "p=%d f=%d n=%d x=%d\n", _i, v.nodes[_i].label,    \
+                        v.nodes[_i].value, v.nodes[_i].type,              \
+                        v.nodes[_i].key, v.nodes[_i].parent,              \
+                        v.nodes[_i].first, v.nodes[_i].next,              \
+                        (int)v.nodes[_i].expandable);                      \
+            exit(1);                                                       \
+        }                                                                  \
+    } while (0)
+
+static int find_node(const char *label) {
+    for (int i = 0; i < v.node_count; i++)
+        if (!strcmp(v.nodes[i].label, label)) return i;
+    return -1;
+}
+
+static int count_children(int idx) {
+    int n = 0;
+    for (int c = v.nodes[idx].first; c >= 0; c = v.nodes[c].next) n++;
+    return n;
+}
+
+int main(int argc, char **argv) {
+    const char *dir = argc > 1 ? argv[1] : "/tmp";
+    char script[1024], tpath[1024], exe[1024];
+    snprintf(script, sizeof script, "%s/fake-gdb-ui.sh", dir);
+    snprintf(tpath, sizeof tpath, "%s/t.c", dir);
+    snprintf(exe, sizeof exe, "%s/prog", dir);
+    FILE *f = fopen(script, "wb");
+    assert(f);
+    fputs(FAKE_GDB, f);
+    fclose(f);
+    assert(chmod(script, 0755) == 0);
+
+    /* 1. 未启动：断点只入预置表；运行命令一律 FC_INVALID */
+    assert(fc_dbgui_alive() == 0);
+    assert(fc_dbgui_run() == FC_INVALID);
+    assert(fc_dbgui_continue() == FC_INVALID);
+    assert(fc_dbgui_step_over() == FC_INVALID);
+    assert(fc_dbgui_step_into() == FC_INVALID);
+    assert(fc_dbgui_toggle_breakpoint(tpath, 7) == FC_OK);
+    int bl[16];
+    assert(fc_dbgui_bkpt_lines(tpath, bl, 16) == 1 && bl[0] == 7);
+    assert(fc_dbgui_bkpt_lines("/other/zz.c", bl, 16) == 0);
+
+    /* 2. 启动→READY：预置断点自动下推；与预置表合并去重仍为 1 条。
+       会话在途时再次启动 FC_CONFLICT。 */
+    assert(fc_dbgui_start(script, exe, dir) == FC_OK);
+    assert(fc_dbgui_start(script, exe, dir) == FC_CONFLICT);
+    WAITV(v.phase == FC_DBG_READY);
+    assert(fc_dbgui_bkpt_lines(tpath, bl, 16) == 1 && bl[0] == 7);
+
+    /* 3. 运行→停在断点：调用栈入表、局部根重建（v 容器可展开、i 直显值） */
+    assert(fc_dbgui_run() == FC_OK);
+    WAITV(v.phase == FC_DBG_STOPPED && v.frame_count == 1 && v.node_count >= 2);
+    assert(v.frames[0].level == 0 && !strcmp(v.frames[0].func, "main"));
+    assert(v.frame_count == 1);
+    assert(v.status[0]);
+    int iv = find_node("i"), vv = find_node("v");
+    assert(iv >= 0 && vv >= 0);
+    assert(!strcmp(v.nodes[iv].value, "4"));
+    assert(!v.nodes[iv].expandable);
+    assert(v.nodes[vv].expandable);
+
+    /* 4. 容器急展开全链：dv→_M_impl→叶子→sizeof(4)→渲染 size=4→va→4 元素 */
+    int vc = vv;
+    WAITV(strstr(v.nodes[vc].value, "size=4") != NULL &&
+          count_children(vc) == 4);
+    assert(v.tn[vc].flags & CUI_TREE_HAS_CHILDREN);
+
+    /* 5. 折叠再展开：折叠只关开合态；展开已加载节点不再排队新任务 */
+    assert(fc_dbgui_toggle_expand(v.nodes[vc].key) == FC_OK);
+    fc_dbgui_read_view(&v);
+    assert(count_children(vc) == 4); /* 折叠不清数据 */
+    assert(fc_dbgui_toggle_expand(v.nodes[vc].key) == FC_OK);
+    assert(fc_dbgui_toggle_expand(-999) != FC_OK);
+
+    /* 6. 切帧与断点切换（在会话上删预置断点，两侧同步移除） */
+    assert(fc_dbgui_select_frame(0) == FC_OK);
+    assert(fc_dbgui_toggle_breakpoint(tpath, 7) == FC_OK);
+    WAITV(fc_dbgui_bkpt_lines(tpath, bl, 16) == 0);
+
+    /* 7. 停止：worker 收尾线程退出；此后命令失效、预置表保留 */
+    fc_dbgui_stop();
+    WAITV(!v.alive);
+    assert(fc_dbgui_alive() == 0);
+    assert(fc_dbgui_run() == FC_INVALID);
+    assert(fc_dbgui_toggle_breakpoint(tpath, 9) == FC_OK);
+    assert(fc_dbgui_bkpt_lines(tpath, bl, 16) == 1 && bl[0] == 9);
+
+    printf("debug_ui_test: all assertions passed\n");
+    return 0;
+}
