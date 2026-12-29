@@ -200,6 +200,27 @@ int main(void) {
     cui_node *lbl_theme = find_text("主题:");
     cui_node *lbl_lang = find_text("语言:");
     assert(lbl_theme && lbl_lang && lbl_theme->rect.x == lbl_lang->rect.x);
+    /* 第五轮：滚动列须铺满分栏线右侧整区，滚动条才能贴窗口右缘；
+       且不再被 pad=32 的内容列包住。 */
+    cui_node *cz = find_node(cui_make_id(ui, "welcome-customize"));
+    assert(cz && cz->rect.x > 274 && cz->rect.x < 278);
+    assert(cz->rect.x + cz->rect.w > 1099.0f);
+    /* 第五轮：行内标签与下拉框垂直居中对齐（中心 y 差 ≤2px）。 */
+    cui_node *sel_theme = find_node(cui_make_id(ui, "cs-theme"));
+    float mid = (lbl_theme->rect.y + lbl_theme->rect.h / 2) -
+                (sel_theme->rect.y + sel_theme->rect.h / 2);
+    assert(mid > -2.0f && mid < 2.0f);
+    cui_node *sel_lang = find_node(cui_make_id(ui, "cs-language"));
+    mid = (lbl_lang->rect.y + lbl_lang->rect.h / 2) -
+          (sel_lang->rect.y + sel_lang->rect.h / 2);
+    assert(mid > -2.0f && mid < 2.0f);
+    cui_node *lbl_font = find_text("IDE 字体:");
+    cui_node *sel_font = find_node(cui_make_id(ui, "cs-ide-font"));
+    assert(lbl_font && sel_font);
+    mid = (lbl_font->rect.y + lbl_font->rect.h / 2) -
+          (sel_font->rect.y + sel_font->rect.h / 2);
+    assert(mid > -2.0f && mid < 2.0f);
+    assert(lbl_font->rect.h < 31.0f);   /* 单行标签，不再撑进 33px 固定盒 */
     click_nav("项目");
     assert(state.ui.welcome_nav == 0);
     assert(find_text("欢迎访问 方寸C/C++"));

@@ -3893,21 +3893,24 @@ static void cs_heading(cui_ctx *ui, ui_text_key key) {
 
 static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
     /* 1:1 复刻 IDEA 欢迎页 Customize（对参考截图 2x 像素测量，逻辑像素）：
-       内容左缘距分栏线 38（外层 pad 32 + 本列 pad_left 6）、节标题 20pt、
-       标签列宽 78、下拉框 228×33（配色方案 230、IDE 字体 100）、
+       本列直接铺满分栏线右侧整区，滚动条贴窗口右缘（第五轮口径），
+       内容缩进由列自身承接——内容左缘距分栏线 38（pad_left）、右侧留 34；
+       节标题 20pt、标签列宽 78、下拉框 228×33（配色方案 230、IDE 字体 100）、
        标题到首行 24、行距 16、节间距 46、底部蓝色链接间距 14。
+       行内标签不设固定高度，交由行 CUI_ALIGN_CENTER 与下拉框垂直居中对齐。
        方寸C 有真实对应项的控件即时生效并持久化；暂无对应项的控件按图
        呈现为禁用/占位（遗留清单已记）。 */
     cui_theme *th = cui_theme_get(ui);
     float md_save = th->control_md;
     th->control_md = 33.0f;
     cui_column(ui, .id = "welcome-customize", .width = CUI_FILL, .height = CUI_FILL,
-               .pad = 0, .pad_left = 6, .scroll_y = true, .clip = true, .gap = 0) {
+               .pad = 0, .pad_left = 38, .pad_right = 34, .pad_top = 32, .pad_bottom = 32,
+               .scroll_y = true, .clip = true, .gap = 0) {
         cui_gap(ui, 10);
         cs_heading(ui, UI_APPEARANCE);
         cui_gap(ui, 24);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+            cui_box(ui, .width = CUI_PX(78)) {
                 cui_label(ui, T(a, UI_CS_THEME_LBL));
             }
             int theme = a->prefs.preferences.theme;
@@ -3939,7 +3942,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
         cs_heading(ui, UI_CS_LANG_REGION);
         cui_gap(ui, 24);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+            cui_box(ui, .width = CUI_PX(78)) {
                 cui_label(ui, T(a, UI_CS_LANGUAGE_LBL));
             }
             /* 动态列表与选项对话框一致：跟随系统 + 注册表全部语言。 */
@@ -3963,7 +3966,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
         }
         cui_gap(ui, 16);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+            cui_box(ui, .width = CUI_PX(78)) {
                 cui_label(ui, T(a, UI_CS_REGION_LBL));
             }
             int region = 0;
@@ -3977,7 +3980,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
         cs_heading(ui, UI_CS_ACCESSIBILITY);
         cui_gap(ui, 24);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 0) {
-            cui_box(ui, .width = CUI_PX(78), .height = CUI_PX(33)) {
+            cui_box(ui, .width = CUI_PX(78)) {
                 cui_label(ui, T(a, UI_CS_IDE_FONT));
             }
             /* IDEA 的"IDE 字体"即界面字号：方寸C 以 13pt 基准 ± 1pt 档实现，
@@ -4082,12 +4085,15 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                     a->dlg.open[FC_DIALOG_OPTIONS] = true;
             }
         }
+        if (a->ui.welcome_nav == 3) {
+            /* 自定义：右侧内嵌设置页（IDEA Customize 口径，0104 第三轮）。
+               本列不套在 pad=32 的内容列里，直接铺满剩余宽度，
+               滚动条贴窗口右缘（第五轮口径）。 */
+            draw_welcome_customize(ui, a);
+        } else {
         cui_column(ui, .id = "welcome-content", .width = CUI_FILL, .height = CUI_FILL,
                    .pad = 32, .gap = 0) {
-            if (a->ui.welcome_nav == 3) {
-                /* 自定义：右侧内嵌设置页（IDEA Customize 口径，0104 第三轮）。 */
-                draw_welcome_customize(ui, a);
-            } else if (a->ui.welcome_nav != 0) {
+            if (a->ui.welcome_nav != 0) {
                 /* 插件／学习：占位页（0104 口径）。 */
                 cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                            .gap = 0) {
@@ -4221,6 +4227,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
                     if (shown == 0) cui_muted(ui, T(a, UI_NO_MATCH));
                 }
             }
+        }
         }
     }
     welcome_palette_restore(ui, palette_save, palette_sizes, palette_on);
