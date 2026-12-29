@@ -273,6 +273,13 @@ static void posix_proc_cloexec(int fd) { fcntl(fd, F_SETFD, FD_CLOEXEC); }
 
 fc_result fc_proc_spawn(const char *file, char *const argv[], const char *cwd,
                         const char *env, int *tool_missing, fc_proc **out) {
+    /* 子进程先退后再写管道会触发 SIGPIPE（默认动作杀进程）。写侧已按
+       EPIPE 返回 -1 处理，这里屏蔽信号本身，任一工作线程写不致连坐。 */
+    static int sigpipe_ignored;
+    if (!sigpipe_ignored) {
+        signal(SIGPIPE, SIG_IGN);
+        sigpipe_ignored = 1;
+    }
     *tool_missing = 0; *out = NULL;
     int env_count = 0;
     char **envp = fc_env_array(env, &env_count);
