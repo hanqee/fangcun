@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：S1、S2、S3 已完成（2026-12-29）；S4–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
+状态：S1、S2、S3、S4 已完成（2026-12-30）；S5–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
 
 ## 决策记录
 
@@ -116,6 +116,14 @@
 - 双路径抽测 8 项留痕（菜单点击与键盘均汇入 `perform_action` 同一 `fc_action`，键盘侧由 `shortcuts_test` 断键→动作，菜单侧由 `menus_rework_test` 断点击→状态变化）：①新建C `Cmd N`↔文件→新建C文件 ②打开文件 `Cmd O`↔文件→打开文件 ③保存 `Cmd S`↔文件→保存 ④关标签 `Cmd W`↔文件→关闭标签 ⑤输出 `Cmd J`↔运行→显示/隐藏输出（兼工具栏钮） ⑥编译 `F9`↔运行→编译 ⑦构建运行 `F5`↔运行→构建并运行 ⑧下一标签 `Cmd Tab`/`Cmd PageDown`↔视图→下一标签。
 - 新增 `tests/menus_rework_test.c`（A 顶层结构七菜单横排且"窗口"消失、B 编辑菜单条目与禁用项点击无效、C 全选→剪切→撤销全链路回投、D 查找标志、E 输出单切换项标签翻转、F Git 顶层禁用态、G 工具瘦身、H 视图承接标签切换与 Cmd 文案、I 文件最近项目区）；`shortcuts_test` 翻页两例行改 `CUI_MOD_PRIMARY`；`i18n_test`/`ui_settings_test` 的 `UI_EXECUTE_MENU`"执行"断言改 `UI_RUN_MENU`"运行"（前者补 en "Run"）。
 
+### S4 Agent 面板＋i18n 破口（2026-12-30 完成）
+
+- 7.1 默认收起：`fangcun_main` 初值 `agent_panel_visible` 改 `false`；工作区状态覆盖逻辑（`workspace_state` 的 `agentPanel` 字段）保留，已存可见态的旧工作区重开仍恢复展开。
+- 7.2 模型切换确认：Agent 面板 `agent-model-pick` 选新模型时，有活会话（`agent != NULL`）不再即时重建，改挂 `dlg.agent_switch_pending = sel+1` 并复用 `FC_DIALOG_AGENT_REBUILD` 弹窗（新键 `UI_AGENT_SWITCH_MSG` 区分文案，标题共用）；确认＝`agent_switch_apply()`（销毁会话、切 `agent_model_sel`、清 `agent_block_count`——修原路径漏清、清 `agent_sid`），取消＝零改动；无活会话直接落地。`open_options()` 同步复位 pending 防跨窗残留。
+- 3.8/7.3 i18n 收编：`"Chat"/"Agent"` 模式下拉 → `UI_AGENT_MODE_CHAT`（zh"对话"）/`UI_AGENT_MODE_AGENT`（zh 保留"Agent"，与既有 zh 口径一致）；选项 Git 页标签 `"Git"` → 复用 `UI_GIT_MENU`；模型可用性检查启动失败文案 `"check start failed"` → `UI_CHECK_START_FAILED`（zh"无法启动可用性检查"）。
+- 判定不收编并留痕：工具链页 `C:\mingw64` 占位（路径示例，非文案）、keymap 名 `"Windows"/"macOS"/"Linux"`（专有名）、`✓/✗` 符号（无语言属性图形字符）。
+- 新增 `tests/agent_switch_test.c`：真实 `fc_agent_start` 会话＋两轮 `pick_model` 点击，断言弹确认、取消零改动、确认后销毁＋清块＋切模型、无会话直落。选择器点击对残留弹层态做了最靠下同名节点匹配与开合重试（确认弹窗打断收起动画所致）。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
@@ -136,6 +144,9 @@
 | src/i18n_keys.inl / i18n_en.c | S3：删 `UI_EXECUTE_MENU`/`UI_WINDOW_MENU`，追加 `UI_EDIT_MENU`/`UI_RUN_MENU`/`UI_GIT_MENU` | 已验证（i18n_test） |
 | tests/menus_rework_test.c | S3 菜单重排无头回归（九段） | 绿 |
 | tests/shortcuts_test.c / i18n_test.c / ui_settings_test.c | S3 断言适配 | 绿 |
+| src/main.c | S4：面板默认收起、模型切换确认流＋`agent_switch_apply` 漏清修复、三处硬编码收编 | 已验证（套件＋截图） |
+| src/i18n_keys.inl / i18n_en.c | S4：追加 `UI_AGENT_MODE_CHAT/AGENT`、`UI_CHECK_START_FAILED`、`UI_AGENT_SWITCH_MSG` | 已验证（i18n_test） |
+| tests/agent_switch_test.c | S4 切换确认回归 | 绿 |
 
 ## 验证结果
 
@@ -163,10 +174,15 @@
 | Windows 7/10/11 草稿管线与两阶段生命周期 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
 | Windows 7/10/11 菜单重排与翻页键位 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
 | S3 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-29，含新增 menus_rework_test） | 通过 | **28 过 0 失败** |
+| S4 切换确认/取消/落地与漏清修复 | macOS 无头：`agent_switch_test` 真实会话＋鼠标点击注入 | 通过 | 套件 PASS |
+| S4 面板默认收起（无存档工作区） | macOS 应用内 `CUI_SCREENSHOT` 冒烟（临时 HOME＋干净工作区） | 通过 | `/tmp/fc_s4_default.png`：无 Agent 面板、窄条底部图标在位 |
+| S4 已存展开态工作区重开恢复（覆盖逻辑） | 本仓库带 `agentPanel=true` 存档重开截图 | 通过 | 首张 `/tmp/fc_s4_default.png` 覆盖前形态：面板恢复展开 |
+| Windows 7/10/11 S4 各项 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
+| S4 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-30，含新增 agent_switch_test） | 通过 | **29 过 0 失败** |
 
 ## 遗留问题与下一步
 
-- S1、S2、S3 已落地；下一步按 S4 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
+- S1、S2、S3、S4 已落地；下一步按 S5 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
 - S2 手工闭环中"新建向导/克隆对话框在欢迎窗内点完进主窗"路径由无头测试覆盖接线、实机点击未逐项复验（版式冻结项除外）；发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
 - S3 已知边界：菜单项无 tooltip，最近项目以全路径行呈现；"另存为"因功能边界不做；编辑器撤销/重做禁用态取上一帧快照，首帧菜单若被立即点击可能偏差一帧（与右键菜单既有行为一致）。
 - S3 的 `screencapture` 系统级截图在本机锁屏期间不可用，实机复验以应用内 `CUI_SCREENSHOT` 为准；中文界面菜单截图待屏幕可用时补。
