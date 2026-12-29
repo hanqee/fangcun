@@ -24,10 +24,12 @@ cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
 #include <string.h>
 
 static cui_ctx *ui;
+static int welcome_mode;   /* 0083 S2：欢迎态帧走欢迎窗回调，主界面帧走主回调 */
 static void frame(void) {
     cui_begin_frame(ui, 1.0f / 60);
     apply_text_scale(&state, ui);
-    draw_frame(ui, NULL);
+    if (welcome_mode) draw_welcome_frame(ui, NULL);
+    else draw_frame(ui, NULL);
     cui_end_frame(ui);
 }
 
@@ -92,7 +94,7 @@ int main(void) {
     /* === Welcome recent list: row cards and X buttons must be per-row unique.
        With a shared "welcome-row" id every click resolved to the first row
        (clicking any project opened the most recent one). === */
-    state.ui.welcome_page = true;
+    welcome_mode = 1;
     state.prefs.preferences.recent_count = 3;
     snprintf(state.prefs.preferences.recent_folders[0], FC_PATH_CAP, "/tmp/fc_w_alpha");
     snprintf(state.prefs.preferences.recent_folders[1], FC_PATH_CAP, "/tmp/fc_w_beta");
@@ -130,7 +132,7 @@ int main(void) {
     /* === Workspace panel refresh button beside the bottom commit-log refresh:
        same icon glyph, both in one frame, ids must stay pairwise distinct.
        With no folder open the workspace panel header keeps only its X. === */
-    state.ui.welcome_page = false;
+    welcome_mode = 0;
     state.ui.project_panel_visible = true;
     state.ui.git_panel_visible = false;
     state.ui.bottom_visible = true;

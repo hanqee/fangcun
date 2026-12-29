@@ -26,7 +26,7 @@ static cui_ctx *ui;
 static void frame(void) {
     cui_begin_frame(ui, 1.0f / 60);
     apply_text_scale(&state, ui);
-    draw_frame(ui, NULL);
+    draw_welcome_frame(ui, NULL);
     cui_end_frame(ui);
 }
 
@@ -66,7 +66,6 @@ int main(void) {
     state.session.active = state.session.pending_close = -1;
     state.prefs.preferences = ui_default_settings();
     state.session.last_message_key = UI_TEXT_COUNT;
-    state.ui.welcome_page = true;
     state.prefs.preferences.recent_count = 0;
     cui_set_viewport(ui, 1100, 720, 1.0f);
 

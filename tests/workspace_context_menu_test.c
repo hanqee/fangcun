@@ -737,9 +737,13 @@ int main(int argc, char **argv) {
     right_click_rect(tree_rect("ws"));
     choose_menu(T(&state, UI_CLOSE_FOLDER));
     assert(!state.session.workspace[0]);
-    assert(state.ui.welcome_page);
+    /* 0083 S2：关闭文件夹＝请求回欢迎阶段；欢迎页只在欢迎窗回调里渲染。 */
+    assert(state.session.back_to_welcome);
     assert(state.session.count == 0);
-    frame();
+    cui_begin_frame(ui, 1.0f / 60);
+    apply_text_scale(&state, ui);
+    draw_welcome_frame(ui, NULL);
+    cui_end_frame(ui);
     assert(has_label(T(&state, UI_WELCOME_TITLE)));
 
     assert(!setenv("PATH", old_path, 1));

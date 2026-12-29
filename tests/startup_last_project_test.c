@@ -128,10 +128,8 @@ int main(int argc, char **argv) {
     /* === 有效首项：自动打开并恢复工作区状态；最近列表保持去重后的原序 === */
     ui_note_recent_folder(&a->prefs.preferences, ws); /* ws 从第 2 位提到首位 */
     assert(!strcmp(a->prefs.preferences.recent_folders[0], ws));
-    a->ui.welcome_page = true;
     assert(startup_open_last_project(a));
     assert(!strcmp(a->session.workspace, ws));
-    assert(!a->ui.welcome_page);
     assert(a->session.count == 1 && a->session.tabs[0]->doc.has_path && !strcmp(a->session.tabs[0]->doc.path, main_c));
     assert(a->ui.sidebar_ratio == 0.33f && a->ui.project_panel_visible);
     assert(a->prefs.preferences.recent_count == 2 && !strcmp(a->prefs.preferences.recent_folders[0], ws));
@@ -146,7 +144,6 @@ int main(int argc, char **argv) {
     state.prefs.preferences.open_last_project = 1;
     state.session.active = state.session.pending_close = -1;
     state.session.last_message_key = UI_TEXT_COUNT;
-    state.ui.welcome_page = true;
     state.dlg.open[FC_DIALOG_OPTIONS] = true;
     state.dlg.options_page = 0;
     state.dlg.draft = state.prefs.preferences; /* open_options 的整表快照等价 */
