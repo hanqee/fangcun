@@ -1,6 +1,6 @@
 # 任务：0004 主模块重构 P1→P2→P3
 
-状态：进行中（P1、P2 已提交；P3 实施完成待测试）
+状态：代码完成（P1 b8b06b4、P2 8801b07、P3 da89496 均已提交）；手工 GUI 黄金路径对照与 Windows 实机验证遗留
 
 依据：docs/decisions/0004-main-c-refactor-plan.md
 
