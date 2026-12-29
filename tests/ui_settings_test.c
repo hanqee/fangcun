@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -393,7 +394,9 @@ int main(int argc, char **argv) {
         ui_settings j = ui_default_settings();
         assert(ui_save_settings(path, j));
         const char *text = read_all(path);
-        assert(text && text[0] == '{' && strstr(text, "\"version\":3"));
+        assert(text && text[0] == '{');
+        const char *vpos = text ? strstr(text, "\"version\":") : NULL;
+        assert(vpos && atoi(vpos + strlen("\"version\":")) == 3);
     }
     /* JSON roundtrip keeps unicode, spaces and newlines in every field. */
     {
