@@ -491,4 +491,12 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_PAYLOAD_STATE_NA] = "No payload manifest shipped (older full package)",
     [UI_PAYLOAD_STATE_OK] = "Payload verified ({0:d} files)",
     [UI_PAYLOAD_STATE_FAIL] = "Payload check failed: {0:d} missing, {1:d} mismatched",
+    /* 0113（Git 异步化）：Background progress dialog for commit/push/pull. */
+    [UI_GIT_OP_RUNNING] = "Working, you can cancel anytime…",
+    [UI_GIT_OP_CANCELLING] = "Cancelling…",
+    [UI_GIT_OP_CANCEL] = "Cancel operation",
+    [UI_GIT_OP_CANCELLED] = "Cancelled",
+    [UI_GIT_OP_FAILED] = "Operation failed",
+    [UI_GIT_OP_OUTPUT] = "Command output",
+    [UI_GIT_OP_CLOSE] = "Close",
 };

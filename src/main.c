@@ -188,6 +188,7 @@ enum fc_dialog_id {
     FC_DIALOG_AGENT_REBUILD,   /* 0083 S1：模型变更重建 Agent 的确认弹窗 */
     FC_DIALOG_DEBUG_REBUILD,   /* 0111：非调试档产物重启调试前的确认弹窗（0005 §十二 P2） */
     FC_DIALOG_PAYLOAD_VERIFY,  /* 0112：启动载荷校验失败的一次性提示（0005 §227 P2） */
+    FC_DIALOG_GIT_OP,          /* 0113：Git 提交/推送/拉取后台作业的进度窗 */
     FC_DIALOG_COUNT
 };
 
@@ -255,6 +256,15 @@ typedef struct {
     char git_diff_text[FC_OUTPUT_CAP]; /* cached diff output */
     bool git_diff_staged;          /* the selected diff is the staged (index) diff */
     bool git_diff_loaded;
+    /* 0113（Git 异步化）：commit/push/pull 后台作业态（clone 模式；
+       pump 每帧把作业进度回投到这些字段，对话框只读字段渲染）。 */
+    fc_git_op_job *git_op_job;     /* NULL＝空闲；运行中显示进度，终态失败保留输出供查看 */
+    int git_op_kind;               /* fc_git_op_kind，作业存续期间有效 */
+    int git_op_pct;                /* 最新进度百分比（push/pull 有进度语义，commit 恒 0） */
+    char git_op_phase[128];
+    char git_op_output[FC_OUTPUT_CAP]; /* \r 压缩后的终态输出（失败时展示） */
+    char git_op_err[512];          /* 一行式失败摘要（git 末条非空输出） */
+    bool git_op_cancelling;        /* 已请求取消，等待 worker 杀进程收尾 */
     char ws_name_parent[FC_PATH_CAP]; /* 新建文件/文件夹的目标目录 */
     char ws_name_target[FC_PATH_CAP]; /* 重命名的原路径 */
     char ws_name_input[300];
@@ -1653,6 +1663,25 @@ static void git_init_repo(app_state *a) {
     message_text(a, UI_RESULT_OK);
 }
 
+/* 0113（Git 异步化）：三操作统一入口——作业线程执行（clone 模式），
+   UI 每帧 git_op_pump 消费。git 不可用等失败在作业内以 done=2 呈现，
+   对话框直接展示 git 原始输出；运行中重入在此兜底拒绝（按钮侧已置灰）。 */
+static bool git_op_begin(app_state *a, fc_git_op_kind kind) {
+    if (a->dlg.git_op_job) return false;
+    fc_git_op_job *j = fc_git_op_start(git_tool(a), a->session.workspace, kind,
+                                       kind == FC_GIT_OP_COMMIT ? a->dlg.git_commit_msg : NULL);
+    if (!j) return false;
+    a->dlg.git_op_job = j;
+    a->dlg.git_op_kind = (int)kind;
+    a->dlg.git_op_pct = 0;
+    a->dlg.git_op_phase[0] = 0;
+    a->dlg.git_op_output[0] = 0;
+    a->dlg.git_op_err[0] = 0;
+    a->dlg.git_op_cancelling = false;
+    a->dlg.open[FC_DIALOG_GIT_OP] = true;
+    return true;
+}
+
 static void git_stage_all(app_state *a) {
     char output[FC_OUTPUT_CAP];
     fc_result result = fc_git_add_all(git_tool(a), a->session.workspace, output, sizeof output);
@@ -1663,14 +1692,8 @@ static void git_stage_all(app_state *a) {
 
 static void git_do_commit(app_state *a) {
     if (!a->dlg.git_commit_msg[0]) { message_text(a, UI_GIT_MSG_REQUIRED); return; }
-    char output[FC_OUTPUT_CAP];
-    fc_result result = fc_git_commit(git_tool(a), a->session.workspace, a->dlg.git_commit_msg,
-                                     output, sizeof output);
-    if (result != FC_OK) { status(a, result); return; }
-    a->dlg.git_commit_msg[0] = 0;
-    a->dlg.open[FC_DIALOG_GIT_COMMIT] = false;
-    refresh_git(a);
-    message_text(a, UI_RESULT_OK);
+    if (!git_op_begin(a, FC_GIT_OP_COMMIT)) return;
+    /* 成功在 pump 里清草稿并关提交对话框；失败/取消保留草稿以便重试。 */
 }
 
 static void git_load_diff(app_state *a) {
@@ -1709,19 +1732,42 @@ static void git_unstage_all(app_state *a) {
 }
 
 static void git_push(app_state *a) {
-    char output[FC_OUTPUT_CAP];
-    fc_result result = fc_git_push(git_tool(a), a->session.workspace, output, sizeof output);
-    if (result != FC_OK) { status(a, result); return; }
-    refresh_git(a);
-    message_text(a, UI_RESULT_OK);
+    git_op_begin(a, FC_GIT_OP_PUSH);
 }
 
 static void git_pull(app_state *a) {
-    char output[FC_OUTPUT_CAP];
-    fc_result result = fc_git_pull(git_tool(a), a->session.workspace, output, sizeof output);
-    if (result != FC_OK) { status(a, result); return; }
-    refresh_git(a);
-    message_text(a, UI_RESULT_OK);
+    git_op_begin(a, FC_GIT_OP_PULL);
+}
+
+/* 0113（Git 异步化）：每帧消费作业终态。成功/取消自动关作业窗；
+   失败保留窗口展示 git 原始输出（同步层此前会丢弃输出，只报一行错误码）。 */
+static void git_op_pump(app_state *a) {
+    if (!a->dlg.git_op_job) return;
+    int pct = 0, code = 0;
+    char phase[128] = "", out[FC_OUTPUT_CAP] = "", err[512] = "";
+    int st = fc_git_op_poll(a->dlg.git_op_job, &pct, phase, sizeof phase, &code,
+                            out, sizeof out, err, sizeof err);
+    a->dlg.git_op_pct = pct;
+    snprintf(a->dlg.git_op_phase, sizeof a->dlg.git_op_phase, "%s", phase);
+    if (st == 0) return;
+    snprintf(a->dlg.git_op_output, sizeof a->dlg.git_op_output, "%s", out);
+    snprintf(a->dlg.git_op_err, sizeof a->dlg.git_op_err, "%s", err);
+    fc_git_op_free(a->dlg.git_op_job);
+    a->dlg.git_op_job = NULL;
+    a->dlg.git_op_cancelling = false;
+    if (st == 2) return;           /* 失败：对话框保留，用户看完输出后手动关闭 */
+    a->dlg.open[FC_DIALOG_GIT_OP] = false;
+    if (st == 1) {
+        if (a->dlg.git_op_kind == FC_GIT_OP_COMMIT) {
+            a->dlg.git_commit_msg[0] = 0;
+            a->dlg.open[FC_DIALOG_GIT_COMMIT] = false;
+        }
+        refresh_git(a);            /* 既有语义：操作成功后同步刷新（详见任务档"明确不做"） */
+        if (a->dlg.git_diff_path[0]) git_load_diff(a);
+        message_text(a, UI_RESULT_OK);
+    } else if (st == 3) {
+        message_text(a, UI_GIT_OP_CANCELLED);
+    }
 }
 
 /* F5 semantics (decision 0002): a project workspace always runs the project
@@ -4583,7 +4629,9 @@ static void draw_git_changes_panel(cui_ctx *ui, app_state *a) {
                   .placeholder = T(a, UI_GIT_COMMIT_MSG));
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
             if (cui_button(ui, T(a, UI_GIT_COMMIT_BTN), .size = CUI_SIZE_SM,
-                           .variant = CUI_BUTTON_PRIMARY))
+                           .variant = CUI_BUTTON_PRIMARY,
+                           .disabled = a->dlg.git_op_job != NULL,
+                           .loading = a->dlg.git_op_job && a->dlg.git_op_kind == FC_GIT_OP_COMMIT))
                 git_do_commit(a);
         }
     }
@@ -4985,9 +5033,11 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                     perform_action(&state, ui, FC_ACTION_GIT_INIT);
                 if (cui_menu_item(ui, T(&state, UI_GIT_STAGE_ALL), .disabled = !state.git.git_state.is_repo || !state.git.git_state.file_count))
                     perform_action(&state, ui, FC_ACTION_GIT_STAGE_ALL);
-                if (cui_menu_item(ui, T(&state, UI_GIT_PUSH), .disabled = !state.git.git_state.is_repo))
+                if (cui_menu_item(ui, T(&state, UI_GIT_PUSH),
+                                 .disabled = !state.git.git_state.is_repo || state.dlg.git_op_job))
                     perform_action(&state, ui, FC_ACTION_GIT_PUSH);
-                if (cui_menu_item(ui, T(&state, UI_GIT_PULL), .disabled = !state.git.git_state.is_repo))
+                if (cui_menu_item(ui, T(&state, UI_GIT_PULL),
+                                 .disabled = !state.git.git_state.is_repo || state.dlg.git_op_job))
                     perform_action(&state, ui, FC_ACTION_GIT_PULL);
             }
             cui_menu_bar_menu(ui, T(&state, UI_TOOLS_MENU)) {
@@ -6681,8 +6731,52 @@ static void draw_git_dialogs(cui_ctx *ui) {
             }
             cui_dialog_footer(ui) {
                 if (cui_button(ui, T(&state, UI_CANCEL))) state.dlg.open[FC_DIALOG_GIT_COMMIT] = false;
-                if (cui_button(ui, T(&state, UI_GIT_COMMIT_BTN), .variant = CUI_BUTTON_PRIMARY))
+                if (cui_button(ui, T(&state, UI_GIT_COMMIT_BTN), .variant = CUI_BUTTON_PRIMARY,
+                               .disabled = state.dlg.git_op_job != NULL,
+                               .loading = state.dlg.git_op_job && state.dlg.git_op_kind == FC_GIT_OP_COMMIT))
                     git_do_commit(&state);
+            }
+        }
+        /* 0113（Git 异步化）：commit/push/pull 后台作业进度窗，镜像克隆对话框三段式
+           （运行中＝取消钮＋进度条；失败＝红字摘要＋只读输出；成功/取消由 pump 自动关窗）。 */
+        if (state.dlg.open[FC_DIALOG_GIT_OP]) {
+            bool running = state.dlg.git_op_job != NULL;
+            const char *op_title = T(&state,
+                state.dlg.git_op_kind == FC_GIT_OP_PUSH ? UI_GIT_PUSH :
+                state.dlg.git_op_kind == FC_GIT_OP_PULL ? UI_GIT_PULL : UI_GIT_COMMIT_BTN);
+            cui_dialog(ui, op_title, &state.dlg.open[FC_DIALOG_GIT_OP],
+                       .description = T(&state, running ? UI_GIT_OP_RUNNING : UI_GIT_OP_FAILED)) {
+                if (running) {
+                    cui_progress(ui, (float)state.dlg.git_op_pct / 100.0f,
+                                 .indeterminate = state.dlg.git_op_pct <= 0,
+                                 .show_value = state.dlg.git_op_pct > 0,
+                                 .label = state.dlg.git_op_phase[0] ? state.dlg.git_op_phase : NULL,
+                                 .width = CUI_FILL);
+                } else {
+                    if (state.dlg.git_op_err[0])
+                        cui_text_ex(ui, state.dlg.git_op_err, &(cui_text_opts){
+                            .size = 13.0f, .color = CUI_COLOR_DANGER, .width = CUI_FILL });
+                    if (state.dlg.git_op_output[0])
+                        cui_card(ui, .id = "git-op-out-card", .width = CUI_FILL, .pad = 8, .muted = true) {
+                            cui_column(ui, .gap = 4, .width = CUI_FILL) {
+                                cui_muted(ui, T(&state, UI_GIT_OP_OUTPUT));
+                                cui_textarea(ui, "git-op-out", state.dlg.git_op_output,
+                                             FC_OUTPUT_CAP, .read_only = true, .height = 168.0f);
+                            }
+                        }
+                }
+                cui_dialog_footer(ui) {
+                    if (running) {
+                        if (cui_button(ui, T(&state, state.dlg.git_op_cancelling
+                                                       ? UI_GIT_OP_CANCELLING : UI_GIT_OP_CANCEL),
+                                       .variant = CUI_BUTTON_DANGER, .disabled = state.dlg.git_op_cancelling)) {
+                            fc_git_op_cancel(state.dlg.git_op_job);
+                            state.dlg.git_op_cancelling = true;
+                        }
+                    } else if (cui_button(ui, T(&state, UI_GIT_OP_CLOSE), .variant = CUI_BUTTON_PRIMARY)) {
+                        state.dlg.open[FC_DIALOG_GIT_OP] = false;
+                    }
+                }
             }
         }
 }
@@ -7066,6 +7160,7 @@ static void draw_welcome_frame(cui_ctx *ui, void *user) {
     (void)user;
         job_pump(&state);
         payload_pump(&state);   /* 0112：欢迎窗阶段同样消费载荷校验结果 */
+        git_op_pump(&state);    /* 0113：欢迎窗阶段同样消费 Git 作业终态 */
         draw_welcome_page(ui, &state);
         draw_shared_dialogs(ui);
 }
@@ -7075,6 +7170,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
         /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
         job_pump(&state);
         payload_pump(&state);   /* 0112：载荷校验终态消费（开一次性失败提示） */
+        git_op_pump(&state);    /* 0113：Git 作业进度回投与终态消费 */
         /* F5, like the menu/toolbar, is available even while the editor has focus.
            CUI's own find/copy/undo bindings are untouched. */
         fc_action_hints hints;

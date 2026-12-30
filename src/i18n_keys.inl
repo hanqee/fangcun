@@ -496,3 +496,12 @@ X(UI_PAYLOAD_STATE_RUNNING, "载荷校验中…")
 X(UI_PAYLOAD_STATE_NA, "未随包提供校验清单（旧完整包）")
 X(UI_PAYLOAD_STATE_OK, "载荷校验通过（{0:d} 个文件）")
 X(UI_PAYLOAD_STATE_FAIL, "载荷校验失败：缺失 {0:d} 个，哈希不符 {1:d} 个")
+
+/* 0113（Git 异步化）：提交/推送/拉取后台作业进度窗。 */
+X(UI_GIT_OP_RUNNING, "正在执行，可随时取消…")
+X(UI_GIT_OP_CANCELLING, "正在取消…")
+X(UI_GIT_OP_CANCEL, "取消操作")
+X(UI_GIT_OP_CANCELLED, "已取消")
+X(UI_GIT_OP_FAILED, "操作失败")
+X(UI_GIT_OP_OUTPUT, "命令输出")
+X(UI_GIT_OP_CLOSE, "关闭")
