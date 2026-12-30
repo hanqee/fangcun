@@ -2,6 +2,7 @@
    哨兵的纯逻辑测试（不依赖 UI）。清单格式与 tools/package_win_full.sh
    写入的实发结构一致。 */
 #include "../src/edition.h"
+#include "../src/sha256.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -76,6 +77,52 @@ static void write_pe(const char *file, const char *const *names, int count) {
     assert(!fclose(f));
 }
 
+/* ---- 0112：payload.sha256 三态核对用的目录/文件/清单辅助 ---- */
+
+static void mk_nested_dir(const char *rel) {
+    char path[FC_PATH_CAP];
+    snprintf(path, sizeof path, "%s%s", dir, rel);
+    for (char *q = path + strlen(dir); ; q++) {
+        if (*q == '/' || *q == '\0') {
+            char save = *q;
+            *q = '\0';
+            if (mkdir(path, 0755) != 0 && errno != EEXIST) assert(!"mkdir");
+            *q = save;
+            if (!save) break;
+        }
+    }
+}
+
+static void put_file(const char *rel, const char *body) {
+    char path[FC_PATH_CAP];
+    snprintf(path, sizeof path, "%s%s", dir, rel);
+    FILE *f = fopen(path, "wb");
+    assert(f);
+    fputs(body, f);
+    assert(!fclose(f));
+}
+
+/* dir+rel：轮换静态缓冲，相邻语句各自独立。 */
+static const char *build_path(const char *rel) {
+    static char buf[4][FC_PATH_CAP];
+    static int i = 0;
+    i = (i + 1) & 3;
+    snprintf(buf[i], FC_PATH_CAP, "%s%s", dir, rel);
+    return buf[i];
+}
+
+/* 往 payload.sha256 写一行。wrong=0 按文件实内容取哈希；wrong=1 故意写
+   对不上的哈希（等价文件被篡改）；crlf=1 模拟 Windows 换行。 */
+static void write_manifest_line(FILE *f, const char *rel, int wrong, int crlf) {
+    char path[FC_PATH_CAP], hex[FC_SHA256_HEX];
+    if (wrong) assert(fc_sha256_hex("tampered", 8, hex) == 1);
+    else {
+        snprintf(path, sizeof path, "%s%s", dir, rel);
+        assert(fc_sha256_file(path, hex) == 1);
+    }
+    fprintf(f, "%s  %s%s", hex, rel, crlf ? "\r\n" : "\n");
+}
+
 int main(void) {
     snprintf(dir, sizeof dir, "/tmp/fc-edition-test-%ld/", (long)getpid());
     assert(!mkdir(dir, 0755) || errno == EEXIST);
@@ -133,6 +180,103 @@ int main(void) {
     assert(!fc_edition_match(&ed, "/opt/fangcun/compilers/llvm-mingw"));
     assert(!fc_edition_match(&ed, ""));
 
+    /* ---- 0112：payload.sha256 三态核对 ---- */
+    {
+        const char *K = "compilers/winlibs-gcc-14.2.0-msvcrt-x86_64";
+        const char *REL_GCC = "compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin/gcc.txt";
+        const char *REL_LD = "compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin/ld.txt";
+        const char *REL_CMAKE = "compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/share/cmake.txt";
+        char mp[FC_PATH_CAP];
+        snprintf(mp, sizeof mp, "%spayload.sha256", dir);
+
+        mk_nested_dir("compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin");
+        mk_nested_dir("compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/share");
+        put_file(REL_GCC, "GCC-BODY");
+        put_file(REL_LD, "LD-BODY");
+        put_file(REL_CMAKE, "CMAKE-BODY");
+        put_file("compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin/extra.txt",
+                 "EXTRA");   /* 清单外多出：不计差异 */
+
+        /* ① 清单不在（轻量版/旧包）＋ed 缺席闭门：一律不可校验 */
+        fc_edition_verify_out v;
+        fc_edition dead;
+        memset(&dead, 0, sizeof dead);
+        assert(fc_edition_verify(dir, &dead, &v) == 0 && v.state == 0);
+
+        /* ② 正常清单（CRLF，extra 未列）→ 通过 */
+        FILE *f = fopen(mp, "wb");
+        assert(f);
+        write_manifest_line(f, REL_GCC, 0, 1);
+        write_manifest_line(f, REL_LD, 0, 1);
+        write_manifest_line(f, REL_CMAKE, 0, 1);
+        assert(!fclose(f));
+        assert(fc_edition_verify(dir, &ed, &v) == 1);
+        assert(v.state == 1 && v.checked == 3);
+        assert(!v.missing && !v.mismatched && v.bad_count == 0);
+        assert(!v.kit_bad[0]);
+
+        /* ③ 篡改＋缺失（同一清单不动，动文件侧）→ 差异如实分计 */
+        put_file(REL_GCC, "TAMPERED-BODY");
+        assert(!remove(build_path(REL_LD)) || errno == ENOENT);
+        assert(fc_edition_verify(dir, &ed, &v) == 1);
+        assert(v.state == 2 && v.checked == 3);
+        assert(v.missing == 1 && v.mismatched == 1);
+        assert(v.bad_count == 2 && v.kit_bad[0] == 2);
+        assert(!strcmp(v.bad_sample[0], REL_GCC));
+        assert(!strcmp(v.bad_sample[1], REL_LD));
+
+        /* ④ 两 kit 归因分离＋不可归因行不崩、不入 kit_bad */
+        write_manifest("{\"edition\":\"full\",\"abi\":64,\"kits\":["
+                       "{\"id\":\"winlibs-gcc-14.2.0-msvcrt-x86_64\","
+                       "\"root\":\"compilers/winlibs-gcc-14.2.0-msvcrt-x86_64\"},"
+                       "{\"id\":\"llvm-fake\",\"root\":\"compilers/llvm-fake\"}]}");
+        assert(fc_edition_probe(dir, &ed));
+        assert(ed.kit_count == 2);
+        mk_nested_dir("compilers/llvm-fake/bin");
+        mk_nested_dir("compilers/unknown-kit");
+        put_file("compilers/llvm-fake/bin/clang.txt", "CLANG");
+        put_file("compilers/unknown-kit/x.txt", "OK-BODY");
+        f = fopen(mp, "wb");
+        assert(f);
+        write_manifest_line(f, REL_GCC, 1, 0);   /* 清单错 → 篡改等价 */
+        write_manifest_line(f, REL_LD, 1, 0);    /* 文件已删 → 缺失 */
+        write_manifest_line(f, REL_CMAKE, 0, 0); /* 仍过 */
+        write_manifest_line(f, "compilers/llvm-fake/bin/clang.txt", 1, 0);
+        write_manifest_line(f, "compilers/unknown-kit/x.txt", 0, 0); /* 对不上 kit */
+        assert(!fclose(f));
+        assert(fc_edition_verify(dir, &ed, &v) == 1);
+        assert(v.state == 2 && v.checked == 5);
+        assert(v.missing == 1 && v.mismatched == 2);
+        assert(v.kit_bad[0] == 2 && v.kit_bad[1] == 1);
+        assert(v.bad_count == 3);
+
+        /* ⑤ 整份清单无有效行 → 当作不可校验（返回 0） */
+        f = fopen(mp, "wb");
+        assert(f);
+        fputs("not a manifest line one\nshort\n???\n", f);
+        assert(!fclose(f));
+        assert(fc_edition_verify(dir, &ed, &v) == 0 && v.state == 0);
+
+        /* 清理 0112 段落增量 */
+        assert(!remove(build_path(REL_GCC)) || errno == ENOENT);
+        assert(!remove(build_path(REL_LD)) || errno == ENOENT);
+        assert(!remove(build_path(REL_CMAKE)) || errno == ENOENT);
+        assert(!remove(build_path(
+            "compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin/extra.txt")) || errno == ENOENT);
+        assert(!remove(build_path("compilers/llvm-fake/bin/clang.txt")) || errno == ENOENT);
+        assert(!remove(build_path("compilers/unknown-kit/x.txt")) || errno == ENOENT);
+        assert(!remove(mp) || errno == ENOENT);
+        assert(!rmdir(build_path("compilers/llvm-fake/bin")) || errno == ENOENT);
+        assert(!rmdir(build_path("compilers/llvm-fake")) || errno == ENOENT);
+        assert(!rmdir(build_path("compilers/unknown-kit")) || errno == ENOENT);
+        assert(!rmdir(build_path("compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/bin"))
+               || errno == ENOENT);
+        assert(!rmdir(build_path("compilers/winlibs-gcc-14.2.0-msvcrt-x86_64/share"))
+               || errno == ENOENT);
+        assert(!rmdir(build_path(K)) || errno == ENOENT);
+        assert(!rmdir(build_path("compilers")) || errno == ENOENT);
+    }
+
     /* 零 Python 哨兵：干净导入表＝0，含 libpython＝1，非 PE＝-1 */
     const char *clean[] = { "kernel32.dll", "msvcrt.dll", "libwinpthread-1.dll" };
     write_pe("gdb_clean.exe", clean, 3);
@@ -161,7 +305,7 @@ int main(void) {
     assert(!remove(file));
     assert(!rmdir(dir));
 
-    printf("PASS: edition manifest probe, kit matching and PE libpython sentinel "
-           "(missing/invalid/light/fields/match/pe)\n");
+    printf("PASS: edition manifest probe, kit matching, PE libpython sentinel and "
+           "payload verify tri-state (missing/invalid/light/fields/match/pe/payload)\n");
     return 0;
 }

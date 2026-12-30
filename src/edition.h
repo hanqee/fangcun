@@ -49,6 +49,25 @@ int fc_edition_probe(const char *install_dir, fc_edition *out);
    ASCII 大小写不敏感比较。未命中返回 NULL。 */
 const fc_edition_kit *fc_edition_match(const fc_edition *ed, const char *kit_root);
 
+/* ---- 0112（0005 §五）：payload.sha256 逐文件核对 ---- */
+
+typedef struct {
+    int state;      /* 0＝不可校验（无清单/清单打不开），1＝通过，2＝有差异 */
+    int checked;    /* 清单有效行数 */
+    int missing;    /* 文件缺失数（fc_sha256_file 打不开/读失败） */
+    int mismatched; /* 哈希不符数 */
+    int bad_count;  /* 差异样例实数（≤3，按发现序） */
+    char bad_sample[3][FC_PATH_CAP];
+    int kit_bad[FC_EDITION_KITS_MAX]; /* 按清单 kit 序归因的差异数 */
+} fc_edition_verify_out;
+
+/* 读 <install_dir>payload.sha256 逐行核对 compilers 树（同步整数秒级，
+   调用方须走后台线程，0005 §五约束 3）。返回 1＝已核对（结果看 out->state），
+   0＝无清单或整份不可读（out 已清零，state=0：轻量版/旧包行为不变）。
+   清单外多出的文件不计差异（清单是下限：机房用户可能往树里放东西）。 */
+int fc_edition_verify(const char *install_dir, const fc_edition *ed,
+                      fc_edition_verify_out *out);
+
 /* 零 Python 哨兵（0005 §六）：解析 PE 导入表，检查是否含 libpython。
    返回 1＝导入 libpython，0＝干净，-1＝读不了或非 PE（视为未验证）。 */
 int fc_pe_libpython_imports(const char *path);

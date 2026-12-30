@@ -4,6 +4,7 @@
 #endif
 #include "edition.h"
 #include "cJSON.h"
+#include "sha256.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,11 +16,13 @@
 
 #define FC_EDITION_FILE "edition.json"
 #define FC_EDITION_TEXT_MAX (256 * 1024)
+#define FC_PAYLOAD_FILE "payload.sha256"
+#define FC_PAYLOAD_TEXT_MAX (4 * 1024 * 1024)
 
 /* install_dir 按 fc_install_dir 的约定带结尾分隔符。 */
-static char *read_edition_text(const char *install_dir) {
+static char *read_text_at(const char *install_dir, const char *name, size_t cap) {
     char path[FC_PATH_CAP];
-    if (snprintf(path, sizeof path, "%s%s", install_dir, FC_EDITION_FILE) >= (int)sizeof path)
+    if (snprintf(path, sizeof path, "%s%s", install_dir, name) >= (int)sizeof path)
         return NULL;
 #ifdef _WIN32
     wchar_t wide[FC_PATH_CAP];
@@ -30,13 +33,17 @@ static char *read_edition_text(const char *install_dir) {
     FILE *f = fopen(path, "rb");
 #endif
     if (!f) return NULL;
-    char *data = malloc(FC_EDITION_TEXT_MAX + 1);
+    char *data = malloc(cap + 1);
     if (!data) { fclose(f); return NULL; }
-    size_t n = fread(data, 1, FC_EDITION_TEXT_MAX, f);
-    int bad = ferror(f) || n >= (size_t)FC_EDITION_TEXT_MAX;
+    size_t n = fread(data, 1, cap, f);
+    int bad = ferror(f) || n >= cap;
     if (fclose(f) || bad) { free(data); return NULL; }
     data[n] = 0;
     return data;
+}
+
+static char *read_edition_text(const char *install_dir) {
+    return read_text_at(install_dir, FC_EDITION_FILE, FC_EDITION_TEXT_MAX);
 }
 
 static int ed_string(const cJSON *obj, const char *key, char *out, size_t cap) {
@@ -149,6 +156,77 @@ const fc_edition_kit *fc_edition_match(const fc_edition *ed, const char *kit_roo
         if (ascii_iequal(want, path_basename(ed->kits[i].root)))
             return &ed->kits[i];
     return NULL;
+}
+
+/* ---- 0112（0005 §五）：payload.sha256 逐文件核对 ---- */
+
+/* 清单行属哪个 kit：root 段（如 compilers/<kit>）整体前缀命中才算。
+   返回 kit 序号，归因不到返回 -1（仍参与计数，只是不进 kit_bad）。 */
+static int line_kit_index(const fc_edition *ed, const char *rel) {
+    for (int i = 0; i < ed->kit_count; i++) {
+        size_t rlen = strlen(ed->kits[i].root);
+        if (!rlen) continue;
+        if (strncmp(rel, ed->kits[i].root, rlen) != 0) continue;
+        if (rel[rlen] == '/' || rel[rlen] == '\\') return i;
+    }
+    return -1;
+}
+
+static void record_bad(fc_edition_verify_out *o, const char *rel) {
+    if (o->bad_count < 3)
+        snprintf(o->bad_sample[o->bad_count], FC_PATH_CAP, "%s", rel);
+    o->bad_count++;
+}
+
+int fc_edition_verify(const char *install_dir, const fc_edition *ed,
+                      fc_edition_verify_out *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!install_dir || !ed || !ed->present) return 0;
+    char *text = read_text_at(install_dir, FC_PAYLOAD_FILE, FC_PAYLOAD_TEXT_MAX);
+    if (!text) return 0;   /* 无清单：不可校验，state=0，轻量版/旧包行为不变 */
+
+    char *cursor = text;
+    while (cursor && *cursor) {
+        char *nl = strchr(cursor, '\n');
+        size_t len = nl ? (size_t)(nl - cursor) : strlen(cursor);
+        /* 行内就地封口（缓冲区所有者），下轮从 nl+1 起步 */
+        cursor[len] = 0;
+        char *next = nl ? nl + 1 : NULL;
+        while (len && cursor[len - 1] == '\r') cursor[--len] = 0;
+
+        if (len >= 67 && cursor[64] == ' ' &&
+            (cursor[65] == ' ' || cursor[65] == '*') &&
+            !strchr(cursor, '"')) {   /* 引号形态（转义名）不支持 */
+            int hex_ok = 1;
+            for (int i = 0; i < 64; i++)
+                if (!isxdigit((unsigned char)cursor[i])) { hex_ok = 0; break; }
+            if (hex_ok) {
+                const char *rel = cursor + 66;
+                int kit = line_kit_index(ed, rel);
+                char path[FC_PATH_CAP];
+                if (snprintf(path, sizeof path, "%s%s", install_dir, rel) < (int)sizeof path) {
+                    char want[FC_SHA256_HEX], got[FC_SHA256_HEX];
+                    memcpy(want, cursor, 64); want[64] = 0;
+                    out->checked++;
+                    if (!fc_sha256_file(path, got)) {
+                        out->missing++;
+                        record_bad(out, rel);
+                        if (kit >= 0) out->kit_bad[kit]++;
+                    } else if (strcasecmp(got, want) != 0) {
+                        out->mismatched++;
+                        record_bad(out, rel);
+                        if (kit >= 0) out->kit_bad[kit]++;
+                    }
+                }
+            }
+        }
+        cursor = next;
+    }
+    free(text);
+    if (out->checked == 0) return 0;  /* 整份清单无有效行：当作不可校验 */
+    out->state = (out->missing || out->mismatched) ? 2 : 1;
+    return 1;
 }
 
 /* ---- 零 Python 哨兵：PE 导入表扫描 ---- */
