@@ -252,7 +252,7 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_AGENT_API_KEY] = "API key",
     [UI_AGENT_MODEL] = "Model",
     [UI_AGENT_CLEAR_KEY] = "Clear key",
-    [UI_AGENT_KEY_HINT] = "The key is stored in plain text under the install directory's config/; visible on this machine only",
+    [UI_AGENT_KEY_HINT] = "The key is stored in plain text under the install directory's config/; other accounts on a shared machine can still read it, so prefer a temporary or low-privilege key",
     [UI_AGENT_CONTEXT] = "Context window (tokens)",
     [UI_AGENT_TRIMMED] = "Omitted {0:d} earlier messages",
     [UI_MODEL_PAGE] = "Models",
@@ -455,4 +455,6 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_AGENT_MODE_AGENT] = "Agent",
     [UI_CHECK_START_FAILED] = "check start failed",
     [UI_AGENT_SWITCH_MSG] = "Model switched. The current Agent session will be rebuilt and the chat history cleared. Continue?",
+    [UI_MODEL_SAVE_IGNORE] = "Save without verification",
+    [UI_MODEL_UNVERIFIED] = "unverified",
 };

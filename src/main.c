@@ -231,6 +231,7 @@ typedef struct {
     char dialog_model_ctx[16];
     char dialog_model_err[256];   /* 保存前的模型校验失败原因，空为无 */
     fc_agent_check *model_check;  /* 保存模型时的后台可用性校验，NULL 为无 */
+    bool model_check_failed;      /* 0083 S6（3.5）：校验已失败，表单出"忽略校验仍保存"降级钮 */
     char git_commit_msg[FC_GIT_MSG_MAX];
     char git_diff_path[FC_PATH_CAP]; /* selected file for diff preview */
     char git_diff_text[FC_OUTPUT_CAP]; /* cached diff output */
@@ -2572,6 +2573,7 @@ static void open_options(app_state *a) {
     a->dlg.dialog_advanced = false;
     a->dlg.dialog_edit_index = -1;
     a->dlg.dialog_model_err[0] = 0;
+    a->dlg.model_check_failed = false;
     sync_dialog_choices(a);
     a->dlg.open[FC_DIALOG_OPTIONS] = true;
 }
@@ -3074,7 +3076,7 @@ static void agent_execute_tool(app_state *a, const char *name,
 }
 
 /* 模型可用性后台校验通过后，把表单内容写回草稿列表。 */
-static void model_form_commit(app_state *a) {
+static void model_form_commit(app_state *a, bool unverified) {
     int ctx_tokens = 200000;
     sscanf(a->dlg.dialog_model_ctx, "%d", &ctx_tokens);
     if (ctx_tokens < 0 || ctx_tokens > 100000000) ctx_tokens = 200000;
@@ -3090,10 +3092,12 @@ static void model_form_commit(app_state *a) {
     snprintf(nm->api_key, sizeof nm->api_key, "%s", a->dlg.dialog_model_key);
     snprintf(nm->model, sizeof nm->model, "%s", a->dlg.dialog_model_id);
     nm->context_window = ctx_tokens;
+    nm->unverified = unverified;
     if (idx == a->dlg.draft.model_count) a->dlg.draft.model_count++;
     if (a->dlg.draft.default_model < 0) a->dlg.draft.default_model = 0;
     a->dlg.dialog_edit_index = -1;
     a->dlg.dialog_model_err[0] = 0;
+    a->dlg.model_check_failed = false;
 }
 
 /* The model the panel talks to: the picker selection, falling back to the
@@ -5713,9 +5717,15 @@ static void draw_options_dialog(cui_ctx *ui) {
                                         cui_text(ui, m->name[0] ? m->name : m->model, .size = 13);
                                         cui_muted(ui, m->model);
                                     }
+                                    /* 0083 S6（3.5）：降级保存的模型带警示位 */
+                                    if (m->unverified)
+                                        cui_text_ex(ui, T(&state, UI_MODEL_UNVERIFIED),
+                                            &(cui_text_opts){ .color = CUI_COLOR_DANGER,
+                                                .size = 12.0f });
                                     if (cui_button(ui, T(&state, UI_MODEL_EDIT), .size = CUI_SIZE_SM)) {
                                         state.dlg.dialog_edit_index = i;
                                         state.dlg.dialog_model_err[0] = 0;
+                                        state.dlg.model_check_failed = false;
                                         snprintf(state.dlg.dialog_model_name,
                                                  sizeof state.dlg.dialog_model_name, "%s", m->name);
                                         state.dlg.dialog_model_provider = m->provider;
@@ -5747,6 +5757,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                                     state.dlg.draft.model_count < FC_MODEL_MAX) {
                                     state.dlg.dialog_edit_index = FC_MODEL_MAX; /* 新增 */
                                     state.dlg.dialog_model_err[0] = 0;
+                                    state.dlg.model_check_failed = false;
                                     state.dlg.dialog_model_name[0] = 0;
                                     state.dlg.dialog_model_provider = FC_AGENT_OPENAI;
                                     state.dlg.dialog_model_url[0] = 0;
@@ -5803,6 +5814,13 @@ static void draw_options_dialog(cui_ctx *ui) {
                                         if (cui_button(ui, T(&state, UI_CANCEL))) {
                                             state.dlg.dialog_edit_index = -1;
                                             state.dlg.dialog_model_err[0] = 0;
+                                            state.dlg.model_check_failed = false;
+                                        }
+                                        /* 0083 S6（3.5）：校验失败后的降级入口——
+                                           不重发校验，直接带警示位写草稿，随应用落盘。 */
+                                        if (!state.dlg.model_check && state.dlg.model_check_failed &&
+                                            cui_button(ui, T(&state, UI_MODEL_SAVE_IGNORE))) {
+                                            model_form_commit(&state, true);
                                         }
                                         if (cui_button(ui, T(&state, UI_MODEL_FORM_SAVE),
                                                        .variant = CUI_BUTTON_PRIMARY,
@@ -5828,6 +5846,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                                                     state.dlg.dialog_model_key, state.dlg.dialog_model_id);
                                                 if (state.dlg.model_check) {
                                                     state.dlg.dialog_model_err[0] = 0;
+                                                    state.dlg.model_check_failed = false;
                                                 } else {
                                                     snprintf(state.dlg.dialog_model_err,
                                                              sizeof state.dlg.dialog_model_err, "%s",
@@ -6405,10 +6424,11 @@ static void draw_shared_dialogs(cui_ctx *ui) {
             if (vres) {
                 if (vres == 1) {
                     if (state.dlg.open[FC_DIALOG_OPTIONS] && state.dlg.dialog_edit_index >= 0)
-                        model_form_commit(&state);
+                        model_form_commit(&state, false);
                 } else {
                     snprintf(state.dlg.dialog_model_err, sizeof state.dlg.dialog_model_err,
                              "%s", verr);
+                    state.dlg.model_check_failed = true;   /* 0083 S6：出降级入口 */
                 }
                 fc_agent_check_free(state.dlg.model_check);
                 state.dlg.model_check = NULL;

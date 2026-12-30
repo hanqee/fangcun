@@ -4,6 +4,7 @@
 #include "single_file.h"
 #include "toolchain.h"
 #include "i18n.h"
+#include <stdbool.h>
 
 typedef enum { UI_THEME_SYSTEM = 0, UI_THEME_LIGHT = 1, UI_THEME_DARK = 2 } ui_theme;
 typedef enum { FC_AGENT_NONE = 0, FC_AGENT_ANTHROPIC = 1, FC_AGENT_OPENAI = 2, FC_AGENT_CUSTOM = 3 } fc_agent_provider;
@@ -18,6 +19,8 @@ typedef struct {
     char api_key[256];                /* user's own key; stored as-is, this machine only */
     char model[128];                  /* model id sent to the provider */
     int context_window;               /* token budget; 0 = FC_AGENT_CTX_DEFAULT */
+    /* 0083 S6（3.5）：离线降级保存——校验失败仍保存时置位，列表行标警示。 */
+    bool unverified;
 } fc_model;
 typedef struct {
     /* v14: 语言改存 locale code（"zh-CN"／"en"／任意包 code），

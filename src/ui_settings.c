@@ -383,6 +383,8 @@ static int json_model(const cJSON *item, fc_model *m) {
     snprintf(m->model, sizeof m->model, "%s", model);
     m->provider = (fc_agent_provider)provider;
     m->context_window = cw;
+    /* 0083 S6：旧文件无此键＝false，向后兼容 */
+    m->unverified = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "unverified"));
     return 1;
 }
 
@@ -594,6 +596,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
         cJSON_AddStringToObject(item, "apiKey", m->api_key);
         cJSON_AddStringToObject(item, "model", m->model);
         cJSON_AddNumberToObject(item, "contextWindow", m->context_window);
+        if (m->unverified) cJSON_AddBoolToObject(item, "unverified", true);
         cJSON_AddItemToArray(models, item);
     }
     cJSON_AddNumberToObject(ag, "defaultModel",
