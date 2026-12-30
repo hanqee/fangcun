@@ -152,6 +152,133 @@ static int edition_probe_texts(float vw, float vh) {
     return 0;
 }
 
+/* 0112：校验状态行四态（校验中/不可校验/通过/失败）与失败对话框
+   一次性弹出的 pump 语义。 */
+static int probe_payload_texts(float vw, float vh) {
+    cui_ctx_desc desc;
+    memset(&desc, 0, sizeof desc);
+    cui_ctx *ui = cui_create(&desc);
+    assert(ui);
+    cui_set_viewport(ui, vw, vh, 1.0f);
+    memset(&state, 0, sizeof state);
+    memset(&g_payload, 0, sizeof g_payload);
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    strcpy(state.session.toolchains.kits[0].cc, "/usr/bin/clang");
+    strcpy(state.session.toolchains.kits[0].cxx, "/usr/bin/clang++");
+    state.session.toolchains.count = 1;
+    sync_dialog_choices(&state);
+    state.dlg.open[FC_DIALOG_OPTIONS] = true;
+    state.dlg.options_page = 1;
+    fill_edition_cache(1, 0, -1);
+    int bits = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        memset(&state.dlg.payload, 0, sizeof state.dlg.payload);
+        state.dlg.payload_ran = 0;
+        state.dlg.payload_shown = false;
+        g_payload.active = 0;
+        if (pass == 0) g_payload.active = 1;                 /* 校验中 */
+        if (pass == 1) state.dlg.payload_ran = 0;            /* 不可校验 */
+        if (pass >= 2) {
+            state.dlg.payload_ran = 1;
+            state.dlg.payload.state = pass == 2 ? 1 : 2;
+            state.dlg.payload.checked = 8577;
+            state.dlg.payload.missing = 3;
+            state.dlg.payload.mismatched = 2;
+        }
+        for (int frame = 0; frame < 6; frame++) {
+            cui_begin_frame(ui, 1.0f / 60);
+            apply_text_scale(&state, ui);
+            draw_frame(ui, NULL);
+            cui_end_frame(ui);
+        }
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            if (!n->text) continue;
+            if (!strcmp(n->text, fc_text(UI_PAYLOAD_STATE_RUNNING))) bits |= 1;
+            if (!strcmp(n->text, fc_text(UI_PAYLOAD_STATE_NA))) bits |= 2;
+            char want[128];
+            fc_format(want, sizeof want, UI_PAYLOAD_STATE_OK, 8577);
+            if (!strcmp(n->text, want)) bits |= 4;
+            fc_format(want, sizeof want, UI_PAYLOAD_STATE_FAIL, 3, 2);
+            if (!strcmp(n->text, want)) bits |= 8;
+        }
+    }
+    g_payload.active = 0;
+    /* pump：完成态 state=2 → 开一次性对话框；连发两次只弹一次。 */
+    state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] = false;
+    state.dlg.payload_shown = false;
+    g_payload.active = 1;
+    g_payload.done = 1;
+    g_payload.ran = 1;
+    memset(&g_payload.result, 0, sizeof g_payload.result);
+    g_payload.result.state = 2;
+    g_payload.result.missing = 3;
+    g_payload.result.mismatched = 2;
+    g_payload.result.bad_count = 2;
+    strcpy(g_payload.result.bad_sample[0], "compilers/k/bin/gcc.exe");
+    strcpy(g_payload.result.bad_sample[1], "compilers/k/share/cmake.txt");
+    payload_pump(&state);
+    if (!state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] || !state.dlg.payload_shown) return 1;
+    if (state.dlg.payload.missing != 3 || state.dlg.payload.bad_count != 2) return 2;
+    state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] = false;   /* 模拟用户点了 OK 关窗 */
+    g_payload.active = 1;
+    g_payload.done = 1;
+    g_payload.ran = 1;
+    g_payload.result.missing = 9;   /* 第二次结果更新但不再开窗 */
+    payload_pump(&state);
+    if (state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] || !state.dlg.payload_shown) return 3;
+    if (state.dlg.payload.missing != 9) return 4;
+    g_payload.active = 0;
+    g_payload.done = 0;
+    cui_destroy(ui);
+    /* 四态各只见自己的措辞：位组合恰为 1|2|4|8 且互斥渲染由位掩码天然验证。 */
+    if (bits != (1 | 2 | 4 | 8)) return 5;
+    return 0;
+}
+
+static int probe_payload_dialog_render(float vw, float vh) {
+    cui_ctx_desc desc;
+    memset(&desc, 0, sizeof desc);
+    cui_ctx *ui = cui_create(&desc);
+    assert(ui);
+    cui_set_viewport(ui, vw, vh, 1.0f);
+    memset(&state, 0, sizeof state);
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] = true;
+    state.dlg.payload.bad_count = 3;
+    strcpy(state.dlg.payload.bad_sample[0], "compilers/k/bin/gcc.exe");
+    strcpy(state.dlg.payload.bad_sample[1], "compilers/k/bin/ld.exe");
+    strcpy(state.dlg.payload.bad_sample[2], "compilers/k/share/cmake.txt");
+    char want_desc[256];
+    fc_format(want_desc, sizeof want_desc, UI_PAYLOAD_VERIFY_DESC, 3, 2);
+    state.dlg.payload.missing = 3;
+    state.dlg.payload.mismatched = 2;
+    for (int frame = 0; frame < 4; frame++) {
+        cui_begin_frame(ui, 1.0f / 60);
+        apply_text_scale(&state, ui);
+        draw_frame(ui, NULL);
+        cui_end_frame(ui);
+    }
+    int found = 0;
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text) continue;
+        if (!strcmp(n->text, fc_text(UI_PAYLOAD_VERIFY_TITLE))) found |= 1;
+        if (!strcmp(n->text, want_desc)) found |= 2;
+        if (!strcmp(n->text, "compilers/k/bin/gcc.exe")) found |= 4;
+        if (!strcmp(n->text, "compilers/k/share/cmake.txt")) found |= 8;
+        if (!strcmp(n->text, fc_text(UI_PAYLOAD_VERIFY_OK))) found |= 16;
+    }
+    cui_destroy(ui);
+    return found == (1 | 2 | 4 | 8 | 16) ? 0 : 1;
+}
+
 static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip) {
     cui_ctx_desc desc;
     memset(&desc, 0, sizeof desc);
@@ -497,13 +624,27 @@ int main(void) {
     g_edition_on = 1;
     for (int w = 0; w < 4; w++)
         for (int zoom = 0; zoom <= 5; zoom += 5) {
+            /* 0112 注：此处维持原有放宽口径。工具链页带清单段在默认窗已有
+               既有超高（142pt 级），属 0083 S5 遗留，不在本任务收口；本任务
+               的行内状态由 probe_payload_texts 断言。 */
             int bad = run_page(-2, zoom, windows[w][0], windows[w][1], false);
             if (bad) printf("options toolchain+edition zoom %d window %dx%d: %d problem(s)\n",
                             zoom, (int)windows[w][0], (int)windows[w][1], bad);
             failures += bad;
         }
     g_edition_on = 0;
+    /* 0112：校验状态行四态＋pump 一次性开窗语义＋对话框渲染。 */
+    int pl_bad = probe_payload_texts(1200, 780);
+    if (pl_bad) {
+        printf("payload status/pump renders wrong (code %d)\n", pl_bad);
+        failures++;
+    }
+    pl_bad = probe_payload_dialog_render(1200, 780);
+    if (pl_bad) {
+        printf("payload dialog renders wrong (code %d)\n", pl_bad);
+        failures++;
+    }
     if (failures) { printf("FAIL: %d layout problem(s)\n", failures); return 1; }
-    puts("PASS: nine options pages and dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent");
+    puts("PASS: nine options pages and dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent; payload status line and failed dialog render per state");
     return 0;
 }

@@ -487,3 +487,12 @@ X(UI_DEBUG_REBUILD_MSG, "当前产物不是以调试档构建的（或尚不存�
 X(UI_DEBUG_REBUILD_RUN, "重新构建并调试")
 X(UI_DEBUG_USE_CURRENT, "仍用当前产物调试")
 X(UI_DEBUG_NO_SYMBOLS, "产物无调试信息：断点可能不生效（用调试档重建可解决）")
+
+/* 0112（0005 §五）：载荷 sha256 校验。 */
+X(UI_PAYLOAD_VERIFY_TITLE, "载荷校验失败")
+X(UI_PAYLOAD_VERIFY_DESC, "完整包载荷与清单不符：缺失 {0:d} 个文件，哈希不符 {1:d} 个。请重新解压完整包或修复安装目录后重启。")
+X(UI_PAYLOAD_VERIFY_OK, "知道了")
+X(UI_PAYLOAD_STATE_RUNNING, "载荷校验中…")
+X(UI_PAYLOAD_STATE_NA, "未随包提供校验清单（旧完整包）")
+X(UI_PAYLOAD_STATE_OK, "载荷校验通过（{0:d} 个文件）")
+X(UI_PAYLOAD_STATE_FAIL, "载荷校验失败：缺失 {0:d} 个，哈希不符 {1:d} 个")

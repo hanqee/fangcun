@@ -187,6 +187,7 @@ enum fc_dialog_id {
     FC_DIALOG_CLONE,
     FC_DIALOG_AGENT_REBUILD,   /* 0083 S1：模型变更重建 Agent 的确认弹窗 */
     FC_DIALOG_DEBUG_REBUILD,   /* 0111：非调试档产物重启调试前的确认弹窗（0005 §十二 P2） */
+    FC_DIALOG_PAYLOAD_VERIFY,  /* 0112：启动载荷校验失败的一次性提示（0005 §227 P2） */
     FC_DIALOG_COUNT
 };
 
@@ -212,6 +213,11 @@ typedef struct {
     fc_edition edition;
     int edition_matched;
     int edition_gdb_py;              /* 哨兵：-1 未验证，0 干净，1 导入 libpython */
+    /* 0112（0005 §五/§227）：载荷校验结果缓存（后台作业 pump 写入）；
+       payload_shown 保证失败提示每次启动至多弹一次。 */
+    fc_edition_verify_out payload;
+    int payload_ran;                 /* 1＝已核对；0＝不可校验（无清单/整份不可读） */
+    bool payload_shown;
     bool options_pending_close;      /* 重建确认通过后是否顺带关闭选项窗 */
     int agent_switch_pending;        /* 0083 S4（7.2）：Agent 面板模型切换待确认（sel+1，0=无） */
     int debug_rebuild_project;       /* 0111：调试重建确认的场景（1＝项目，0＝单文件） */
@@ -1426,6 +1432,70 @@ static void job_pump(app_state *a) {
     }
     j->active = 0;
     j->phase = JOB_IDLE;
+}
+
+/* ---- 0112（0005 §五约束 3）：payload.sha256 校验后台作业 ----
+   同步核对整棵 compilers 树为秒级，禁止阻塞启动/交互；镜像 run_job：
+   参数快照进作业体，worker 只写终态，UI 线程每帧 payload_pump 消费。
+   无清单（轻量版）start 直接空转，行为与基线一致。 */
+typedef struct {
+    pthread_mutex_t lock;
+    int active;          /* UI 线程置 1；pump 消费完清零 */
+    volatile int done;   /* worker 已写 result，待 pump 取走 */
+    char install[FC_PATH_CAP];
+    fc_edition ed;       /* 清单快照，worker 不触碰 app_state */
+    fc_edition_verify_out result;
+    int ran;
+} payload_job;
+static payload_job g_payload = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void *payload_thread(void *arg) {
+    payload_job *p = arg;
+    fc_edition_verify_out v;
+    int ran = fc_edition_verify(p->install, &p->ed, &v);
+    pthread_mutex_lock(&p->lock);
+    p->result = v;
+    p->ran = ran;
+    p->done = 1;
+    pthread_mutex_unlock(&p->lock);
+    return NULL;
+}
+
+static void payload_verify_start(void) {
+    if (g_payload.active) return;                    /* 进行中不重入 */
+    char install[FC_PATH_CAP];
+    if (!fc_install_dir(install, sizeof install)) return;
+    fc_edition ed;
+    if (!fc_edition_probe(install, &ed)) return;     /* 轻量版：无清单无可校验 */
+    payload_job *p = &g_payload;
+    snprintf(p->install, sizeof p->install, "%s", install);
+    p->ed = ed;
+    p->ran = 0;
+    memset(&p->result, 0, sizeof p->result);
+    p->done = 0;
+    p->active = 1;
+    pthread_t th;
+    if (pthread_create(&th, NULL, payload_thread, p) != 0) {
+        p->active = 0;
+        return;
+    }
+    pthread_detach(th);
+}
+
+static void payload_pump(app_state *a) {
+    payload_job *p = &g_payload;
+    if (!p->active || !p->done) return;
+    pthread_mutex_lock(&p->lock);
+    a->dlg.payload = p->result;
+    a->dlg.payload_ran = p->ran;
+    p->done = 0;
+    pthread_mutex_unlock(&p->lock);
+    p->active = 0;
+    /* 校验失败弹一次性提示（§227）：清单缺失/通过不出弹窗。 */
+    if (a->dlg.payload_ran && a->dlg.payload.state == 2 && !a->dlg.payload_shown) {
+        a->dlg.payload_shown = true;
+        a->dlg.open[FC_DIALOG_PAYLOAD_VERIFY] = true;
+    }
 }
 
 /* 5.5 自动滚动（0093 完整实现）：CUI 方寸补丁 cui_textarea_scroll 按 id 推滚动，
@@ -5427,6 +5497,7 @@ static void options_preview_rescan(app_state *a) {
     a->dlg.draft_preview_rescan =
         strcmp(a->prefs.preferences.compiler_root, a->dlg.draft.compiler_root) != 0;
     options_probe_edition(a);   /* 0083 S5：kit 表变了，清单匹配与哨兵一并重算 */
+    payload_verify_start();     /* 0112（0005 §五）：载荷清单变更后重新校验 */
     sync_dialog_choices(a);
 }
 
@@ -5961,6 +6032,32 @@ static void draw_options_dialog(cui_ctx *ui) {
                                         cui_text_ex(ui, T(&state, UI_EDITION_GDB_PYTHON),
                                                     &(cui_text_opts){ .color = CUI_COLOR_DANGER,
                                                         .size = 12.0f, .width = CUI_FILL });
+                                }
+                                /* 0112（0005 §五/§82）：校验状态行。失败如实红字展示，
+                                   清单 kit 保留不改选、不静默回退系统工具。 */
+                                if (g_payload.active) {
+                                    cui_text_ex(ui, T(&state, UI_PAYLOAD_STATE_RUNNING),
+                                                &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                    .size = 12.0f, .width = CUI_FILL });
+                                } else if (!state.dlg.payload_ran) {
+                                    cui_text_ex(ui, T(&state, UI_PAYLOAD_STATE_NA),
+                                                &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                    .size = 12.0f, .width = CUI_FILL });
+                                } else if (state.dlg.payload.state == 1) {
+                                    char ok[96];
+                                    fc_format(ok, sizeof ok, UI_PAYLOAD_STATE_OK,
+                                              state.dlg.payload.checked);
+                                    cui_text_ex(ui, ok,
+                                                &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                    .size = 12.0f, .width = CUI_FILL });
+                                } else {
+                                    char bad[128];
+                                    fc_format(bad, sizeof bad, UI_PAYLOAD_STATE_FAIL,
+                                              state.dlg.payload.missing,
+                                              state.dlg.payload.mismatched);
+                                    cui_text_ex(ui, bad,
+                                                &(cui_text_opts){ .color = CUI_COLOR_DANGER,
+                                                    .size = 12.0f, .width = CUI_FILL });
                                 }
                             }
                             cui_row(ui, .id = "opt-cmake", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
@@ -6621,6 +6718,28 @@ static void draw_debug_rebuild_dialog(cui_ctx *ui) {
         }
 }
 
+/* 0112（0005 §227 P2）：载荷校验失败的一次性提示（pump 只开一次）。 */
+static void draw_payload_dialog(cui_ctx *ui) {
+    if (!state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY]) return;
+    char desc[256];
+    fc_format(desc, sizeof desc, UI_PAYLOAD_VERIFY_DESC,
+              state.dlg.payload.missing, state.dlg.payload.mismatched);
+    cui_dialog(ui, T(&state, UI_PAYLOAD_VERIFY_TITLE),
+               &state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY],
+               .description = desc) {
+        cui_column(ui, .width = CUI_FILL, .gap = 6) {
+            for (int i = 0; i < state.dlg.payload.bad_count && i < 3; i++)
+                cui_text_ex(ui, state.dlg.payload.bad_sample[i],
+                            &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                .size = 12.0f, .width = CUI_FILL, .nowrap = true });
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, T(&state, UI_PAYLOAD_VERIFY_OK), .variant = CUI_BUTTON_PRIMARY))
+                state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] = false;
+        }
+    }
+}
+
 static void draw_frame(cui_ctx *ui, void *user);
 static void draw_welcome_frame(cui_ctx *ui, void *user);
 
@@ -6769,6 +6888,8 @@ static int fangcun_main(void) {
     if (!state.prefs.preferences.cc_path[0] && !state.prefs.preferences.cxx_path[0] &&
         !state.prefs.preferences.cmake_path[0])
         rescan_toolchains(&state);
+    /* 0112（0005 §五约束 3）：启动即触发载荷后台校验，完成前不阻塞进窗。 */
+    payload_verify_start();
     state.ui.text_zoom_step = state.prefs.preferences.text_zoom;
     state.agent.agent_model_sel = state.prefs.preferences.default_model;
     state.ui.wrap_view = -1;   /* the View-menu toggle starts by following settings */
@@ -6906,6 +7027,7 @@ static void draw_shared_dialogs(cui_ctx *ui) {
         }
         draw_confirm_dialogs(ui);
         draw_debug_rebuild_dialog(ui);
+        draw_payload_dialog(ui);
         ws_draw_dialogs(ui, &state);
         /* 模型可用性后台校验：完成帧提交表单或显示失败原因；对话框关闭则丢弃结果 */
         if (state.dlg.model_check) {
@@ -6943,6 +7065,7 @@ static void draw_shared_dialogs(cui_ctx *ui) {
 static void draw_welcome_frame(cui_ctx *ui, void *user) {
     (void)user;
         job_pump(&state);
+        payload_pump(&state);   /* 0112：欢迎窗阶段同样消费载荷校验结果 */
         draw_welcome_page(ui, &state);
         draw_shared_dialogs(ui);
 }
@@ -6951,6 +7074,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
     (void)user;
         /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
         job_pump(&state);
+        payload_pump(&state);   /* 0112：载荷校验终态消费（开一次性失败提示） */
         /* F5, like the menu/toolbar, is available even while the editor has focus.
            CUI's own find/copy/undo bindings are untouched. */
         fc_action_hints hints;
@@ -6963,6 +7087,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
                                                state.dlg.open[FC_DIALOG_AGENT_REBUILD] ||
                                                state.dlg.open[FC_DIALOG_DEBUG_REBUILD] ||
+                                               state.dlg.open[FC_DIALOG_PAYLOAD_VERIFY] ||
                                                state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);

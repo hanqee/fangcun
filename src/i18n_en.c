@@ -483,4 +483,12 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_DEBUG_REBUILD_RUN] = "Rebuild and Debug",
     [UI_DEBUG_USE_CURRENT] = "Debug Current Binary",
     [UI_DEBUG_NO_SYMBOLS] = "Binary has no debug info; breakpoints may not hit (rebuild in the debug profile)",
+    /* 0112（0005 §五）：Payload sha256 verification. */
+    [UI_PAYLOAD_VERIFY_TITLE] = "Payload verification failed",
+    [UI_PAYLOAD_VERIFY_DESC] = "Payload files do not match the manifest: {0:d} missing, {1:d} hash mismatched. Re-extract the full package or repair the install directory, then restart.",
+    [UI_PAYLOAD_VERIFY_OK] = "OK",
+    [UI_PAYLOAD_STATE_RUNNING] = "Verifying payload…",
+    [UI_PAYLOAD_STATE_NA] = "No payload manifest shipped (older full package)",
+    [UI_PAYLOAD_STATE_OK] = "Payload verified ({0:d} files)",
+    [UI_PAYLOAD_STATE_FAIL] = "Payload check failed: {0:d} missing, {1:d} mismatched",
 };
