@@ -186,6 +186,7 @@ enum fc_dialog_id {
     FC_DIALOG_GIT_INIT,
     FC_DIALOG_CLONE,
     FC_DIALOG_AGENT_REBUILD,   /* 0083 S1：模型变更重建 Agent 的确认弹窗 */
+    FC_DIALOG_DEBUG_REBUILD,   /* 0111：非调试档产物重启调试前的确认弹窗（0005 §十二 P2） */
     FC_DIALOG_COUNT
 };
 
@@ -213,6 +214,7 @@ typedef struct {
     int edition_gdb_py;              /* 哨兵：-1 未验证，0 干净，1 导入 libpython */
     bool options_pending_close;      /* 重建确认通过后是否顺带关闭选项窗 */
     int agent_switch_pending;        /* 0083 S4（7.2）：Agent 面板模型切换待确认（sel+1，0=无） */
+    int debug_rebuild_project;       /* 0111：调试重建确认的场景（1＝项目，0＝单文件） */
     int dialog_cmake_choice; /* dropdown index inside 选项 */
     bool dialog_advanced;
     bool confirm_close_all;
@@ -830,14 +832,15 @@ static const char *compiler_cxx(const app_state *a) {
 
 /* 异步构建/运行任务层（0081）：实现在 cmake_tool 之后，此处先行声明入口。 */
 static int job_busy(app_state *a);
-static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode);
+static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode, int debug_force);
+static void debug_start_action(app_state *a);
 
 static void run_file(app_state *a) {
     editor_tab *tab = current(a);
     if (!tab || job_busy(a)) return;
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
-    if (!job_start(a, tab, 1, 0)) return;
+    if (!job_start(a, tab, 1, 0, 0)) return;
     show_bottom(a, 0); /* 构建流式输出；进入运行阶段后 pump 切到运行标签 */
 }
 
@@ -847,7 +850,7 @@ static void compile_file(app_state *a) {
     if (!tab || job_busy(a)) return;
     if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
     reset_execution(tab);
-    if (!job_start(a, tab, 0, 0)) return;
+    if (!job_start(a, tab, 0, 0, 0)) return;
     show_bottom(a, 0);
 }
 
@@ -1064,6 +1067,8 @@ typedef struct {
     int shown_run;                     /* 进入运行阶段后已自动切到运行标签 */
     int project_mode;
     int do_run;
+    int debug_build;                   /* 0111 构建档快照：全局设置或调试重建强制位 */
+    int then_debug;                    /* 构建成功后由 pump 自动发起调试会话 */
     unsigned tab_id;                   /* 单文件：关联标签 id（0＝项目模式） */
     /* 参数快照：worker 不触碰 app_state */
     char cc[FC_PATH_CAP], cxx[FC_PATH_CAP], cmake[FC_PATH_CAP], make_path[FC_PATH_CAP];
@@ -1199,6 +1204,7 @@ static void *job_thread(void *arg) {
         .link_libs = j->link_libs, .run_args = j->run_args,
         .run_cwd = j->run_cwd[0] ? j->run_cwd : NULL,
         .run_env = j->run_env[0] ? j->run_env : NULL,
+        .debug = j->debug_build,
     };
     char binary[FC_PATH_CAP] = "", cwd[FC_PATH_CAP] = "";
     fc_result r;
@@ -1263,7 +1269,7 @@ static void job_copy(char *dst, size_t cap, const char *src) {
 }
 
 /* UI 线程调用；保存检查已在各入口做完。成功启动返回 1。 */
-static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode) {
+static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode, int debug_force) {
     if (g_job.active) { message_text(a, UI_JOB_BUSY); return 0; }
     if (!project_mode && (!tab || !tab->doc.has_path || tab->doc.dirty)) {
         status(a, FC_INVALID);
@@ -1272,7 +1278,12 @@ static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode
     run_job *j = &g_job;
     j->cancel = 0;
     j->project_mode = project_mode;
+    /* 0111（0005 §10.4）：调试重建（F9 经确认/直启）强制走调试档、
+       构建后不自动运行（由 pump 续启调试会话）；常规构建按全局构建档。 */
+    if (debug_force) do_run = 0;
     j->do_run = do_run;
+    j->debug_build = a->prefs.preferences.debug_build | (debug_force ? 1 : 0);
+    j->then_debug = debug_force ? 1 : 0;
     j->tab_id = project_mode ? 0 : tab->id;
     j->shown_run = 0;
     j->timed_out = j->lib_only = 0;
@@ -1408,6 +1419,11 @@ static void job_pump(app_state *a) {
     else if (tab) tab->execution = j->exec;
     if (j->lib_only) message_text(a, UI_PROJECT_LIB_ONLY);
     else status(a, j->result);
+    if (j->then_debug && j->result == FC_OK && !j->lib_only) {
+        /* 0111：调试重建续启——血统已随上面两行写入 execution/pexec，
+           直接走正式入口复用三态判断（gdb 变化等情况由入口自查）。 */
+        debug_start_action(a);
+    }
     j->active = 0;
     j->phase = JOB_IDLE;
 }
@@ -1529,7 +1545,7 @@ static void build_project(app_state *a) {
     if (job_busy(a)) return;
     if (dirty_tabs(a) && !save_all(a)) return;
     reset_project_exec(a);
-    if (!job_start(a, NULL, 0, 1)) return;
+    if (!job_start(a, NULL, 0, 1, 0)) return;
     show_bottom(a, 0);
 }
 
@@ -1544,7 +1560,7 @@ static void run_project(app_state *a) {
     }
     if (dirty_tabs(a) && !save_all(a)) return;
     reset_project_exec(a);
-    if (!job_start(a, NULL, 1, 1)) return;
+    if (!job_start(a, NULL, 1, 1, 0)) return;
     show_bottom(a, 0);
 }
 
@@ -2642,26 +2658,25 @@ static void toggle_git_panel(app_state *a);
 static void toggle_git_log(app_state *a);
 static void toggle_agent_panel(app_state *a);
 
-/* 0103 第三批：启动调试入口。解析 kit gdb、可执行产物与工作目录后
-   交给 debug_ui worker；产物缺失或未配 gdb 时给出可操作的提示。 */
-static void debug_start_action(app_state *a) {
-    if (fc_dbgui_alive()) { message_text(a, UI_DEBUG_BUSY); return; }
+/* 0103 第三批 → 0111 重构：解析当前可执行产物与工作目录后交给 debug_ui
+   worker 并切到调试面板；产物缺失时给出可操作的提示。gdb/会话检查由
+   调用方完成。返回 1＝会话已启动。 */
+static int debug_launch_product(app_state *a) {
     const fc_kit *kit = active_kit(a);
-    if (!kit || !kit->gdb[0]) { message_text(a, UI_DEBUG_NO_GDB); return; }
     char exe[FC_PATH_CAP] = "", cwd[FC_PATH_CAP] = "";
     if (a->session.project_mode) {
         const char *name = base_name(a->session.workspace);
         if (fc_project_binary(a->session.workspace, name, exe, sizeof exe) != FC_OK ||
             !fc_project_binary_exists(a->session.workspace, name)) {
             message_text(a, UI_DEBUG_NEED_BUILD);
-            return;
+            return 0;
         }
         snprintf(cwd, sizeof cwd, "%s", a->session.workspace);
     } else {
         editor_tab *tab = current(a);
         if (!tab || !tab->doc.has_path || !tab->execution.build_dir[0]) {
             message_text(a, UI_DEBUG_NEED_BUILD);
-            return;
+            return 0;
         }
         snprintf(exe, sizeof exe, "%s%c%s", tab->execution.build_dir, fc_path_sep(),
 #ifdef _WIN32
@@ -2675,6 +2690,55 @@ static void debug_start_action(app_state *a) {
     fc_result r = fc_dbgui_start(kit->gdb, exe, cwd);
     if (r == FC_OK) show_bottom(a, 2);
     else message_text(a, r == FC_CONFLICT ? UI_DEBUG_BUSY : UI_DEBUG_STATE_FAILED);
+    return r == FC_OK;
+}
+
+/* 0111（0005 §10.4）三态联动：① 调试档血统的产物在场 → 直接起会话；
+   ② 单文件尚无产物 → 产物落 IDE 私有临时目录，直接以调试档重建并续启，
+   不打扰；③ 有产物但不是调试档、或项目模式缺产物（重建会改写用户可见
+   的 build/CMakeCache.txt）→ 先经确认弹窗（§十二 P2 预留）。 */
+static void debug_start_action(app_state *a) {
+    if (fc_dbgui_alive()) { message_text(a, UI_DEBUG_BUSY); return; }
+    const fc_kit *kit = active_kit(a);
+    if (!kit || !kit->gdb[0]) { message_text(a, UI_DEBUG_NO_GDB); return; }
+    if (a->session.project_mode) {
+        const char *name = base_name(a->session.workspace);
+        if (fc_project_binary_exists(a->session.workspace, name) &&
+            a->session.project_exec.debug) {
+            debug_launch_product(a);
+            return;
+        }
+        a->dlg.debug_rebuild_project = 1;
+        a->dlg.open[FC_DIALOG_DEBUG_REBUILD] = true;
+        return;
+    }
+    editor_tab *tab = current(a);
+    if (!tab || !tab->doc.has_path) { message_text(a, UI_DEBUG_NEED_BUILD); return; }
+    char exe[FC_PATH_CAP];
+    int have = 0;
+    if (tab->execution.build_dir[0]) {
+        snprintf(exe, sizeof exe, "%s%c%s", tab->execution.build_dir, fc_path_sep(),
+#ifdef _WIN32
+                 "program.exe"
+#else
+                 "program"
+#endif
+        );
+        FILE *probe = fopen(exe, "rb");   /* 临时目录可能已被系统清理 */
+        if (probe) { fclose(probe); have = 1; }
+    }
+    if (have && tab->execution.debug) {
+        debug_launch_product(a);
+        return;
+    }
+    if (!have) {
+        if (job_busy(a)) return;
+        if (!job_start(a, tab, 0, 0, 1)) return;
+        show_bottom(a, 0); /* 构建过程可见；会话就绪后切到调试标签 */
+        return;
+    }
+    a->dlg.debug_rebuild_project = 0;
+    a->dlg.open[FC_DIALOG_DEBUG_REBUILD] = true;
 }
 
 static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    switch (action) {
@@ -6031,6 +6095,16 @@ static void draw_options_dialog(cui_ctx *ui) {
                             cui_text_ex(ui, T(&state, UI_SECTION_COMPILE),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
+                            cui_row(ui, .id = "opt-build-profile", .width = CUI_FILL,
+                                    .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_BUILD_PROFILE_LABEL));
+                                cui_spacer(ui);
+                                int prof = state.dlg.draft.debug_build;
+                                const char *profs[] = { T(&state, UI_PROFILE_DEFAULT),
+                                                        T(&state, UI_PROFILE_DEBUG) };
+                                if (cui_segmented(ui, "options-build-profile", profs, 2, &prof))
+                                    state.dlg.draft.debug_build = prof;
+                            }
                             cui_input(ui, "run-c-flags", state.dlg.draft.extra_cflags,
                                       sizeof state.dlg.draft.extra_cflags,
                                       .size = 13.0f, .width = CUI_FILL,
@@ -6517,6 +6591,36 @@ static void draw_git_dialogs(cui_ctx *ui) {
 }
 
 
+/* 0111（0005 §十二 P2）：非调试档血统产物上按 F9 的三分支确认——
+   重新构建并调试走 job 的强制调试档＋续启；仍用当前产物＝明知无 -g
+   也启动（断点失效场景由调试器状态行提示）；取消＝什么都不做。 */
+static void draw_debug_rebuild_dialog(cui_ctx *ui) {
+        cui_dialog(ui, T(&state, UI_DEBUG_REBUILD_TITLE),
+                   &state.dlg.open[FC_DIALOG_DEBUG_REBUILD],
+                   .description = T(&state, UI_DEBUG_REBUILD_MSG)) {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, T(&state, UI_CANCEL)))
+                    state.dlg.open[FC_DIALOG_DEBUG_REBUILD] = false;
+                if (cui_button(ui, T(&state, UI_DEBUG_USE_CURRENT))) {
+                    state.dlg.open[FC_DIALOG_DEBUG_REBUILD] = false;
+                    if (fc_dbgui_alive()) message_text(&state, UI_DEBUG_BUSY);
+                    else debug_launch_product(&state);
+                }
+                if (cui_button(ui, T(&state, UI_DEBUG_REBUILD_RUN),
+                               .variant = CUI_BUTTON_PRIMARY)) {
+                    state.dlg.open[FC_DIALOG_DEBUG_REBUILD] = false;
+                    if (job_busy(&state)) return;
+                    if (state.dlg.debug_rebuild_project) {
+                        if (job_start(&state, NULL, 0, 1, 1)) show_bottom(&state, 0);
+                    } else {
+                        editor_tab *tab = current(&state);
+                        if (job_start(&state, tab, 0, 0, 1)) show_bottom(&state, 0);
+                    }
+                }
+            }
+        }
+}
+
 static void draw_frame(cui_ctx *ui, void *user);
 static void draw_welcome_frame(cui_ctx *ui, void *user);
 
@@ -6801,6 +6905,7 @@ static void draw_shared_dialogs(cui_ctx *ui) {
                 cui_muted(ui, T(&state, UI_AGENT_IMG_BAD));
         }
         draw_confirm_dialogs(ui);
+        draw_debug_rebuild_dialog(ui);
         ws_draw_dialogs(ui, &state);
         /* 模型可用性后台校验：完成帧提交表单或显示失败原因；对话框关闭则丢弃结果 */
         if (state.dlg.model_check) {
@@ -6857,6 +6962,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.confirm_reload ||
                                                state.dlg.open[FC_DIALOG_NEW_PAGE] || state.dlg.open[FC_DIALOG_OPTIONS] ||
                                                state.dlg.open[FC_DIALOG_AGENT_REBUILD] ||
+                                               state.dlg.open[FC_DIALOG_DEBUG_REBUILD] ||
                                                state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);

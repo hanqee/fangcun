@@ -477,3 +477,13 @@ X(UI_ADVANCED_PAGE, "高级")
 X(UI_DEV_MODE, "开发者模式")
 X(UI_OPT_SEARCH, "搜索设置项")
 X(UI_CLEAR_RECENT, "清空打开记录")
+
+/* 0111（0005 §10.4）：构建档与调试重建。 */
+X(UI_BUILD_PROFILE_LABEL, "构建档")
+X(UI_PROFILE_DEFAULT, "默认")
+X(UI_PROFILE_DEBUG, "调试（-g）")
+X(UI_DEBUG_REBUILD_TITLE, "以调试档重建？")
+X(UI_DEBUG_REBUILD_MSG, "当前产物不是以调试档构建的（或尚不存在）。重新构建将以 -g（未显式选优化级别时另加 -O0）生成带调试信息的产物。")
+X(UI_DEBUG_REBUILD_RUN, "重新构建并调试")
+X(UI_DEBUG_USE_CURRENT, "仍用当前产物调试")
+X(UI_DEBUG_NO_SYMBOLS, "产物无调试信息：断点可能不生效（用调试档重建可解决）")

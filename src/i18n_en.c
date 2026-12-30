@@ -473,4 +473,14 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_DEV_MODE] = "Developer mode",
     [UI_OPT_SEARCH] = "Search settings",
     [UI_CLEAR_RECENT] = "Clear recent folders",
+
+    /* 0111（0005 §10.4）：构建档与调试重建。 */
+    [UI_BUILD_PROFILE_LABEL] = "Build profile",
+    [UI_PROFILE_DEFAULT] = "Default",
+    [UI_PROFILE_DEBUG] = "Debug (-g)",
+    [UI_DEBUG_REBUILD_TITLE] = "Rebuild with debug info?",
+    [UI_DEBUG_REBUILD_MSG] = "The current binary was not built in the debug profile (or does not exist yet). Rebuilding adds -g (plus -O0 unless an -O level is set).",
+    [UI_DEBUG_REBUILD_RUN] = "Rebuild and Debug",
+    [UI_DEBUG_USE_CURRENT] = "Debug Current Binary",
+    [UI_DEBUG_NO_SYMBOLS] = "Binary has no debug info; breakpoints may not hit (rebuild in the debug profile)",
 };

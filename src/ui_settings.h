@@ -74,6 +74,10 @@ typedef struct {
     char run_args[FC_RUN_FLAGS_CAP];
     char run_cwd[FC_PATH_CAP];
     char run_env[FC_RUN_ENV_CAP];
+    /* v17（0111，0005 §10.4）：构建档。0＝默认，1＝调试档——单文件在
+       用户 flags 后补 -g（用户无任何 -O* 时另补 -O0）；项目把
+       CMAKE_BUILD_TYPE 切到 Debug 并覆写 FLAGS_DEBUG。 */
+    int debug_build;
     /* v16（0105 R1）：边框圆角三档（px），直接覆写 CUI 主题的
        radius_control/panel/surface；默认 10/14/18，0＝直角。 */
     int radius_control;

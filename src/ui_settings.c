@@ -447,7 +447,8 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 !json_string(run, "linkLibs", out->link_libs, sizeof out->link_libs) ||
                 !json_string(run, "runArgs", out->run_args, sizeof out->run_args) ||
                 !json_string(run, "runCwd", out->run_cwd, sizeof out->run_cwd) ||
-                !json_string(run, "runEnv", out->run_env, sizeof out->run_env)) break;
+                !json_string(run, "runEnv", out->run_env, sizeof out->run_env) ||
+                !json_bool(run, "debugBuild", &out->debug_build)) break;
         }
         const cJSON *rad = cJSON_GetObjectItemCaseSensitive(root, "radius");
         if (rad) {
@@ -540,6 +541,7 @@ int ui_validate_settings(const ui_settings *s) {
         s->use_tabs < 0 || s->use_tabs > 1 ||
         s->soft_wrap < 0 || s->soft_wrap > 1 ||
         s->auto_close_brackets < 0 || s->auto_close_brackets > 1 ||
+        s->debug_build < 0 || s->debug_build > 1 ||
         s->dev_mode < 0 || s->dev_mode > 1 ||
         s->log_level < 0 || s->log_level > 3 ||
         s->radius_control < 0 || s->radius_control > 16 ||
@@ -598,6 +600,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
     cJSON_AddStringToObject(run, "runArgs", settings.run_args);
     cJSON_AddStringToObject(run, "runCwd", settings.run_cwd);
     cJSON_AddStringToObject(run, "runEnv", settings.run_env);
+    cJSON_AddBoolToObject(run, "debugBuild", settings.debug_build);
     cJSON *rad = cJSON_AddObjectToObject(root, "radius");
     cJSON_AddNumberToObject(rad, "control", settings.radius_control);
     cJSON_AddNumberToObject(rad, "panel", settings.radius_panel);
