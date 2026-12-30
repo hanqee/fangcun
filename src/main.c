@@ -5409,6 +5409,49 @@ static const ui_text_key opt_page_keys[9] = {
     UI_GIT_PAGE, UI_SECTION_FONT, UI_EDITOR_EOL, UI_ADVANCED_PAGE
 };
 
+/* 0105 S2：选项窗 IDEA 化配色与度量——帧入口覆写主题、帧尾还原
+   （welcome_palette 同款手法，零 CUI 改动）。色值按用户 IDEA 截图目视
+   标定（深浅各一张表，暗色 ACTIVE 为用户拍板 #4C5052）；导航行高随
+   字号倍率联动。 */
+static const int fc_opt_tokens[8] = {
+    CUI_TOKEN_SURFACE_RAISED, CUI_TOKEN_BORDER, CUI_TOKEN_FOREGROUND,
+    CUI_TOKEN_TEXT_SECONDARY, CUI_TOKEN_TEXT_MUTED, CUI_TOKEN_ACTIVE,
+    CUI_TOKEN_HOVER, CUI_TOKEN_ACCENT
+};
+
+static void options_palette(cui_ctx *ui, cui_color *save, float *size_save) {
+    cui_theme *th = cui_theme_get(ui);
+    float s = th->font_scale;
+    cui_color cols[8];
+    if (cui_get_theme_mode(ui) == CUI_THEME_DARK) {
+        cols[0] = CUI_RGB(0x45494A);              /* 对话框面板底 */
+        cols[1] = CUI_RGB(0x5C5F60);              /* 对话框描边/控件边框 */
+        cols[2] = CUI_RGB(0xDFE1E5);              /* 正文 */
+        cols[3] = CUI_RGB(0xA9ACB0);              /* 未选中导航文字/图标 */
+        cols[4] = CUI_RGB(0x86888B);              /* 节题灰/说明 */
+        cols[5] = CUI_RGB(0x4C5052);              /* 导航选中块 */
+        cols[6] = cui_alpha(cols[2], 0.05f);      /* 悬停随新前景重算 */
+        cols[7] = th->colors[CUI_TOKEN_ACCENT];   /* 暗色强调色不动 */
+    } else {
+        cols[0] = CUI_RGB(0xFFFFFF);              /* 对话框面板底 */
+        cols[1] = CUI_RGB(0xD3D5D9);              /* 控件边框 */
+        cols[2] = th->colors[CUI_TOKEN_FOREGROUND]; /* 亮色正文不动 */
+        cols[3] = CUI_RGB(0x565A5F);              /* 未选中导航 */
+        cols[4] = CUI_RGB(0x6E7176);              /* 节题灰/说明 */
+        cols[5] = CUI_RGB(0xDAE3F3);              /* IDEA 淡蓝选中 */
+        cols[6] = th->colors[CUI_TOKEN_HOVER];    /* 悬停不动 */
+        cols[7] = CUI_RGB(0x4276E8);              /* JetBrains 蓝，与欢迎页同源 */
+    }
+    for (int i = 0; i < 8; i++) { save[i] = th->colors[fc_opt_tokens[i]]; th->colors[fc_opt_tokens[i]] = cols[i]; }
+    size_save[0] = th->nav_h;  th->nav_h = 28.0f * s;   /* IDEA 设置树行高（子行缩进＝nav_pad+18 不变） */
+}
+
+static void options_palette_restore(cui_ctx *ui, const cui_color *save, const float *size_save) {
+    cui_theme *th = cui_theme_get(ui);
+    for (int i = 0; i < 8; i++) th->colors[fc_opt_tokens[i]] = save[i];
+    th->nav_h = size_save[0];
+}
+
 static void draw_options_dialog(cui_ctx *ui) {
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
@@ -5430,8 +5473,12 @@ static void draw_options_dialog(cui_ctx *ui) {
             opt_th->radius_control = (float)state.dlg.draft.radius_control;
             opt_th->radius_panel = (float)state.dlg.draft.radius_panel;
             opt_th->radius_surface = (float)state.dlg.draft.radius_surface;
+            /* 0105 S2：IDEA 配色表与导航行高覆写，帧尾还原 */
+            cui_color opt_pal_save[8];
+            float opt_size_save[1];
+            options_palette(ui, opt_pal_save, opt_size_save);
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.dlg.open[FC_DIALOG_OPTIONS],
-                       .width = 680, .persistent = true) {
+                       .width = 1000, .persistent = true) {
                 /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
                    (max_height) 才限高滚动，页脚常驻滚动区外。上限 = 视口−48
                    (CUI 面板钳制线) − 170×字号（实测标题+页脚+内边距≈154–157pt，
@@ -5439,12 +5486,12 @@ static void draw_options_dialog(cui_ctx *ui) {
                 float scale = cui_theme_get(ui)->font_scale;
                 float page_height = cui_viewport_size(ui).y - 48 - 170 * scale;
                 if (page_height < 160 * scale) page_height = 160 * scale;
-                float detail_width = fminf(680.0f, cui_viewport_size(ui).x - 32) - 48 - 150 - 12;
+                float detail_width = fminf(1000.0f, cui_viewport_size(ui).x - 32) - 48 - 240 - 12;
                 cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .max_height = page_height,
                            .scroll_y = true, .clip = true) {
                 cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
-                    cui_column(ui, .gap = 2, .width = CUI_PX(150)) {
+                    cui_column(ui, .gap = 2, .width = CUI_PX(240)) {
                         if (cui_nav_item(ui, T(&state, UI_APPEARANCE), .icon = CUI_ICON_PALETTE,
                                          .selected = state.dlg.options_page == 0))
                             options_goto(&state, 0);
@@ -6179,6 +6226,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                         options_apply(&state, ui, true);
                 }
             }
+            options_palette_restore(ui, opt_pal_save, opt_size_save);
             apply_radius(ui, &state.prefs.preferences);
         }
         /* 模型变更触发的重建确认压在选项窗之上：确定＝续做本次应用，

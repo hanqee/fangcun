@@ -468,7 +468,7 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_RADIUS_SQUARE] = "Square",
     [UI_RADIUS_DEFAULT] = "Default",
     [UI_EDITOR_GENERAL] = "General",
-    [UI_EDITOR_EOL] = "File Encoding and Line Endings",
+    [UI_EDITOR_EOL] = "Encoding and Line Endings",
     [UI_ADVANCED_PAGE] = "Advanced",
     [UI_DEV_MODE] = "Developer mode",
 };
