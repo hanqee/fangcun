@@ -80,6 +80,11 @@ static void open_menu_quiet(const char *label) {
     for (int i = 0; i < 5; i++) frame();
 }
 
+static void hover_rect(cui_rect r) {
+    cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+    frame();
+}
+
 static cui__ed_state *ed_state(void) {
     cui_push_id_int(ui, (int)state.session.tabs[0]->id);
     cui__ed_state *s = cui__ed_get(ui, "source");
@@ -195,12 +200,43 @@ int main(void) {
     assert(item_rect(want, &selall));          /* 提示文案同走主修饰键 */
     assert(!rect_for_text(T(&state, UI_CLOSE_ALL_MENU), &gone)); /* 关全部只在文件菜单 */
 
-    /* I. 文件菜单：最近项目区存在；空列表有占位 */
+    /* I. 文件菜单：最近打开为子菜单——主菜单体只有触发行，路径与清空项在右侧子层 */
     open_menu(T(&state, UI_FILE));
     assert(item_rect(T(&state, UI_RECENT_PROJECTS), &cut));
     assert(state.prefs.preferences.recent_count == 0);
-    assert(item_rect(T(&state, UI_NO_RECENT), &copy));
-    assert(item_rect(T(&state, UI_CLOSE_ALL_MENU), &selall));
+    assert(item_rect(T(&state, UI_EXIT), &copy));
+    assert(copy.y > cut.y);                       /* 退出紧跟触发行，不被条目挤出 */
+
+    snprintf(state.prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", "/work/one");
+    snprintf(state.prefs.preferences.recent_folders[1], FC_PATH_CAP, "%s", "/work/two");
+    state.prefs.preferences.recent_count = 2;
+    open_menu(T(&state, UI_FILE));
+    assert(item_rect(T(&state, UI_RECENT_PROJECTS), &cut));
+    cui_rect one, two, clear;
+    assert(!rect_for_text("/work/one", &one));    /* 未展开时路径不在主菜单体 */
+    hover_rect(cut);
+    assert(item_rect("/work/one", &one));         /* 悬停若干帧后子菜单展开 */
+    assert(item_rect("/work/two", &two));
+    assert(item_rect(T(&state, UI_CLEAR_RECENT), &clear));
+    assert(one.x > cut.x + cut.w);                /* 子菜单在触发行右侧 */
+    assert(clear.y < one.y);                      /* 首项是清空记录 */
+    assert(one.y > cut.y && two.y > one.y);       /* 路径整体下移，最新在前 */
+
+    hover_rect(clear);                            /* 浮层动画中先落位，再点 */
+    frame(); frame();
+    click_rect(clear);                            /* 清空打开记录 */
+    for (int i = 0; i < 4; i++) frame();
+    assert(state.prefs.preferences.recent_count == 0);
+    assert(!rect_for_text("/work/one", &one));    /* 条目点击后子菜单随主菜单收起 */
+
+    open_menu(T(&state, UI_FILE));
+    assert(item_rect(T(&state, UI_RECENT_PROJECTS), &cut));
+    /* 未悬停即不展开：清空项也不该出现在主菜单体里 */
+    assert(!rect_for_text(T(&state, UI_CLEAR_RECENT), &two));
+    hover_rect(cut);
+    assert(item_rect(T(&state, UI_NO_RECENT), &one));    /* 空列表只剩占位 */
+    assert(item_rect(T(&state, UI_CLEAR_RECENT), &two)); /* 清空项恒为首项 */
+    assert(two.y < one.y);
 
     close_menus();
     puts("PASS: menubar rework headless regression");

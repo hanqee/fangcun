@@ -52690,6 +52690,10 @@ bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *
         cui__close_all_popups(ui);
         ui->kpressed[CUI_KEY_ENTER] = 0;
     }
+    /* Fangcun patch: a menu item is the most recent component too, so
+       cui_last_hovered/cui_last_rect work on it (hover-opened submenus). */
+    ui->last_id = id;
+    ui->last_node = i;
     return chosen;
 }
 

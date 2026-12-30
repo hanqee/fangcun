@@ -4655,10 +4655,55 @@ static void build_action_hints(fc_action_hints *h) {
     snprintf(h->hint_tab_prev, sizeof h->hint_tab_prev, "%s PageUp", primary);
 }
 
-static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
+/* 0106：文件菜单"最近打开"子菜单。CUI 无原生子菜单，改用浮层套浮层：
+   子浮层锚定父菜单体内的触发行，故只在父菜单打开时构建。 */
+#define FC_RECENT_SUBMENU_ID "file-recent-submenu"
+typedef struct { uint64_t left_frame; int hold; bool open; } fc_recent_submenu_state;
 
+/* 子浮层内的条目同样参与"指针是否还在最近打开区"的判定。 */
+static bool recent_submenu_item(cui_ctx *ui, const char *label, bool disabled, bool *inside) {
+    bool clicked = cui_menu_item(ui, label, .disabled = disabled);
+    *inside = *inside || clicked || cui_last_hovered(ui);
+    return clicked;
+}
+
+static void draw_recent_submenu(cui_ctx *ui, uint64_t frame, fc_recent_submenu_state *sub,
+                                bool trigger_inside) {
+    bool inside = trigger_inside;
+    if (recent_submenu_item(ui, T(&state, UI_CLEAR_RECENT), false, &inside)) {
+        state.prefs.preferences.recent_count = 0;
+        persist_preferences(&state);
+        welcome_refresh_branches(&state);
+        cui_popover_close(ui, FC_RECENT_SUBMENU_ID);
+        sub->open = false; sub->hold = 0; sub->left_frame = 0;
+    }
+    if (!state.prefs.preferences.recent_count)
+        recent_submenu_item(ui, T(&state, UI_NO_RECENT), true, &inside);
+    for (int i = 0; i < state.prefs.preferences.recent_count; i++) {
+        const char *recent = state.prefs.preferences.recent_folders[i];
+        /* 菜单项无 tooltip，整行显示全路径保证可辨。 */
+        if (recent_submenu_item(ui, recent, false, &inside)) {
+            cui_popover_close(ui, FC_RECENT_SUBMENU_ID);
+            sub->open = false; sub->hold = 0; sub->left_frame = 0;
+            open_workspace(&state, recent);
+        }
+    }
+    if (inside) sub->left_frame = 0;
+    else if (!sub->left_frame) sub->left_frame = frame;
+}
+
+static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
         cui_menu_bar(ui, "menubar") {
             cui_menu_bar_menu(ui, T(&state, UI_FILE)) {
+                /* 0106：父菜单收起（点条目/Esc/点空白）后，子菜单浮层随之一并关闭；
+                   菜单体在动画尾帧仍会重建，故以浮层槽的可见态回写内部展开态，
+                   否则下次展开文件菜单会不经悬停直接弹出。 */
+                fc_recent_submenu_state *sub = cui_state(
+                    ui, cui_make_id(ui, FC_RECENT_SUBMENU_ID), sizeof *sub);
+                cui_push_id(ui, FC_RECENT_SUBMENU_ID);
+                bool body_live = cui_popover_is_open(ui, "body");
+                cui_pop_id(ui);
+                if (sub->open && !body_live) { sub->open = false; sub->hold = 0; sub->left_frame = 0; }
                 if (cui_menu_item(ui, T(&state, UI_NEW), .shortcut = h->hint_new)) perform_action(&state, ui, FC_ACTION_NEW_C);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_OPEN_FILE), .shortcut = h->hint_open)) perform_action(&state, ui, FC_ACTION_OPEN_FILE);
@@ -4679,13 +4724,28 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                                   .disabled = !state.session.workspace[0])) perform_action(&state, ui, FC_ACTION_CLOSE_FOLDER);
                 cui_menu_separator(ui);
                 /* 0083 S3：最近项目直开工作区（open_workspace 单入口）；
-                   菜单项无 tooltip，用全路径保证行行可辨。 */
-                cui_menu_item(ui, T(&state, UI_RECENT_PROJECTS), .disabled = true);
-                if (!state.prefs.preferences.recent_count)
-                    cui_menu_item(ui, T(&state, UI_NO_RECENT), .disabled = true);
-                for (int i = 0; i < state.prefs.preferences.recent_count; i++) {
-                    const char *recent = state.prefs.preferences.recent_folders[i];
-                    if (cui_menu_item(ui, recent)) open_workspace(&state, recent);
+                   0106：改为悬停展开的子菜单，避免条目把"退出"挤出菜单可视区。 */
+                uint64_t now = cui_frame_count(ui);
+                bool on_trigger = cui_menu_item(ui, T(&state, UI_RECENT_PROJECTS)) ||
+                                  cui_last_hovered(ui);
+                if (on_trigger) {
+                    sub->hold++;
+                    if (sub->hold >= 2) sub->open = true;
+                } else {
+                    sub->hold = 0;
+                    /* 指针已离开触发行：子菜单只靠浮层内的悬停续命，收起后不再自动弹回。 */
+                    if (sub->open && sub->left_frame && now - sub->left_frame >= 2) sub->open = false;
+                }
+                if (sub->open) {
+                    cui_push_id(ui, FC_RECENT_SUBMENU_ID);
+                    cui_popover_open(ui, "body");   /* 先建浮层槽，begin 才会绘制 */
+                    if (cui_popover_begin(ui, "body",
+                                          &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START,
+                                                              .width = 320, .pad = 6, .gap = 2 })) {
+                        draw_recent_submenu(ui, now, sub, on_trigger);
+                        cui_popover_end(ui);
+                    }
+                    cui_pop_id(ui);
                 }
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_EXIT)))
