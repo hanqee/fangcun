@@ -406,6 +406,7 @@ fc_result fc_project_build_live(const char *dir, const char *cmake, const char *
                                 const volatile int *cancel) {
     memset(out, 0, sizeof *out);
     out->configure_exit = out->build_exit = out->run_exit = -1;
+    out->debug = cfg && cfg->debug;
     if (!dir || !*dir || strlen(dir) >= FC_PATH_CAP - 32) return FC_INVALID;
     if (!cmake || !*cmake) return FC_INVALID;
 
@@ -415,7 +416,7 @@ fc_result fc_project_build_live(const char *dir, const char *cmake, const char *
 
     /* argv arrays are built NUL-terminated for fc_process_run; paths with
        spaces are fine since arguments never go through a shell. */
-    char *configure_argv[16]; int argc = 0;
+    char *configure_argv[20]; int argc = 0;
     configure_argv[argc++] = (char *)cmake;
     configure_argv[argc++] = (char *)"-S"; configure_argv[argc++] = (char *)dir;
     configure_argv[argc++] = (char *)"-B"; configure_argv[argc++] = build_dir;
@@ -443,6 +444,25 @@ fc_result fc_project_build_live(const char *dir, const char *cmake, const char *
     if (cfg && cfg->link_libs && *cfg->link_libs && !strchr(cfg->link_libs, '"')) {
         snprintf(ldflags_flag, sizeof ldflags_flag, "-DCMAKE_EXE_LINKER_FLAGS=\"%s\"", cfg->link_libs);
         configure_argv[argc++] = ldflags_flag;
+    }
+    /* 构建档下发（0005 §10.4）：每次 configure 都显式传 CMAKE_BUILD_TYPE，
+       默认档传空值以清掉 CMakeCache 里上一次 IDE configure 的残留——
+       漏传会假象"切回默认档仍然 -g"。调试档覆写式给 FLAGS_DEBUG 自带
+       -g（替代 CMake 默认值），-O0 按用户 flags 是否已含 -O 决定。 */
+    char buildtype_flag[36];
+    char cdbg_flag[64], cxxdbg_flag[64];
+    if (cfg && cfg->debug) {
+        snprintf(buildtype_flag, sizeof buildtype_flag, "-DCMAKE_BUILD_TYPE=Debug");
+        snprintf(cdbg_flag, sizeof cdbg_flag, "-DCMAKE_C_FLAGS_DEBUG=\"-g%s\"",
+                 fc_flags_have_opt(cfg->extra_cflags) ? "" : " -O0");
+        snprintf(cxxdbg_flag, sizeof cxxdbg_flag, "-DCMAKE_CXX_FLAGS_DEBUG=\"-g%s\"",
+                 fc_flags_have_opt(cfg->extra_cxxflags) ? "" : " -O0");
+        configure_argv[argc++] = buildtype_flag;
+        configure_argv[argc++] = cdbg_flag;
+        configure_argv[argc++] = cxxdbg_flag;
+    } else {
+        snprintf(buildtype_flag, sizeof buildtype_flag, "-DCMAKE_BUILD_TYPE=");
+        configure_argv[argc++] = buildtype_flag;
     }
     const char *effective_generator = generator && *generator ? generator :
 #ifdef _WIN32

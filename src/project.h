@@ -22,6 +22,7 @@ typedef struct {
     int run_exit;              /* program exit; -1 not run */
     char output[FC_OUTPUT_CAP]; /* configure + build output */
     char run_output[FC_OUTPUT_CAP];
+    int debug;                 /* 血统（0005 §10.4）：1＝构建时启用调试档 */
 } fc_project_execution;
 
 /* Validates a project name: first char letter or underscore, then
