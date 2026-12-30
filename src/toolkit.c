@@ -4,6 +4,7 @@
 #endif
 #include "toolkit.h"
 #include "path_utils.h"
+#include "process.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
