@@ -1,6 +1,6 @@
 # 任务：设置窗口 IDEA 化与圆角可调
 
-状态：进行中（R1 已完成并验证，R2/S1/S2/S3 待开工）
+状态：进行中（R1/R2 已完成并验证，S1/S2/S3 待开工）
 
 ## 目标、范围与验收条件
 
@@ -17,6 +17,7 @@
 
 - 2026-12-30：方案与用户逐条定案（Git 单层、组名从简、只复刻观感不搬选项、圆角补丁只覆盖高频组件）。决策落 0007。
 - R1：ui_settings 三字段＋JSON v4＋校验；main.c 增 apply_radius（建窗配方、set_theme、options_commit 三处挂点），选项对话框帧内以草稿值覆写主题做实时预览；外观页新增"边框圆角"节（三滑条＋直角/默认快捷钮）；i18n 追加 6 键；ui_settings_test 扩往返/越界断言。
+- R2：审计确认 CUI 高频组件半径源本就走主题（对话框根 `radius_surface`、弹窗/菜单根 `radius_panel`、菜单行与标签条 `CUI__R_ITEM`、编辑器 `radius_control`/`square_corners`），真正堵点是派生宏下限与负半径。CUI 补丁两处：`CUI__R_ITEM` 下限由钉死 6.0f 改为随 `radius_panel` 比例化（min(6, panel×0.43)，14→8 观感不变、0→0 直角）；dither 几何阶段四角钳 ≥0，杜绝 `radius_surface−10` 等减法在零档喂负半径。方寸侧 main.c 增 `fc_r_panel(ui, inset)` 助手，Agent 气泡/工具块（10→panel−4）、输入卡片与模型表单（8→panel−6）、附图卡片（6→panel−8）五处字面量改走主题；聊天头像正圆 13、Logo 占位 8·s、缩略图 4 属定形装饰不动。首轮零档冒烟又暴露两处钉死点：CUI `cui_nav_item_ex` 滑动高亮节点钉 `radius=10`（改读 `CUI__R_ITEM`，欢迎页与选项窗导航选中块随面板档直角化）；方寸 `welcome_palette` 每帧钉 `radius_surface=12·s`（改为 `prefs.radius_surface×2/3×s`，默认档观感不变、零档归零）。顺带发现 third_party/cui/README.md 欠账：0078 之后六个补丁（wrap/auto_close、行号槽诊断点、textarea 滚动、粘贴缩进、断点红点、nav_h/nav_pad）未入清单且双 SHA 过期，已一并补记更正（含 R2 三处补丁后 cui.c SHA `3435c7b5…`、cui.h `7f0a6803…`）。
 
 ## 产物清单
 
@@ -25,10 +26,12 @@
 | `docs/decisions/0007-settings-window-idea-style.md` | 结构与圆角方案定案 | 已生成 |
 | `src/ui_settings.h` | radius 三字段声明 | 已验证 |
 | `src/ui_settings.c` | 默认值、JSON v4 读写、校验 | 已验证 |
-| `src/main.c` | apply_radius 挂点、外观页圆角节、选项窗实时预览、冒烟钩子走正式入口 | 已验证 |
+| `src/main.c` | apply_radius 挂点、外观页圆角节、选项窗实时预览、冒烟钩子走正式入口；R2：`fc_r_panel` 助手与五处组件半径挂主题、`welcome_palette` 卡片圆角改随设置 | 已验证 |
 | `src/i18n_keys.inl` / `src/i18n_en.c` | 圆角节 6 个文案键 | 已验证 |
 | `tests/ui_settings_test.c` | 往返/越界/旧版本回落断言 | 已验证 |
-| `tests/options_draft_test.c` | 圆角生效链断言（第 7 组） | 已验证 |
+| `tests/options_draft_test.c` | 圆角生效链断言（第 7 组）＋R2 派生宏断言（第 8 组） | 已验证 |
+| `third_party/cui/cui.c` | R2 补丁：`CUI__R_ITEM` 比例下限；导航滑动高亮改读 `CUI__R_ITEM`；栅格四角负值钳位 | 已验证 |
+| `third_party/cui/README.md` | 补丁清单补记六个欠账条目＋最新双 SHA | 已更新 |
 
 ## 验证结果
 
@@ -38,6 +41,10 @@
 | R1 应用后主题半径生效 | 无头帧测试：options_draft_test 第 7 组（应用＝草稿半径覆写 `cui_theme_get` 三档并落盘；取消＝零触碰） | 通过 | tests/options_draft_test.c |
 | R1 全量回归 | 同上套件 | 通过 | 2026-12-30 本机 pass=30 fail=0（plain 滑条＋节题行快捷钮消除外观页 19pt 溢出后，dialog_layout_test 与 startup_last_project_test 转绿） |
 | R1 实机观感 | CUI_SCREENSHOT 冒烟（临时 HOME＋FC_SMOKE_PAGE=o0） | 通过 | /tmp/fc_r1_default.png：三滑条显示 10/14/18 px，无滚动无裁剪，直角/默认钮在节题行右端 |
+| R2 全量回归（补丁修订后） | macOS 本机 `zsh .temp/run_tests2.sh` | 通过 | 2026-12-30 本机 pass=30 fail=0（/tmp/fc_r2_tests3.log）；options_draft_test 第 8 组断言 `CUI__R_ITEM` 14→8、0→0 |
+| R2 零档直角观感 | build/config 临时写 `{"version":4,"radius":{0,0,0}}` 后 CUI_SCREENSHOT 冒烟，截毕还原备份 | 通过 | /tmp/fc_r2b_welcome.png（导航行/操作卡片直角）、/tmp/fc_r2b_options.png（对话框/导航高亮/分段钮/卡片直角，滑条显示 0 px） |
+| R2 默认档观感不回退 | 同法以还原后的真实配置截欢迎页 | 通过 | /tmp/fc_r2b_welcome_default.png 与改前一致；唯导航滑动高亮由钉死 10 变为派生 8（与行悬停圆角统一，观感微差） |
+| R2 标签条/编辑器外框 | 既有 square_corners 补丁本就直角，本次未触碰 | 通过（代码面） | 冒烟钩子 f 页因入口顺序未开标签，属既有限制非本改动引入 |
 | Windows 7/10/11 | 无对应环境 | 未测试 | — |
 
 顺带修复：冒烟钩子 `FC_SMOKE_PAGE=o` 原直接置 open 标志绕过 `open_options`，草稿为零值内存；已改走正式入口。
