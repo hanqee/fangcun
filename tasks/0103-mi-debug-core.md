@@ -129,6 +129,7 @@
 - `stl_render_test`／`debug_ui_test`／`debugger_test` 单跑通过（macOS，真 worker 线程＋假 gdb）。全量回归 `.temp/run_tests2.sh` **31 PASS / 0 FAIL**（基线 26，本轮全过；首轮 `debugger_test` 因漏补 `ptr_size` 实参 BUILD-FAIL，修正后复跑全绿）。
 - `make CROSS=win` 补核（上批挂账）：首轮暴露 `src/toolkit.c` Win32 分支调用 `fc_wide` 漏含 `process.h`（macOS 侧该分支不编译故漏网，kit 批遗留），补包含后 x64 全量对象＋链接通过，产物 `build/win/fangcun.exe`；余警告均为 cui.c 三方库既有项。
 - 真 gdb 与 Win7 行为未测（macOS 无 gdb），随 VM 批次；unordered 布局依 GCC 14.2 头文件独立推导（载荷包内 bits/hashtable.h 核对 `_M_before_begin` 直属成员），未复制 GPLv3 printer 代码。
+- 提交：按 `fix(toolkit)`／`feat(stl_render)`／`feat(debug_ui)`／`docs(tasks)` 四组本地提交（`e86a976`、`501402e`、`fdf4bb5`、`64c264a`），未推送（待用户明确要求再推三远端）。
 
 ## 遗留问题与下一步（当前）
 
