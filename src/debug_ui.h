@@ -30,6 +30,7 @@ typedef struct {
     int alive;                      /* worker 线程在跑（会话未必 STARTED） */
     fc_debug_phase phase;
     char status[192];               /* 停止原因／错误说明（已本地化） */
+    int no_symbols;                 /* 断点被拒："No symbol table"（产物无 -g） */
     fc_debug_frame frames[FC_DBG_MAX_FRAMES];
     int frame_count;
     int sel_frame;                  /* 当前查看的帧 level */

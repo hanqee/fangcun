@@ -82,6 +82,7 @@ typedef struct {
     unsigned long cmd_done;
     char eval_value[256];      /* 最近一次 -data-evaluate-expression 的值 */
     unsigned char eval_state;  /* 0＝从未求值, 1＝在途, 2＝成功, 3＝^error */
+    unsigned char no_symbols;  /* 0111（0005 §10.4）：设断点撞上"No symbol table"——产物无调试信息 */
 } fc_debug_state;
 
 typedef struct {

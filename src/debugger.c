@@ -217,6 +217,11 @@ static void dbg_dispatch(fc_debug_session *s, const fc_mi_record *r) {
                 if (kind == CMD_EVAL) s->st.eval_state = 3;
                 if (root) dbg_field_text(r, root, "msg", s->st.error_msg,
                                          sizeof s->st.error_msg);
+                /* 0111（0005 §10.4）：无调试信息产物上设断点必须显式提示，
+                   不得静默失效；状态置位后会话期间持续显示。 */
+                if (kind == CMD_BREAK && s->st.error_msg[0] &&
+                    strstr(s->st.error_msg, "No symbol table"))
+                    s->st.no_symbols = 1;
                 return;
             }
             if (r->res == FC_MI_R_RUNNING) {

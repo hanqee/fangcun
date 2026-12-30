@@ -987,6 +987,7 @@ static void task_step(void) {
 static void publish(void) {
     pub.alive = th_alive;
     pub.phase = sess.st.phase;
+    pub.no_symbols = sess.st.no_symbols;
     pub.frame_count = sess.st.frame_count > FC_DBG_MAX_FRAMES
                           ? FC_DBG_MAX_FRAMES
                           : sess.st.frame_count;
@@ -1338,6 +1339,10 @@ void fc_dbgui_draw_body(cui_ctx *ui) {
             cui_text_ex(ui, v.status[0] ? v.status : fc_text(UI_DEBUG_NOT_STARTED),
                         &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
         }
+        if (v.no_symbols)
+            cui_text_ex(ui, fc_text(UI_DEBUG_NO_SYMBOLS),
+                        &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_WARNING,
+                                          .width = CUI_FILL });
         cui_separator(ui);
 
         cui_split_begin(ui, "debug-h", &split_ratio,
