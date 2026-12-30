@@ -74,6 +74,11 @@ typedef struct {
     char run_args[FC_RUN_FLAGS_CAP];
     char run_cwd[FC_PATH_CAP];
     char run_env[FC_RUN_ENV_CAP];
+    /* v16（0105 R1）：边框圆角三档（px），直接覆写 CUI 主题的
+       radius_control/panel/surface；默认 10/14/18，0＝直角。 */
+    int radius_control;
+    int radius_panel;
+    int radius_surface;
 } ui_settings;
 
 /* 界面文案键 ui_text_key 与 ui_text()/ui_result_text() 已迁至 i18n.h。 */

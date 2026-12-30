@@ -32,6 +32,9 @@ ui_settings ui_default_settings(void) {
     s.auto_close_brackets = 1;
     s.default_model = -1;
     s.log_level = 2; /* FC_LOG_INFO */
+    s.radius_control = 10;
+    s.radius_panel = 14;
+    s.radius_surface = 18;
     return s;
 }
 
@@ -394,7 +397,7 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
     int ok = 0, v = 0, found = 0;
     if (!cJSON_IsObject(root)) { cJSON_Delete(root); return 0; }
     do {
-        if (!json_int(root, "version", 1, 3, &v, &found) || !found) break;
+        if (!json_int(root, "version", 1, 4, &v, &found) || !found) break;
         if (!json_string(root, "language", out->lang_code, sizeof out->lang_code)) break;
         v = (int)out->theme;
         if (!json_enum(root, "theme", ui_theme_names, 3, &v)) break;
@@ -445,6 +448,13 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 !json_string(run, "runArgs", out->run_args, sizeof out->run_args) ||
                 !json_string(run, "runCwd", out->run_cwd, sizeof out->run_cwd) ||
                 !json_string(run, "runEnv", out->run_env, sizeof out->run_env)) break;
+        }
+        const cJSON *rad = cJSON_GetObjectItemCaseSensitive(root, "radius");
+        if (rad) {
+            if (!cJSON_IsObject(rad)) break;
+            if (!json_int(rad, "control", 0, 16, &out->radius_control, &found) ||
+                !json_int(rad, "panel", 0, 20, &out->radius_panel, &found) ||
+                !json_int(rad, "surface", 0, 24, &out->radius_surface, &found)) break;
         }
         const cJSON *ag = cJSON_GetObjectItemCaseSensitive(root, "agent");
         if (ag) {
@@ -532,6 +542,9 @@ int ui_validate_settings(const ui_settings *s) {
         s->auto_close_brackets < 0 || s->auto_close_brackets > 1 ||
         s->dev_mode < 0 || s->dev_mode > 1 ||
         s->log_level < 0 || s->log_level > 3 ||
+        s->radius_control < 0 || s->radius_control > 16 ||
+        s->radius_panel < 0 || s->radius_panel > 20 ||
+        s->radius_surface < 0 || s->radius_surface > 24 ||
         s->recent_count < 0 || s->recent_count > FC_RECENT_MAX) return 0;
     if (s->model_count < 0 || s->model_count > FC_MODEL_MAX ||
         s->default_model >= s->model_count ||
@@ -551,7 +564,7 @@ int ui_save_settings(const char *path, ui_settings settings) {
 
     cJSON *root = cJSON_CreateObject();
     if (!root) return 0;
-    cJSON_AddNumberToObject(root, "version", 3);
+    cJSON_AddNumberToObject(root, "version", 4);
     cJSON_AddStringToObject(root, "language", settings.lang_code);
     cJSON_AddStringToObject(root, "theme", ui_theme_names[settings.theme]);
     cJSON_AddNumberToObject(root, "textZoom", settings.text_zoom);
@@ -585,6 +598,10 @@ int ui_save_settings(const char *path, ui_settings settings) {
     cJSON_AddStringToObject(run, "runArgs", settings.run_args);
     cJSON_AddStringToObject(run, "runCwd", settings.run_cwd);
     cJSON_AddStringToObject(run, "runEnv", settings.run_env);
+    cJSON *rad = cJSON_AddObjectToObject(root, "radius");
+    cJSON_AddNumberToObject(rad, "control", settings.radius_control);
+    cJSON_AddNumberToObject(rad, "panel", settings.radius_panel);
+    cJSON_AddNumberToObject(rad, "surface", settings.radius_surface);
     cJSON *ag = cJSON_AddObjectToObject(root, "agent");
     cJSON *models = cJSON_AddArrayToObject(ag, "models");
     for (int i = 0; i < settings.model_count; i++) {

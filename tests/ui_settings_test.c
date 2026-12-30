@@ -140,6 +140,24 @@ int main(int argc, char **argv) {
     dev.log_level = 4;
     assert(!ui_save_settings(path, dev));
 
+    /* 0105 R1：圆角三字段默认 10/14/18，往返无损；缺键回落默认；越界拒载拒存。 */
+    ui_settings rad = ui_default_settings();
+    assert(rad.radius_control == 10 && rad.radius_panel == 14 && rad.radius_surface == 18);
+    rad.radius_control = 0; rad.radius_panel = 6; rad.radius_surface = 24;
+    assert(ui_save_settings(path, rad));
+    assert(ui_load_settings(path, &s));
+    assert(s.radius_control == 0 && s.radius_panel == 6 && s.radius_surface == 24);
+    write_bytes(path, "{\"version\":4,\"language\":\"zh-CN\",\"theme\":\"system\"}");
+    assert(ui_load_settings(path, &s) && s.radius_control == 10 && s.radius_surface == 18);
+    write_bytes(path, "{\"version\":4,\"language\":\"zh-CN\",\"theme\":\"system\",\"radius\":{\"control\":17,\"panel\":0,\"surface\":0}}");
+    assert(!ui_load_settings(path, &s));
+    {
+        ui_settings rbad = ui_default_settings();
+        rbad.radius_panel = 21;
+        assert(!ui_validate_settings(&rbad));
+        assert(!ui_save_settings(path, rbad));
+    }
+
     /* v2 (single line) still upgrades with empty cmake/generator. */
     write_bytes(path, "fangcun-ui-v2 1 2 /usr/local/bin/gcc /usr/local/bin/g++\n");
     assert(ui_load_settings(path, &s));
@@ -412,7 +430,7 @@ int main(int argc, char **argv) {
         const char *text = read_all(path);
         assert(text && text[0] == '{');
         const char *vpos = text ? strstr(text, "\"version\":") : NULL;
-        assert(vpos && atoi(vpos + strlen("\"version\":")) == 3);
+        assert(vpos && atoi(vpos + strlen("\"version\":")) == 4);
     }
     /* JSON roundtrip keeps unicode, spaces and newlines in every field. */
     {
@@ -460,7 +478,7 @@ int main(int argc, char **argv) {
            s.model_count == 0 && s.default_model == -1);
     write_bytes(path, "{\"version\":1,\"future\":{\"a\":1},\"x\":\"y\"}");
     assert(ui_load_settings(path, &s));
-    write_bytes(path, "{\"version\":4}");   /* 未来版本仍被拒 */
+    write_bytes(path, "{\"version\":5}");   /* 未来版本仍被拒 */
     assert(!ui_load_settings(path, &s));
     /* P3：未知语言 code 保留原值（语言包卸载后重装即恢复），不再判坏档 */
     write_bytes(path, "{\"version\":2,\"language\":\"fr\"}");
