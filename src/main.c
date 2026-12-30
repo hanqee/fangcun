@@ -284,6 +284,13 @@ static void apply_radius(cui_ctx *ui, const ui_settings *s) {
     t->radius_surface = (float)s->radius_surface;
 }
 
+/* 0105 R2：方寸侧组件圆角从主题面板档派生（panel − inset），
+   与 CUI 组件同一开关下同步直角化。默认 panel=14 时保持原观感。 */
+static float fc_r_panel(cui_ctx *ui, float inset) {
+    float r = cui_theme_get(ui)->radius_panel - inset;
+    return r > 0.0f ? r : 0.0f;
+}
+
 static void set_text_zoom(app_state *a, cui_ctx *ui, int step) {
     if (step < -3) step = -3;
     if (step > 11) step = 11;
@@ -3645,7 +3652,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                 if (b->kind == 0) {
                     cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_END,
                             .align = CUI_ALIGN_END, .gap = 6) {
-                        cui_column(ui, .border = 1, .radius = 10, .pad = 8, .gap = 4) {
+                        cui_column(ui, .border = 1, .radius = fc_r_panel(ui, 4), .pad = 8, .gap = 4) {
                             if (b->img_count) {
                                 cui_row(ui, .gap = 4) {
                                     for (int j = 0; j < b->img_count; j++) {
@@ -3682,7 +3689,7 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
                                                   i == a->agent.agent_block_count - 1);
                     }
                 } else if (b->kind == 2) {
-                    cui_column(ui, .width = CUI_FILL, .border = 1, .radius = 10,
+                    cui_column(ui, .width = CUI_FILL, .border = 1, .radius = fc_r_panel(ui, 4),
                                .pad = 6, .gap = 4) {
                         cui_text(ui, b->tool, .size = 13);
                         cui_muted(ui, b->args);
@@ -3722,12 +3729,12 @@ static void draw_agent_panel(cui_ctx *ui, app_state *a) {
         /* 输入卡片：上沿多行输入，下沿模式/模型/附图/发送，向通用 Agent 对话布局靠拢。
            暂存的图片以缩略图卡片呈现，可直接删除；拖放与“+ 图片”共用同一校验入口。 */
         cui_column(ui, .id = "agent-input-card", .width = CUI_FILL, .gap = 6,
-                   .pad = 8, .border = 1, .radius = 8) {
+                   .pad = 8, .border = 1, .radius = fc_r_panel(ui, 6)) {
             if (a->agent.agent_attach_count) {
                 cui_row(ui, .width = CUI_FILL, .gap = 6) {
                     for (int i = 0; i < a->agent.agent_attach_count; i++) {
                         char namebuf[24];
-                        cui_column(ui, .border = 1, .radius = 6, .pad = 4, .gap = 2,
+                        cui_column(ui, .border = 1, .radius = fc_r_panel(ui, 8), .pad = 4, .gap = 2,
                                    .width = CUI_PX(110)) {
                             cui_texture t = fc_tex_get(ui, a->agent.agent_attach[i], NULL, NULL);
                             if (t) {
@@ -3962,7 +3969,8 @@ static void welcome_palette(cui_ctx *ui, cui_color *save, float *size_save, bool
     size_save[0] = th->text_body; th->text_body = 15.0f;           /* 导航项与卡片标题 */
     size_save[1] = th->nav_h;     th->nav_h = 43.0f * s;           /* 导航行高（Fangcun patch，随字号缩放） */
     size_save[2] = th->nav_pad;   th->nav_pad = 30.0f * s;         /* 导航文字缩进（Fangcun patch，随字号缩放） */
-    size_save[3] = th->radius_surface; th->radius_surface = 12.0f * s; /* 卡片圆角 */
+    /* 卡片圆角：默认档（surface 18）仍为 12·s 观感不变，随用户圆角设置缩放，0＝直角 */
+    size_save[3] = th->radius_surface; th->radius_surface = state.prefs.preferences.radius_surface * (2.0f / 3.0f) * s;
 }
 
 static void welcome_palette_restore(cui_ctx *ui, const cui_color *save, const float *size_save, bool on) {
@@ -5909,7 +5917,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                                 }
                             } else {
                                 cui_column(ui, .id = "model-form", .width = CUI_FILL, .gap = 8,
-                                           .pad = 10, .border = 1, .radius = 8) {
+                                           .pad = 10, .border = 1, .radius = fc_r_panel(ui, 6)) {
                                     cui_input(ui, "dialog-model-name", state.dlg.dialog_model_name,
                                               sizeof state.dlg.dialog_model_name, .size = 13.0f,
                                               .placeholder = T(&state, UI_MODEL_NAME));
