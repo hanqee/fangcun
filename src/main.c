@@ -235,6 +235,7 @@ typedef struct {
     bool editor_expanded;          /* 编辑器分组的展开态 */
     int opt_hist[16];              /* 页面访问历史（前进/后退），pos 指向当前 */
     int opt_hist_n, opt_hist_pos;
+    char opt_search[64];           /* 0105 S3 树顶搜索框查询串（瞬时态，重开复位） */
     /* 模型页行内编辑表单（列表本体在 draft.models）；应用按钮统一回写。 */
     int dialog_edit_index;         /* -1 无, 0..MAX-1 编辑, FC_MODEL_MAX 新增 */
     char dialog_model_name[64];
@@ -2625,6 +2626,7 @@ static void open_options(app_state *a) {
     a->dlg.opt_hist[0] = 0;
     a->dlg.opt_hist_n = 1;
     a->dlg.opt_hist_pos = 0;
+    a->dlg.opt_search[0] = 0;      /* 0105 S3：搜索态不跨会话保留 */
     a->dlg.draft_preview_rescan = false;
     a->dlg.options_pending_close = false;
     a->dlg.agent_switch_pending = 0;
@@ -5452,6 +5454,24 @@ static void options_palette_restore(cui_ctx *ui, const cui_color *save, const fl
     th->nav_h = size_save[0];
 }
 
+/* 0105 S3：树顶搜索框页面级过滤。查询串与导航文案做 ASCII 大小写不敏感的
+   子串匹配（非 ASCII 按 UTF-8 字节等值），空查询恒过。 */
+static bool opt_nav_match(int key, const char *q) {
+    if (!q[0]) return true;
+    const char *label = T(a, key);
+    for (const char *s = label; *s; s++) {
+        const char *h = s, *n = q;
+        while (*n && *h) {
+            char ch = (*h >= 'A' && *h <= 'Z') ? (char)(*h + 32) : *h;
+            char cn = (*n >= 'A' && *n <= 'Z') ? (char)(*n + 32) : *n;
+            if (ch != cn) break;
+            h++; n++;
+        }
+        if (!*n) return true;
+    }
+    return false;
+}
+
 static void draw_options_dialog(cui_ctx *ui) {
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
@@ -5492,45 +5512,68 @@ static void draw_options_dialog(cui_ctx *ui) {
                 cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(240)) {
-                        if (cui_nav_item(ui, T(&state, UI_APPEARANCE), .icon = CUI_ICON_PALETTE,
+                        /* 0105 S3：树顶搜索框——页面级过滤，命中即显；空查询全树 */
+                        const char *oq = state.dlg.opt_search;
+                        bool oqs = oq[0] != 0;
+                        cui_input(ui, "opt-search", state.dlg.opt_search,
+                                  sizeof state.dlg.opt_search, .size = 13.0f,
+                                  .width = CUI_FILL, .placeholder = T(&state, UI_OPT_SEARCH));
+                        if (opt_nav_match(UI_APPEARANCE, oq) &&
+                            cui_nav_item(ui, T(&state, UI_APPEARANCE), .icon = CUI_ICON_PALETTE,
                                          .selected = state.dlg.options_page == 0))
                             options_goto(&state, 0);
-                        /* 0105 S1：编辑器是唯一分组页，行本身只管展开/收起 */
-                        if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE),
-                                         .icon = state.dlg.editor_expanded ? CUI_ICON_CHEVRON_DOWN
-                                                                           : CUI_ICON_CHEVRON_RIGHT,
-                                         .selected = state.dlg.options_page == 2 ||
-                                                     state.dlg.options_page == 6 ||
-                                                     state.dlg.options_page == 7))
-                            state.dlg.editor_expanded = !state.dlg.editor_expanded;
-                        if (state.dlg.editor_expanded) {
-                            cui_theme *nth = cui_theme_get(ui);
-                            float np = nth->nav_pad;
-                            nth->nav_pad = np + 18.0f;   /* 子行加缩进（Fangcun nav_pad 补丁） */
-                            if (cui_nav_item(ui, T(&state, UI_EDITOR_GENERAL),
-                                             .selected = state.dlg.options_page == 2))
-                                options_goto(&state, 2);
-                            if (cui_nav_item(ui, T(&state, UI_SECTION_FONT),
-                                             .selected = state.dlg.options_page == 6))
-                                options_goto(&state, 6);
-                            if (cui_nav_item(ui, T(&state, UI_EDITOR_EOL),
-                                             .selected = state.dlg.options_page == 7))
-                                options_goto(&state, 7);
-                            nth->nav_pad = np;
+                        /* 0105 S1：编辑器是唯一分组页，行本身只管展开/收起；
+                           0105 S3：搜索态强制展开且仅显命中子行 */
+                        {
+                            bool g = opt_nav_match(UI_EDITOR_PAGE, oq);
+                            bool c2 = opt_nav_match(UI_EDITOR_GENERAL, oq);
+                            bool c6 = opt_nav_match(UI_SECTION_FONT, oq);
+                            bool c7 = opt_nav_match(UI_EDITOR_EOL, oq);
+                            if (g || c2 || c6 || c7) {
+                                bool open = oqs || state.dlg.editor_expanded;
+                                if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE),
+                                                 .icon = open ? CUI_ICON_CHEVRON_DOWN
+                                                              : CUI_ICON_CHEVRON_RIGHT,
+                                                 .selected = state.dlg.options_page == 2 ||
+                                                             state.dlg.options_page == 6 ||
+                                                             state.dlg.options_page == 7)) {
+                                    if (!oqs) state.dlg.editor_expanded = !state.dlg.editor_expanded;
+                                }
+                                if (open && (c2 || c6 || c7)) {
+                                    cui_theme *nth = cui_theme_get(ui);
+                                    float np = nth->nav_pad;
+                                    nth->nav_pad = np + 18.0f;   /* 子行加缩进（Fangcun nav_pad 补丁） */
+                                    if (c2 && cui_nav_item(ui, T(&state, UI_EDITOR_GENERAL),
+                                                            .selected = state.dlg.options_page == 2))
+                                        options_goto(&state, 2);
+                                    if (c6 && cui_nav_item(ui, T(&state, UI_SECTION_FONT),
+                                                            .selected = state.dlg.options_page == 6))
+                                        options_goto(&state, 6);
+                                    if (c7 && cui_nav_item(ui, T(&state, UI_EDITOR_EOL),
+                                                            .selected = state.dlg.options_page == 7))
+                                        options_goto(&state, 7);
+                                    nth->nav_pad = np;
+                                }
+                            }
                         }
-                        if (cui_nav_item(ui, T(&state, UI_TOOLCHAIN_PAGE), .icon = CUI_ICON_TERMINAL,
+                        if (opt_nav_match(UI_TOOLCHAIN_PAGE, oq) &&
+                            cui_nav_item(ui, T(&state, UI_TOOLCHAIN_PAGE), .icon = CUI_ICON_TERMINAL,
                                          .selected = state.dlg.options_page == 1))
                             options_goto(&state, 1);
-                        if (cui_nav_item(ui, T(&state, UI_RUN_PAGE), .icon = CUI_ICON_SETTINGS,
+                        if (opt_nav_match(UI_RUN_PAGE, oq) &&
+                            cui_nav_item(ui, T(&state, UI_RUN_PAGE), .icon = CUI_ICON_SETTINGS,
                                          .selected = state.dlg.options_page == 3))
                             options_goto(&state, 3);
-                        if (cui_nav_item(ui, T(&state, UI_GIT_PAGE), .icon = CUI_ICON_GIT_BRANCH,
+                        if (opt_nav_match(UI_GIT_PAGE, oq) &&
+                            cui_nav_item(ui, T(&state, UI_GIT_PAGE), .icon = CUI_ICON_GIT_BRANCH,
                                          .selected = state.dlg.options_page == 5))
                             options_goto(&state, 5);
-                        if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
+                        if (opt_nav_match(UI_MODEL_PAGE, oq) &&
+                            cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
                                          .selected = state.dlg.options_page == 4))
                             options_goto(&state, 4);
-                        if (cui_nav_item(ui, T(&state, UI_ADVANCED_PAGE),
+                        if (opt_nav_match(UI_ADVANCED_PAGE, oq) &&
+                            cui_nav_item(ui, T(&state, UI_ADVANCED_PAGE),
                                          .icon = CUI_ICON_SLIDERS_HORIZONTAL,
                                          .selected = state.dlg.options_page == 8))
                             options_goto(&state, 8);
@@ -6602,7 +6645,11 @@ static int fangcun_main(void) {
         switch (getenv("FC_SMOKE_PAGE")[0]) {
         case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
         case 'o': open_options(&state);   /* 走正式入口：草稿快照、工具链兜底扫描 */
-                  options_goto(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
+                  options_goto(&state, atoi(getenv("FC_SMOKE_PAGE") + 1));
+                  if (getenv("FC_SMOKE_SEARCH"))
+                      snprintf(state.dlg.opt_search, sizeof state.dlg.opt_search, "%s",
+                               getenv("FC_SMOKE_SEARCH"));
+                  break;
         case 'c': state.dlg.open[FC_DIALOG_CLONE] = true;
                   snprintf(state.dlg.clone_url, sizeof state.dlg.clone_url, "%s",
                            getenv("FC_SMOKE_PAGE") + 1); break;

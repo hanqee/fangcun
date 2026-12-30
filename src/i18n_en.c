@@ -471,4 +471,5 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_EDITOR_EOL] = "Encoding and Line Endings",
     [UI_ADVANCED_PAGE] = "Advanced",
     [UI_DEV_MODE] = "Developer mode",
+    [UI_OPT_SEARCH] = "Search settings",
 };
