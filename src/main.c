@@ -228,7 +228,13 @@ typedef struct {
     char wizard_name[FC_PROJECT_NAME_MAX];
     char wizard_dir[FC_PATH_CAP];
     int wizard_lang, wizard_shared;
-    int options_page;              /* 选项 left nav: 0=外观, 1=工具链, 2=编辑器, 3=运行, 4=模型 */
+    /* 0105 S1 两级导航叶子页号（编号向后兼容，0/1/3/4/5 语义不变）：
+       0=外观 1=工具链 2=编辑器·常规 3=运行 4=模型 5=Git 6=编辑器·字体
+       7=编辑器·文件编码与换行 8=高级 */
+    int options_page;
+    bool editor_expanded;          /* 编辑器分组的展开态 */
+    int opt_hist[16];              /* 页面访问历史（前进/后退），pos 指向当前 */
+    int opt_hist_n, opt_hist_pos;
     /* 模型页行内编辑表单（列表本体在 draft.models）；应用按钮统一回写。 */
     int dialog_edit_index;         /* -1 无, 0..MAX-1 编辑, FC_MODEL_MAX 新增 */
     char dialog_model_name[64];
@@ -2604,6 +2610,7 @@ static void options_probe_edition(app_state *a) {
     }
 }
 
+static void options_goto(app_state *a, int page);   /* 定义在选项对话框块前，菜单入口先用 */
 static void open_options(app_state *a) {
     /* First open on a machine where the startup scan never ran still needs
        page contents; a 重新检测 is one click away. */
@@ -2612,6 +2619,12 @@ static void open_options(app_state *a) {
     /* 0083 S1：整表快照进草稿。recent/dev 字段对话框不可编辑且模态期间无并发
        写点，随整表拷贝回写亦无损。 */
     a->dlg.draft = a->prefs.preferences;
+    /* 0105 S1：导航复位到外观，历史与编辑器分组展开态重建。 */
+    a->dlg.options_page = 0;
+    a->dlg.editor_expanded = false;
+    a->dlg.opt_hist[0] = 0;
+    a->dlg.opt_hist_n = 1;
+    a->dlg.opt_hist_pos = 0;
     a->dlg.draft_preview_rescan = false;
     a->dlg.options_pending_close = false;
     a->dlg.agent_switch_pending = 0;
@@ -5041,7 +5054,7 @@ static void draw_status_bar(cui_ctx *ui) {
                         cui_menu_separator(ui);
                         if (cui_menu_item(ui, T(&state, UI_INDENT_CONFIGURE))) {
                             open_options(&state);
-                            state.dlg.options_page = 2;
+                            options_goto(&state, 2);   /* 0105 S1：走历史入口，分组同步展开 */
                         }
                     }
                 }
@@ -5314,12 +5327,14 @@ static void options_commit(app_state *a, cui_ctx *ui, bool close_after) {
     bool radius_changed = d->radius_control != p->radius_control ||
                           d->radius_panel != p->radius_panel ||
                           d->radius_surface != p->radius_surface;
+    bool logcfg_changed = d->dev_mode != p->dev_mode || d->log_level != p->log_level;
     if (lang_changed)
         set_language(a, d->lang_code[0] ? fc_bundle_find(d->lang_code) : NULL);
     if (theme_changed) set_theme(a, app, ui, d->theme);
     if (zoom_changed) set_text_zoom(a, ui, d->text_zoom);
     *p = *d;
     if (radius_changed) apply_radius(ui, p);
+    if (logcfg_changed) log_apply(a);   /* 0105 S1：高级页开发者模式/日志级别即时生效 */
     if (font_changed) fc_editor_font_apply(ui, p->font_family);
     if (wrap_changed) a->ui.wrap_view = -1;   /* 设置重新压过视图开关 */
     if (kit_changed) rescan_toolchains(a);
@@ -5362,6 +5377,38 @@ static void options_cancel(app_state *a) {
     a->dlg.open[FC_DIALOG_OPTIONS] = false;
 }
 
+/* 0105 S1：切叶子页并记历史（丢弃前进分支，16 格满时挤掉最旧）；
+   选中编辑器子页自动展开分组。 */
+static void options_goto(app_state *a, int page) {
+    if (page == a->dlg.options_page) return;
+    if (page == 2 || page == 6 || page == 7) a->dlg.editor_expanded = true;
+    a->dlg.opt_hist_n = a->dlg.opt_hist_pos + 1;
+    if (a->dlg.opt_hist_n >= (int)(sizeof a->dlg.opt_hist / sizeof a->dlg.opt_hist[0])) {
+        memmove(a->dlg.opt_hist, a->dlg.opt_hist + 1,
+                (sizeof a->dlg.opt_hist) - sizeof a->dlg.opt_hist[0]);
+        a->dlg.opt_hist_n = (int)(sizeof a->dlg.opt_hist / sizeof a->dlg.opt_hist[0]) - 1;
+    }
+    a->dlg.opt_hist[a->dlg.opt_hist_n++] = page;
+    a->dlg.opt_hist_pos = a->dlg.opt_hist_n - 1;
+    a->dlg.options_page = page;
+}
+
+/* 后退/前进：仅移动指针，不产生新历史。 */
+static void options_step(app_state *a, int delta) {
+    int p = a->dlg.opt_hist_pos + delta;
+    if (p < 0 || p >= a->dlg.opt_hist_n) return;
+    a->dlg.opt_hist_pos = p;
+    a->dlg.options_page = a->dlg.opt_hist[p];
+    if (a->dlg.options_page == 2 || a->dlg.options_page == 6 || a->dlg.options_page == 7)
+        a->dlg.editor_expanded = true;
+}
+
+/* 面包屑叶子名，按页号索引（见 app_dlg.options_page 注释）。 */
+static const ui_text_key opt_page_keys[9] = {
+    UI_APPEARANCE, UI_TOOLCHAIN_PAGE, UI_EDITOR_GENERAL, UI_RUN_PAGE, UI_MODEL_PAGE,
+    UI_GIT_PAGE, UI_SECTION_FONT, UI_EDITOR_EOL, UI_ADVANCED_PAGE
+};
+
 static void draw_options_dialog(cui_ctx *ui) {
         /* 选项对话框无条件构建（CUI 靠 open 标志管理开合；外层再包 if 会让
            内部状态滞留，重开时收不起菜单等弹层）。 */
@@ -5400,24 +5447,67 @@ static void draw_options_dialog(cui_ctx *ui) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(150)) {
                         if (cui_nav_item(ui, T(&state, UI_APPEARANCE), .icon = CUI_ICON_PALETTE,
                                          .selected = state.dlg.options_page == 0))
-                            state.dlg.options_page = 0;
+                            options_goto(&state, 0);
+                        /* 0105 S1：编辑器是唯一分组页，行本身只管展开/收起 */
+                        if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE),
+                                         .icon = state.dlg.editor_expanded ? CUI_ICON_CHEVRON_DOWN
+                                                                           : CUI_ICON_CHEVRON_RIGHT,
+                                         .selected = state.dlg.options_page == 2 ||
+                                                     state.dlg.options_page == 6 ||
+                                                     state.dlg.options_page == 7))
+                            state.dlg.editor_expanded = !state.dlg.editor_expanded;
+                        if (state.dlg.editor_expanded) {
+                            cui_theme *nth = cui_theme_get(ui);
+                            float np = nth->nav_pad;
+                            nth->nav_pad = np + 18.0f;   /* 子行加缩进（Fangcun nav_pad 补丁） */
+                            if (cui_nav_item(ui, T(&state, UI_EDITOR_GENERAL),
+                                             .selected = state.dlg.options_page == 2))
+                                options_goto(&state, 2);
+                            if (cui_nav_item(ui, T(&state, UI_SECTION_FONT),
+                                             .selected = state.dlg.options_page == 6))
+                                options_goto(&state, 6);
+                            if (cui_nav_item(ui, T(&state, UI_EDITOR_EOL),
+                                             .selected = state.dlg.options_page == 7))
+                                options_goto(&state, 7);
+                            nth->nav_pad = np;
+                        }
                         if (cui_nav_item(ui, T(&state, UI_TOOLCHAIN_PAGE), .icon = CUI_ICON_TERMINAL,
                                          .selected = state.dlg.options_page == 1))
-                            state.dlg.options_page = 1;
-                        if (cui_nav_item(ui, T(&state, UI_EDITOR_PAGE), .icon = CUI_ICON_FILE,
-                                         .selected = state.dlg.options_page == 2))
-                            state.dlg.options_page = 2;
+                            options_goto(&state, 1);
                         if (cui_nav_item(ui, T(&state, UI_RUN_PAGE), .icon = CUI_ICON_SETTINGS,
                                          .selected = state.dlg.options_page == 3))
-                            state.dlg.options_page = 3;
-                        if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
-                                         .selected = state.dlg.options_page == 4))
-                            state.dlg.options_page = 4;
+                            options_goto(&state, 3);
                         if (cui_nav_item(ui, T(&state, UI_GIT_PAGE), .icon = CUI_ICON_GIT_BRANCH,
                                          .selected = state.dlg.options_page == 5))
-                            state.dlg.options_page = 5;
+                            options_goto(&state, 5);
+                        if (cui_nav_item(ui, T(&state, UI_MODEL_PAGE), .icon = CUI_ICON_SPARKLES,
+                                         .selected = state.dlg.options_page == 4))
+                            options_goto(&state, 4);
+                        if (cui_nav_item(ui, T(&state, UI_ADVANCED_PAGE),
+                                         .icon = CUI_ICON_SLIDERS_HORIZONTAL,
+                                         .selected = state.dlg.options_page == 8))
+                            options_goto(&state, 8);
                     }
                     cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
+                        /* 0105 S1：历史前进/后退＋面包屑路径（IDEA 式） */
+                        cui_row(ui, .id = "options-crumb", .width = CUI_FILL, .gap = 4,
+                                .align = CUI_ALIGN_CENTER) {
+                            if (cui_button(ui, CUI_ICON_CHEVRON_LEFT, .variant = CUI_BUTTON_GHOST,
+                                           .disabled = state.dlg.opt_hist_pos <= 0))
+                                options_step(&state, -1);
+                            if (cui_button(ui, CUI_ICON_CHEVRON_RIGHT, .variant = CUI_BUTTON_GHOST,
+                                           .disabled = state.dlg.opt_hist_pos >= state.dlg.opt_hist_n - 1))
+                                options_step(&state, 1);
+                            int pg = state.dlg.options_page;
+                            if (pg < 0 || pg > 8) pg = 0;
+                            char crumb[192];
+                            if (pg == 2 || pg == 6 || pg == 7)
+                                snprintf(crumb, sizeof crumb, "%s › %s",
+                                         T(&state, UI_EDITOR_PAGE), T(&state, opt_page_keys[pg]));
+                            else
+                                snprintf(crumb, sizeof crumb, "%s", T(&state, opt_page_keys[pg]));
+                            cui_text(ui, crumb, .size = 13.0f, .font = CUI_FONT_MEDIUM);
+                        }
                         if (state.dlg.options_page == 0) {
                             cui_row(ui, .id = "opt-language", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_LANGUAGE));
@@ -5740,11 +5830,37 @@ static void draw_options_dialog(cui_ctx *ui) {
                                           .width = CUI_FILL);
                             }
                         } else if (state.dlg.options_page == 2) {
-                            /* 编辑器页：改动即生效并持久化，与外观页同一模式。
-                               分区对齐 OpenIDEA：字体 / Tab 和缩进 / 输入 / 显示。 */
-                            cui_text_ex(ui, T(&state, UI_SECTION_FONT),
+                            /* 编辑器·常规页（0105 S1）：Tab 和缩进 / 输入 / 显示，
+                               改动进草稿随"应用"落盘。 */
+                            cui_text_ex(ui, T(&state, UI_SECTION_TABS),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
+                            if (cui_step_slider(ui, T(&state, UI_TAB_WIDTH_LABEL),
+                                                &state.dlg.draft.tab_size, 1, 16)
+                                & CUI_WELL_CHANGED) {}
+                            {
+                                bool ut = state.dlg.draft.use_tabs != 0;
+                                if (cui_switch(ui, T(&state, UI_USE_TABS_LABEL), &ut))
+                                    state.dlg.draft.use_tabs = ut;
+                            }
+                            cui_text_ex(ui, T(&state, UI_SECTION_INPUT),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            {
+                                bool ac = state.dlg.draft.auto_close_brackets != 0;
+                                if (cui_switch(ui, T(&state, UI_AUTO_CLOSE_LABEL), &ac))
+                                    state.dlg.draft.auto_close_brackets = ac;
+                            }
+                            cui_text_ex(ui, T(&state, UI_SECTION_DISPLAY),
+                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                            .size = 13.0f, .width = CUI_FILL });
+                            {
+                                bool sw = state.dlg.draft.soft_wrap != 0;
+                                if (cui_switch(ui, T(&state, UI_SOFT_WRAP_LABEL), &sw))
+                                    state.dlg.draft.soft_wrap = sw;
+                            }
+                        } else if (state.dlg.options_page == 6) {
+                            /* 编辑器·字体页（0105 S1）：等宽字体选择与字号，均入草稿。 */
                             fc_mono_font mfonts[8];
                             int mn = fc_mono_fonts(mfonts, 8);
                             static char font_names[10][64];
@@ -5774,33 +5890,8 @@ static void draw_options_dialog(cui_ctx *ui) {
                             if (cui_step_slider(ui, T(&state, UI_FONT_SIZE_LABEL),
                                                 &state.dlg.draft.font_size, 6, 72)
                                 & CUI_WELL_CHANGED) {}
-                            cui_text_ex(ui, T(&state, UI_SECTION_TABS),
-                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                            .size = 13.0f, .width = CUI_FILL });
-                            if (cui_step_slider(ui, T(&state, UI_TAB_WIDTH_LABEL),
-                                                &state.dlg.draft.tab_size, 1, 16)
-                                & CUI_WELL_CHANGED) {}
-                            {
-                                bool ut = state.dlg.draft.use_tabs != 0;
-                                if (cui_switch(ui, T(&state, UI_USE_TABS_LABEL), &ut))
-                                    state.dlg.draft.use_tabs = ut;
-                            }
-                            cui_text_ex(ui, T(&state, UI_SECTION_INPUT),
-                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                            .size = 13.0f, .width = CUI_FILL });
-                            {
-                                bool ac = state.dlg.draft.auto_close_brackets != 0;
-                                if (cui_switch(ui, T(&state, UI_AUTO_CLOSE_LABEL), &ac))
-                                    state.dlg.draft.auto_close_brackets = ac;
-                            }
-                            cui_text_ex(ui, T(&state, UI_SECTION_DISPLAY),
-                                        &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
-                                            .size = 13.0f, .width = CUI_FILL });
-                            {
-                                bool sw = state.dlg.draft.soft_wrap != 0;
-                                if (cui_switch(ui, T(&state, UI_SOFT_WRAP_LABEL), &sw))
-                                    state.dlg.draft.soft_wrap = sw;
-                            }
+                        } else if (state.dlg.options_page == 7) {
+                            /* 编辑器·文件编码与换行页（0105 S1）。 */
                             cui_row(ui, .id = "opt-encoding", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
                                 cui_label(ui, T(&state, UI_DEFAULT_ENCODING));
                                 cui_spacer(ui);
@@ -6055,6 +6146,26 @@ static void draw_options_dialog(cui_ctx *ui) {
                                                        (const char *[]){ "git" }, 1,
                                                        state.dlg.draft.git_path, sizeof state.dlg.draft.git_path);
                             }
+                        } else if (state.dlg.options_page == 8) {
+                            /* 高级页（0105 S1）：dev_mode/log_level 收编进草稿模型，
+                               "应用"落盘并触发 log_apply；"打开日志位置"是即时动作，
+                               非设置项。 */
+                            {
+                                bool dev = state.dlg.draft.dev_mode != 0;
+                                if (cui_switch(ui, T(&state, UI_DEV_MODE), &dev))
+                                    state.dlg.draft.dev_mode = dev;
+                            }
+                            cui_row(ui, .id = "opt-log-level", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                                cui_label(ui, T(&state, UI_LOG_LEVEL));
+                                cui_spacer(ui);
+                                int lvl = state.dlg.draft.log_level;
+                                const char *lvls[] = { T(&state, UI_LEVEL_ERROR), T(&state, UI_LEVEL_WARN),
+                                                       T(&state, UI_LEVEL_INFO), T(&state, UI_LEVEL_DEBUG) };
+                                if (cui_segmented(ui, "options-log-level", lvls, 4, &lvl))
+                                    state.dlg.draft.log_level = lvl;
+                            }
+                            if (cui_button(ui, T(&state, UI_OPEN_LOG_FOLDER), .variant = CUI_BUTTON_SECONDARY))
+                                fc_log_open_folder();
                         }
                     }
                 }
@@ -6443,7 +6554,7 @@ static int fangcun_main(void) {
         switch (getenv("FC_SMOKE_PAGE")[0]) {
         case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
         case 'o': open_options(&state);   /* 走正式入口：草稿快照、工具链兜底扫描 */
-                  state.dlg.options_page = atoi(getenv("FC_SMOKE_PAGE") + 1); break;
+                  options_goto(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
         case 'c': state.dlg.open[FC_DIALOG_CLONE] = true;
                   snprintf(state.dlg.clone_url, sizeof state.dlg.clone_url, "%s",
                            getenv("FC_SMOKE_PAGE") + 1); break;
