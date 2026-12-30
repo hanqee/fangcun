@@ -8,7 +8,9 @@
    7) 圆角草稿经"应用"覆写全局主题半径，"取消"零触碰；
    8) CUI__R_ITEM 下限随 radius_panel 比例化（14→8、0→0）；
    9) 0105 S1 导航历史：重开复位、同页去重、前进分支截断、
-      编辑器子页联动展开、后退/前进仅移指针。
+      编辑器子页联动展开、后退/前进仅移指针;
+   10) 0105 S3 树顶搜索：重开复位、空查询恒过、大小写不敏感子串、
+       未命中拒绝、标签前缀只命中该页。
    编译（macOS，先 make 出对象；自带 CUI_NO_APP 打桩，故不得链 build/cui.o）：
    见 .temp/run_tests2.sh 的 NO_CUI 分支。
    运行：build/t_options_draft_test <临时目录> */
@@ -191,6 +193,24 @@ int main(int argc, char **argv) {
     assert(state.prefs.preferences.dev_mode == 1);
     assert(state.prefs.preferences.log_level == 2);
     assert(ui_load_settings(cfg, &disk) && disk.dev_mode == 1 && disk.log_level == 2);
+
+    /* 10) 0105 S3 树顶搜索：重开复位＋页面级匹配语义 */
+    strcpy(state.dlg.opt_search, "git");
+    open_options(&state);
+    assert(state.dlg.opt_search[0] == 0);          /* 搜索态不跨会话保留 */
+    assert(opt_nav_match(UI_GIT_PAGE, ""));        /* 空查询恒过 */
+    strcpy(state.dlg.opt_search, "git");
+    assert(opt_nav_match(UI_GIT_PAGE, state.dlg.opt_search));
+    strcpy(state.dlg.opt_search, "GIT");
+    assert(opt_nav_match(UI_GIT_PAGE, state.dlg.opt_search));  /* ASCII 大小写不敏感 */
+    strcpy(state.dlg.opt_search, "gitx");
+    assert(!opt_nav_match(UI_GIT_PAGE, state.dlg.opt_search));
+    assert(!opt_nav_match(UI_RUN_PAGE, state.dlg.opt_search));
+    /* 查询＝某标签前缀时只命中该页（页面级过滤，不跨语言误伤） */
+    snprintf(state.dlg.opt_search, sizeof state.dlg.opt_search, "%.3s",
+             fc_text(UI_MODEL_PAGE));
+    assert(opt_nav_match(UI_MODEL_PAGE, state.dlg.opt_search));
+    assert(!opt_nav_match(UI_TOOLCHAIN_PAGE, state.dlg.opt_search));
 
     puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes");
     cui_destroy(ui);

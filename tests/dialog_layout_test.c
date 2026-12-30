@@ -364,6 +364,70 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     return interactive_bad;
 }
 
+/* 0105 S3：树顶搜索框页面级过滤——命中行显、未命中行隐。只数导航列
+   （对话框左列，x < 360）内的等值文案节点；查询串刻意取标签前缀，
+   避免与输入框自身回显文本撞等值。 */
+static int nav_count(cui_ctx *ui, const char *label, float xmax) {
+    int c = 0;
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, label)) continue;
+        if (n->rect.w <= 0 || n->rect.h <= 0) continue;
+        if (n->rect.x < xmax && n->rect.y > 60.0f && n->rect.y < 740.0f) c++;
+    }
+    return c;
+}
+
+static void probe_frames(cui_ctx *ui, int n) {
+    for (int f = 0; f < n; f++) {
+        cui_begin_frame(ui, 1.0f / 60);
+        apply_text_scale(&state, ui);
+        draw_frame(ui, NULL);
+        cui_end_frame(ui);
+    }
+}
+
+static int search_filter_probe(void) {
+    cui_ctx_desc desc;
+    memset(&desc, 0, sizeof desc);
+    cui_ctx *ui = cui_create(&desc);
+    assert(ui);
+    cui_set_viewport(ui, 1200, 780, 1.0f);
+    memset(&state, 0, sizeof state);
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    strcpy(state.session.toolchains.kits[0].cc, "/usr/bin/clang");
+    state.session.toolchains.count = 1;
+    sync_dialog_choices(&state);
+    state.dlg.open[FC_DIALOG_OPTIONS] = true;
+    state.dlg.options_page = 0;
+    const float nav_xmax = 360.0f;
+    int bad = 0;
+    /* 1) 空查询：全树行俱在 */
+    state.dlg.opt_search[0] = 0;
+    probe_frames(ui, 4);
+    if (nav_count(ui, fc_text(UI_TOOLCHAIN_PAGE), nav_xmax) != 1) bad |= 1;
+    if (nav_count(ui, fc_text(UI_MODEL_PAGE), nav_xmax) != 1) bad |= 2;
+    /* 2) 查询 "git"：仅 Git 行命中；其余顶层行与编辑器分组整体隐藏 */
+    strcpy(state.dlg.opt_search, "git");
+    probe_frames(ui, 4);
+    if (nav_count(ui, fc_text(UI_GIT_PAGE), nav_xmax) != 1) bad |= 4;
+    if (nav_count(ui, fc_text(UI_TOOLCHAIN_PAGE), nav_xmax)) bad |= 8;
+    if (nav_count(ui, fc_text(UI_EDITOR_PAGE), nav_xmax)) bad |= 16;
+    /* 3) 查询＝编辑器·常规标签前缀：分组行强制显形，仅命中子行可见 */
+    char q[8];
+    snprintf(q, sizeof q, "%.3s", fc_text(UI_EDITOR_GENERAL));
+    strcpy(state.dlg.opt_search, q);
+    probe_frames(ui, 4);
+    if (nav_count(ui, fc_text(UI_EDITOR_PAGE), nav_xmax) != 1) bad |= 32;
+    if (nav_count(ui, fc_text(UI_EDITOR_GENERAL), nav_xmax) != 1) bad |= 64;
+    if (nav_count(ui, fc_text(UI_SECTION_FONT), nav_xmax)) bad |= 128;
+    cui_destroy(ui);
+    return bad;
+}
+
 int main(void) {
     int failures = 0;
     const float windows[4][2] = { { 1200, 780 }, { 1024, 600 }, { 932, 581 }, { 678, 540 } };
@@ -390,6 +454,12 @@ int main(void) {
     int ed_bad = edition_probe_texts(1200, 780);
     if (ed_bad) {
         printf("edition manifest section renders wrong (code %d)\n", ed_bad);
+        failures++;
+    }
+    /* 0105 S3：树顶搜索框页面级过滤显隐。 */
+    int s_bad = search_filter_probe();
+    if (s_bad) {
+        printf("options nav search filter renders wrong (code %d)\n", s_bad);
         failures++;
     }
     g_edition_on = 1;
