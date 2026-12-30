@@ -4036,7 +4036,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
             cui_box(ui, .width = CUI_PX(16 * s), .height = CUI_PX(1)) {}
             if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM,
                                 .tooltip = T(a, UI_OPTIONS)))
-                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+                open_options(a);   /* 0107：必须走正式入口，否则草稿未快照、应用/确定恒失败 */
         }
         cui_gap(ui, 16 * s);
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 16 * s) {
@@ -4048,7 +4048,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
                        .width = CUI_PX(230 * s), .disabled = true);
             if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM,
                                 .tooltip = T(a, UI_OPTIONS)))
-                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+                open_options(a);   /* 0107：必须走正式入口，否则草稿未快照、应用/确定恒失败 */
         }
         cui_gap(ui, 46 * s);
         cs_heading(ui, UI_CS_LANG_REGION);
@@ -4131,7 +4131,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
             cui_select(ui, "cs-keymap", keymaps, 1, &keymap,
                        .width = CUI_PX(228 * s), .disabled = true);
             if (cui_link(ui, T(a, UI_CS_CONFIGURE)))
-                a->dlg.open[FC_DIALOG_OPTIONS] = true;
+                open_options(a);   /* 0107：必须走正式入口，否则草稿未快照、应用/确定恒失败 */
         }
         cui_gap(ui, 40 * s);
         if (cui_link(ui, T(a, UI_CS_IMPORT))) {
@@ -4152,7 +4152,7 @@ static void draw_welcome_customize(cui_ctx *ui, app_state *a) {
         }
         cui_gap(ui, 14 * s);
         if (cui_link(ui, T(a, UI_CS_ALL_SETTINGS)))
-            a->dlg.open[FC_DIALOG_OPTIONS] = true;
+            open_options(a);   /* 0107：必须走正式入口，否则草稿未快照、应用/确定恒失败 */
         cui_gap(ui, 24 * s);
     }
     th->control_md = md_save;
@@ -4195,7 +4195,7 @@ static void draw_welcome_page(cui_ctx *ui, app_state *a) {
             cui_spacer(ui);
             cui_row(ui, .width = CUI_FILL) {
                 if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = T(a, UI_OPTIONS)))
-                    a->dlg.open[FC_DIALOG_OPTIONS] = true;
+                    open_options(a);   /* 0107：必须走正式入口，否则草稿未快照、应用/确定恒失败 */
             }
         }
         if (a->ui.welcome_nav == 3) {
