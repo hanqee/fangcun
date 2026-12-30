@@ -148,8 +148,11 @@ $(BUILD)/stl_render.o: src/stl_render.c src/stl_render.h src/single_file.h | $(B
 $(BUILD)/debug_ui.o: src/debug_ui.c src/debug_ui.h src/debugger.h src/stl_render.h src/i18n.h src/single_file.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -pthread -c src/debug_ui.c -o $@
 
-$(BUILD)/edition.o: src/edition.c src/edition.h src/toolkit.h src/single_file.h third_party/cjson/cJSON.h | $(BUILD)
+$(BUILD)/edition.o: src/edition.c src/edition.h src/toolkit.h src/single_file.h src/sha256.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/edition.c -o $@
+
+$(BUILD)/sha256.o: src/sha256.c src/sha256.h src/process.h src/single_file.h | $(BUILD)
+	$(CC) $(CFLAGS) -c src/sha256.c -o $@
 
 $(BUILD)/cJSON.o: third_party/cjson/cJSON.c third_party/cjson/cJSON.h third_party/cjson/LICENSE | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c third_party/cjson/cJSON.c -o $@
@@ -190,7 +193,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/edition.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:
