@@ -4838,10 +4838,11 @@ static void build_action_hints(fc_action_hints *h) {
 #define FC_RECENT_SUBMENU_ID "file-recent-submenu"
 typedef struct { uint64_t left_frame; int hold; bool open; } fc_recent_submenu_state;
 
-/* 子浮层内的条目同样参与"指针是否还在最近打开区"的判定。 */
+/* 子浮层内的条目同样参与"指针是否还在最近打开区"的判定；0114 补键盘通道：
+   条目自身处于键高亮也算 inside，键盘导航期间子层因此续命。 */
 static bool recent_submenu_item(cui_ctx *ui, const char *label, bool disabled, bool *inside) {
     bool clicked = cui_menu_item(ui, label, .disabled = disabled);
-    *inside = *inside || clicked || cui_last_hovered(ui);
+    *inside = *inside || clicked || cui_last_hovered(ui) || cui_kbd_highlighted(ui, label);
     return clicked;
 }
 
@@ -4904,11 +4905,40 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                 /* 0083 S3：最近项目直开工作区（open_workspace 单入口）；
                    0106：改为悬停展开的子菜单，避免条目把"退出"挤出菜单可视区。 */
                 uint64_t now = cui_frame_count(ui);
+                /* 0114：子层打开期间键事件定向——Enter 先 take 挡住父层触发行
+                   （否则走 menu_item 选中路径把整个菜单关掉），到子层块内再 post
+                   回放给高亮条目；Esc/Left 收子层而父菜单保持打开。 */
+                bool body_open = sub->open && body_live;
+                bool took_enter = false;
+                if (body_open) {
+                    if (cui_key_pressed(ui, CUI_KEY_ESCAPE) ||
+                        cui_key_pressed(ui, CUI_KEY_LEFT)) {
+                        cui_key_take(ui, CUI_KEY_ESCAPE);
+                        cui_key_take(ui, CUI_KEY_LEFT);
+                        /* 关 "body" 槽须进 FC_RECENT_SUBMENU_ID 作用域，
+                           裸用 FC_RECENT_SUBMENU_ID 字符串会解析成另一个槽。 */
+                        cui_push_id(ui, FC_RECENT_SUBMENU_ID);
+                        cui_popover_close(ui, "body");
+                        cui_pop_id(ui);
+                        sub->open = false; sub->hold = 0; sub->left_frame = 0;
+                    } else if (cui_key_pressed(ui, CUI_KEY_ENTER)) {
+                        cui_key_take(ui, CUI_KEY_ENTER);
+                        took_enter = true;
+                    }
+                }
                 bool on_trigger = cui_menu_item(ui, T(&state, UI_RECENT_PROJECTS)) ||
-                                  cui_last_hovered(ui);
+                                  cui_last_hovered(ui) ||
+                                  cui_kbd_highlighted(ui, T(&state, UI_RECENT_PROJECTS));
+                bool kbd_opened = false;
                 if (on_trigger) {
                     sub->hold++;
-                    if (sub->hold >= 2) sub->open = true;
+                    if (sub->hold >= 2 && !sub->open) {
+                        sub->open = true;
+                        /* 0114：键盘通道打开的子层要在 open 之后补 prime——
+                           popup_set 开层时会把 nav 重置为无高亮非键盘态，
+                           不 prime 则子层条目既不亮也吃不到 Enter/方向键。 */
+                        kbd_opened = cui_kbd_highlighted(ui, T(&state, UI_RECENT_PROJECTS));
+                    }
                 } else {
                     sub->hold = 0;
                     /* 指针已离开触发行：子菜单只靠浮层内的悬停续命，收起后不再自动弹回。 */
@@ -4917,9 +4947,12 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                 if (sub->open) {
                     cui_push_id(ui, FC_RECENT_SUBMENU_ID);
                     cui_popover_open(ui, "body");   /* 先建浮层槽，begin 才会绘制 */
+                    if (kbd_opened) cui_popover_key_prime(ui, "body");
                     if (cui_popover_begin(ui, "body",
                                           &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START,
-                                                              .width = 320, .pad = 6, .gap = 2 })) {
+                                                              .width = 320, .pad = 6, .gap = 2,
+                                                              .menu = true })) {
+                        if (took_enter) cui_key_post(ui, CUI_KEY_ENTER);
                         draw_recent_submenu(ui, now, sub, on_trigger);
                         cui_popover_end(ui);
                     }
