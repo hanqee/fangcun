@@ -71,6 +71,8 @@
 - 971cae0 feat(edition): 载荷清单逐文件 sha256 核对层 fc_edition_verify（0112 切③）
 - 99ebbed feat(main): 载荷校验后台作业与一次性失败提示接线（0112 切④）
 - e649ecc feat(package): 完整版打包生成 payload.sha256 载荷清单（0112 切②）
-- （本笔）docs(tasks): 0112 任务记录收口
+- cab48ac docs(tasks): 0112 任务记录收口
+
+三远端推送（2026-12-30）：origin/gitee/gitcode 均 d6919c3..cab48ac main→main 快进成功，ls-remote 三处 tip 一致为 cab48ac；gitcode 钩子检查 PASSED。本次区间含 0111 六笔与 0112 七笔共 17 笔（含先前补记）。
 
 
