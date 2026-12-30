@@ -4,25 +4,53 @@
 #include "single_file.h"
 #include "toolkit.h"
 
-/* 0005 §五：edition.json 是完整版载荷清单。内核据此上报能力位；
-   缺失或 bundle=false → 轻量形态，同一 exe 同一代码路径。 */
+/* 0005 §五：edition.json 是完整版载荷清单（tools/package_win_full.sh 写入）。
+   内核据此在选项页展示"载荷里有什么、哪个能用、哪个缺"；
+   文件缺失、JSON 非法或非 full 形态 → 轻量，同一 exe 同一代码路径。 */
 
 #define FC_EDITION_KERNEL_MAX 16
+#define FC_EDITION_KITS_MAX 4
+#define FC_EDITION_TOOLS_MAX 16
+#define FC_EDITION_TOOL_MAX 32
+#define FC_EDITION_ROOT_MAX 256
+#define FC_EDITION_NOTE_MAX 512
 
 typedef struct {
-    int present;                    /* 1 = manifest 存在且通过解析 */
-    char min_kernel[FC_EDITION_KERNEL_MAX]; /* 兼容内核下限（版本字符串） */
-    char kit_id[FC_KIT_ID_MAX];     /* 载荷对应的 kit 标识 */
-    char kit_version[FC_TOOL_VERSION_MAX];
-    int abi;                        /* 32 / 64 */
+    char id[FC_KIT_ID_MAX];
+    char root[FC_EDITION_ROOT_MAX];   /* 包内相对目录，如 compilers/<kit> */
+    char version[FC_TOOL_VERSION_MAX];
     char libc_flavor[FC_KIT_FLAVOR_MAX];
-    int bundle;                     /* bundle=true 才算携带载荷 */
-    int file_count;                 /* files[] 条目数（校验执行属 R1） */
+    int abi;                          /* 32 / 64；0＝清单未给 */
+    int gdb;                          /* 清单 gdb 位：1＝载荷含 gdb */
+    char gdb_note[FC_EDITION_NOTE_MAX];
+    char tools[FC_EDITION_TOOLS_MAX][FC_EDITION_TOOL_MAX]; /* has{} 键名原样 */
+    int tool_ok[FC_EDITION_TOOLS_MAX];
+    int tool_count;
+} fc_edition_kit;
+
+typedef struct {
+    int present;                      /* 1 = 完整版清单可用 */
+    char edition[16];
+    char platform[16];
+    char version[24];                 /* 发行版本串 */
+    char kernel_min[FC_EDITION_KERNEL_MAX]; /* 兼容内核下限 */
+    char built_at[32];
+    int abi;
+    fc_edition_kit kits[FC_EDITION_KITS_MAX];
+    int kit_count;
 } fc_edition;
 
-/* 解析 <install_dir>edition.json。返回 1 表示清单可用（present/bundle 已填）；
-   文件缺失、JSON 非法或必填字段坏 → 返回 0 并清零 out（轻量形态）。
-   纯探测：逐文件 sha256 校验与"就绪/降级"提示在 R1 接入。 */
+/* 解析 <install_dir>edition.json。返回 1 表示完整版清单可用；
+   文件缺失、JSON 非法、edition≠"full" 或 kits 空 → 返回 0 并清零 out。
+   逐文件 sha256 校验不在本层（清单只带归档 zip 摘要）。 */
 int fc_edition_probe(const char *install_dir, fc_edition *out);
+
+/* 按扫描到的 kit 根目录匹配清单条目：两侧取路径末段（目录名）做
+   ASCII 大小写不敏感比较。未命中返回 NULL。 */
+const fc_edition_kit *fc_edition_match(const fc_edition *ed, const char *kit_root);
+
+/* 零 Python 哨兵（0005 §六）：解析 PE 导入表，检查是否含 libpython。
+   返回 1＝导入 libpython，0＝干净，-1＝读不了或非 PE（视为未验证）。 */
+int fc_pe_libpython_imports(const char *path);
 
 #endif
