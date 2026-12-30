@@ -187,7 +187,10 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         state.dlg.new_kind = kind;
     } else {
         state.dlg.open[FC_DIALOG_OPTIONS] = true;
-        state.dlg.options_page = kind == -2;
+        /* 0105 S1：kind −1..−9 对应页号 0..8。 */
+        state.dlg.options_page = -1 - kind;
+        if (state.dlg.options_page == 2 || state.dlg.options_page == 6 ||
+            state.dlg.options_page == 7) state.dlg.editor_expanded = true;
         /* 0083 S5：带清单的工具链页也要过同一套布局约束。 */
         if (kind == -2 && g_edition_on) fill_edition_cache(1, 0, -1);
     }
@@ -376,8 +379,8 @@ int main(void) {
             }
     for (int w = 0; w < 4; w++)
         for (int zoom = 0; zoom <= 5; zoom += 5)
-            for (int page = 0; page < 2; page++) {
-                int bad = run_page(page ? -2 : -1, zoom, windows[w][0], windows[w][1],
+            for (int page = 0; page < 9; page++) {
+                int bad = run_page(-1 - page, zoom, windows[w][0], windows[w][1],
                                    w == 0 && zoom == 0);
                 if (bad) printf("options page %d zoom %d window %dx%d: %d problem(s)\n",
                                 page, zoom, (int)windows[w][0], (int)windows[w][1], bad);
@@ -399,6 +402,6 @@ int main(void) {
         }
     g_edition_on = 0;
     if (failures) { printf("FAIL: %d layout problem(s)\n", failures); return 1; }
-    puts("PASS: six dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent");
+    puts("PASS: nine options pages and dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent");
     return 0;
 }

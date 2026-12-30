@@ -6,7 +6,9 @@
    5) 模型真实变更且会话在跑＝应用被重建确认挂起；无会话＝直接提交；
    6) 确定＝提交成功才关窗；
    7) 圆角草稿经"应用"覆写全局主题半径，"取消"零触碰；
-   8) CUI__R_ITEM 下限随 radius_panel 比例化（14→8、0→0）。
+   8) CUI__R_ITEM 下限随 radius_panel 比例化（14→8、0→0）；
+   9) 0105 S1 导航历史：重开复位、同页去重、前进分支截断、
+      编辑器子页联动展开、后退/前进仅移指针。
    编译（macOS，先 make 出对象；自带 CUI_NO_APP 打桩，故不得链 build/cui.o）：
    见 .temp/run_tests2.sh 的 NO_CUI 分支。
    运行：build/t_options_draft_test <临时目录> */
@@ -157,6 +159,38 @@ int main(int argc, char **argv) {
     assert(CUI__R_ITEM(ui) == 0.0f);
     cui_theme_get(ui)->radius_panel = 6.0f;
     assert(CUI__R_ITEM(ui) == CUI_MAX(6.0f * 0.43f, 0.0f));
+
+    /* 9) 0105 S1 导航历史管线 */
+    open_options(&state);
+    assert(state.dlg.options_page == 0);
+    assert(state.dlg.opt_hist_n == 1 && state.dlg.opt_hist_pos == 0);
+    assert(state.dlg.editor_expanded == false);
+    options_goto(&state, 1);
+    options_goto(&state, 1);                          /* 同页重复：零追加 */
+    assert(state.dlg.opt_hist_n == 2 && state.dlg.options_page == 1);
+    options_goto(&state, 6);                          /* 编辑器子页联动展开 */
+    assert(state.dlg.editor_expanded == true && state.dlg.options_page == 6);
+    options_step(&state, -1);
+    assert(state.dlg.options_page == 1 && state.dlg.opt_hist_pos == 1);
+    options_step(&state, -1);
+    assert(state.dlg.options_page == 0 && state.dlg.opt_hist_pos == 0);
+    options_step(&state, -1);                         /* 顶格后退：不动 */
+    assert(state.dlg.opt_hist_pos == 0);
+    options_step(&state, 1);
+    assert(state.dlg.options_page == 1 && state.dlg.opt_hist_n == 3); /* 前进不生新史 */
+    options_goto(&state, 8);                          /* 新导航截断前进分支 */
+    assert(state.dlg.opt_hist_n == 3 && state.dlg.opt_hist_pos == 2);
+    assert(state.dlg.options_page == 8);
+    /* 高级页草稿：dev_mode/log_level 经"应用"回写 prefs 并触发 log_apply，
+       "取消"零回写（日志配置真源是 prefs，log_apply 以 prefs 为准）。 */
+    state.agent.agent = NULL;
+    open_options(&state);
+    state.dlg.draft.dev_mode = 1;
+    state.dlg.draft.log_level = 2;
+    options_apply(&state, ui, false);
+    assert(state.prefs.preferences.dev_mode == 1);
+    assert(state.prefs.preferences.log_level == 2);
+    assert(ui_load_settings(cfg, &disk) && disk.dev_mode == 1 && disk.log_level == 2);
 
     puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes");
     cui_destroy(ui);
