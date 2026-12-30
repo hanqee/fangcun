@@ -101,3 +101,37 @@
 - 调试要求 `-g` 构建联动（§10.4 构建配置概念）未在本批。
 - 本批各新模块未跑 `make CROSS=win` 交叉编译验证（纯 C99 无平台代码，风险低），随下一批补核。
 - Win7 上真 gdb 会话行为属 VM 批次；macOS 无 gdb，会话测试仅假脚本驱动，真实行为不外推。
+
+## 第五批（P-b 余段：unordered 桶链＋deque 分段映射，2026-12-30）
+
+**目标**：P-b 收尾——unordered 家族（unordered_map/multimap/unordered_set/multiset）按哈希单链中序展开，deque 按分段映射展开，两者失配路径全部回落原始成员视图；承接 0005 §十一渲染层与第四批走链框架。
+
+**实施摘要**：
+
+- `src/stl_render.h/.c`：
+  - 新增 kind `FC_STL_UMAP/USET/DEQUE` 与展开模式 `FC_STL_HB_WALK/DEQ_WALK`；哈希族按"实参表有无键值对"拆 UMAP/USET（set 型第二实参是 hash，绝不进 pair）。`fc_stl_render` 新增 `ptr_size` 参数（deque 的 slot 距离换算需要，两遍 `sizeof(void *)` 求得）。
+  - UMAP/USET 布局：规模取 `_M_h._M_element_count`（必需），`_M_bucket_count` 可选入摘要（"size=N buckets=M"），空表 count=0 RAW；超 `FC_STL_WALK_MAX_NODES`（64，原 `FC_STL_RB_MAX_NODES` 更名通用化）截断；模板实参不全仅出摘要。
+  - DEQUE 布局：start/finish 两迭代器七叶子行经新增 `row_find2` 按 "._M_start._M_cur" 双段后缀区分（单段 `row_find` 分不开同名叶子）；跨块规模＝`(e-off0)+(dslot-1)*e+offF`，同块＝`offF-off0`，任何倒挂/失配 ok=0 回落；`deq_sf/deq_sn/deq_e/deq_off0` 四走块参数随视图带出。
+  - 表达式族：`fc_stl_hb_first_expr`（`dv._M_h._M_before_begin._M_nxt`——中途核对 GCC 14.2 bits/hashtable.h 修正：`_M_before_begin` 是 `_Hashtable` 直属成员，初版误写双层路径）、`hb_next_expr`（`_Hash_node_base->_M_nxt`）、`hb_value_expr`（`_M_storage` 取值，无 `>>` 合并问题不需补格）、`deq_slot_expr`（`*((char**)slot0+k)` 解引用取块基址）、`deq_value_expr`。
+- `src/debug_ui.c`：
+  - 新增 XS_HB_STAGED/INIT_W/WALK/WAIT 与 XS_DEQ_STAGED/WALK/WAIT 八阶段；`rb` 位更名 `walk` 三链共用收尾与时限放宽；`needed_leaves` 增哈希族（`_M_element_count`×1）与 deque（`_M_cur`×2、`_M_node`×2）。
+  - 哈希链走法：eval 首节点（幽灵节点 `_M_nxt`）→ 一拍一命令挂 `[i]`＋发后继 `_M_nxt` 求值；断链 0/预算（count*2+12）/池满即 `walk_finish` 保摘要。
+  - deque 走法：块内元素地址直接算（k==0 用 `deq_sf` 零命令），跨块发一次 slot 求值取块基址并缓存最近块（`dq_kcur/dq_base`）；预算 count+8。
+  - 两遍 sizeof：先 `sizeof(T)` 后（仅 deque）`sizeof(void *)`，求值失败置 0 走渲染层回落。
+  - 标量值回填：`XS_WAIT_CREATE` 对 kind=NONE 且 var-create 回执为非 "{...}" 值的节点直接回填真实值收尾（走链挂出的 `*(T*)0xADDR` 标量元素点开即出值，无须子级往返）。
+- `tests/stl_render_test.c`：哈希族识别（含 set 第二实参是 hash 断言）、摘要/截断/回落、deque 七叶子规模折算（跨 3 块 size=9、同块 size=2、空表、78-slot 截断、宽缺失回落）与五表达式族精确串断言；全部调用点补 `ptr_size` 实参（含 `tests/debugger_test.c` 的 vector 用例——首轮全量回归暴露漏改，补 0 后通过）。
+- `tests/debug_ui_test.c`：假 gdb 增 `um`/`dq` 局部与哈希表 `_M_h` 成员行（element_count=5、bucket_count=13）、deque 迭代器/`_M_map` 槽位回表（块 0x8000/0x9000/0xA000）、哈希链 0x5000→0x5400 与 `sizeof(void *)`=8 分支；新断言：STAGED 摘要不预挂、点开挂 [0]..[4]/[0]..[8]、um [2] 经值域出 pair first/second、dq [5] 点开回填标量值 21。
+
+**中途修正**：deque 同块用例初稿期望值与折算公式不符（offF-off0 误标 size=2，实为收尾 cur 0x8008 时 size=1），改用例地址为 0x800C 对齐公式；假脚本 `<` 为 shell 重定向记号，case 模式须引号包裹（`*pair'<'const*`）；pair 取值 varobj 的 case 模式（`*(std::pair...`）与哈希值域表达式同形，假脚本 var-list-children 分支按 kind 分表已区分。
+
+**验证结果**：
+
+- `stl_render_test`／`debug_ui_test`／`debugger_test` 单跑通过（macOS，真 worker 线程＋假 gdb）。全量回归 `.temp/run_tests2.sh` **31 PASS / 0 FAIL**（基线 26，本轮全过；首轮 `debugger_test` 因漏补 `ptr_size` 实参 BUILD-FAIL，修正后复跑全绿）。
+- `make CROSS=win` 补核（上批挂账）：首轮暴露 `src/toolkit.c` Win32 分支调用 `fc_wide` 漏含 `process.h`（macOS 侧该分支不编译故漏网，kit 批遗留），补包含后 x64 全量对象＋链接通过，产物 `build/win/fangcun.exe`；余警告均为 cui.c 三方库既有项。
+- 真 gdb 与 Win7 行为未测（macOS 无 gdb），随 VM 批次；unordered 布局依 GCC 14.2 头文件独立推导（载荷包内 bits/hashtable.h 核对 `_M_before_begin` 直属成员），未复制 GPLv3 printer 代码。
+
+## 遗留问题与下一步（当前）
+
+- `-g` 构建联动：仍未做（原 §10.4），排入下一任务（0111，与本仓库 0005 §10.4 对齐）。
+- `make CROSS=win`：本批已补核通过（并修复 `toolkit.c` 漏含 `process.h` 的 Windows 分支编译错误），P-b 余量段挂账清零。
+- Win7 真 gdb 会话/联调：随 VM 批次。
