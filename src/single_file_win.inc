@@ -127,6 +127,12 @@ static fc_result win_build_run(const fc_document *doc, const char *compiler,
     compile_args[cargc++] = (char *)compiler;
     compile_args[cargc++] = (char *)(doc->language == FC_C ? "-std=c11" : "-std=c++17");
     for (int i = 0; i < nflags; i++) compile_args[cargc++] = tokens[0][i];
+    /* 调试档（0005 §10.4，与 POSIX 分支同步）：-g 后写生效；
+       -O0 仅在用户没有自带任何 -O* 时补。 */
+    if (cfg && cfg->debug) {
+        compile_args[cargc++] = (char *)"-g";
+        if (!fc_flags_have_opt(extra)) compile_args[cargc++] = (char *)"-O0";
+    }
     compile_args[cargc++] = (char *)"-o"; compile_args[cargc++] = exe;
     compile_args[cargc++] = (char *)doc->path;
     for (int i = 0; i < nlibs; i++) compile_args[cargc++] = tokens[1][i];

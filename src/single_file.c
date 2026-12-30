@@ -299,6 +299,17 @@ static int split_into(char *buf, const char *s, char **out, int cap) {
     return n;
 }
 
+int fc_flags_have_opt(const char *flags) {
+    if (!flags) return 0;
+    for (const char *p = flags; *p;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (p[0] == '-' && p[1] == 'O') return 1;
+        while (*p && *p != ' ' && *p != '\t') p++;
+    }
+    return 0;
+}
+
 static fc_result build_run_internal(fc_document *doc, const char *cc, const char *cxx,
                                      const fc_build_config *cfg, fc_execution *out, int do_run,
                                      const volatile int *cancel,
@@ -306,6 +317,7 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
                                      void *user) {
     memset(out, 0, sizeof *out);
     out->compile_exit = out->run_exit = -1;
+    out->debug = cfg && cfg->debug;
     if (!doc->has_path || doc->dirty) return out->result = FC_INVALID;
     if (fc_lang_of(doc->path) != doc->language || !fc_lang_buildable(doc->language))
         return out->result = FC_UNSUPPORTED;
@@ -351,6 +363,12 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     args[argc++] = (char *)compiler;
     args[argc++] = (char *)(doc->language == FC_C ? "-std=c11" : "-std=c++17");
     for (int i = 0; i < nflags; i++) args[argc++] = tokens[0][i];
+    /* 调试档（0005 §10.4）：-g 拼在用户 flags 后保证在场（同名后者生效）；
+       -O0 仅在用户没有自带任何 -O* 时补缺省档。 */
+    if (cfg && cfg->debug) {
+        args[argc++] = (char *)"-g";
+        if (!fc_flags_have_opt(extra)) args[argc++] = (char *)"-O0";
+    }
     args[argc++] = (char *)"-o"; args[argc++] = binary; args[argc++] = (char *)doc->path;
     for (int i = 0; i < nlibs; i++) args[argc++] = tokens[1][i];
     args[argc] = NULL;

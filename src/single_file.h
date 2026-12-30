@@ -36,6 +36,7 @@ typedef struct {
     char build_output[FC_OUTPUT_CAP];
     char run_output[FC_OUTPUT_CAP];
     char build_dir[FC_PATH_CAP];
+    int debug;                /* 血统（0005 §10.4）：1＝构建时启用调试档 */
 } fc_execution;
 
 /* Build/run overrides shared by single-file and project modes. Every field may
@@ -50,7 +51,12 @@ typedef struct {
     const char *run_args;
     const char *run_cwd;
     const char *run_env;
+    int debug;                /* 1＝调试档（0005 §10.4）：追加 -g；用户未给 -O* 时再补 -O0 */
 } fc_build_config;
+
+/* True when the whitespace-separated flag string contains any -O optimization
+   switch — the debug profile only appends -O0 when the user picked none. */
+int fc_flags_have_opt(const char *flags);
 
 const char *fc_template_text(fc_language language);
 /* Editor language key for cui_code_editor: "c", "cpp" or "text". */
