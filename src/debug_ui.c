@@ -29,7 +29,7 @@ enum {
     XS_WAIT_CREATE,   /* 等根 varobj 行出现 */
     XS_BFS_ISSUE,     /* 补发下一层 children */
     XS_BFS_WAIT,
-    XS_SIZE_ISSUE,    /* vector：sizeof(元素) */
+    XS_SIZE_ISSUE,    /* vector/deque：sizeof(元素)；deque 二遍取指针宽 */
     XS_SIZE_WAIT,
     XS_RAW_WAIT,      /* 非容器／CHILDREN 形态：等 dv 的直接子级 */
     XS_ARR_ISSUE,     /* 渲染出伪数组：children(va) */
@@ -38,13 +38,20 @@ enum {
     XS_RB_STAGED = 10,/* 红黑树：摘要已出，等用户点开才走树 */
     XS_RB_INIT_W,     /* 等 &_M_header 求值回执 */
     XS_RB_WALK,       /* 后继算法决策／补发导航命令 */
-    XS_RB_WAIT        /* 等上一条导航命令回执 */
+    XS_RB_WAIT,       /* 等上一条导航命令回执 */
+    XS_HB_STAGED = 14,/* 哈希单链：摘要已出，等用户点开才走链 */
+    XS_HB_INIT_W,     /* 等首节点 _M_nxt 求值回执 */
+    XS_HB_WALK,       /* 挂 [i]／发后继 _M_nxt 求值 */
+    XS_HB_WAIT,       /* 等后继求值回执 */
+    XS_DEQ_STAGED,    /* 分段映射：摘要已出，等用户点开才走块 */
+    XS_DEQ_WALK,      /* 算地址挂 [i]；跨块发 slot 求值 */
+    XS_DEQ_WAIT       /* 等 slot 求值回执 */
 };
 
 #define TASKQ 16
 #define BK_PRE 64
 #define DEADLINE_TICKS 300      /* 约 6s：单任务超时即弃，回落原值 */
-#define RB_DEADLINE_MULT 3      /* 红黑树走树命令多，放宽到 3× */
+#define RB_DEADLINE_MULT 3      /* 走树（红黑树/哈希/分段）命令多，放宽到 3× */
 #define BFS_MAX_CMDS 12          /* 每容器补发 children 上限 */
 #define EAGER_CAP 24             /* 每次停止自动渲染的容器数上限 */
 
@@ -61,7 +68,7 @@ typedef struct {
 /* 与 pool 平行的内部字段（不发布给 UI）。 */
 typedef struct {
     char expr[FC_DBG_CMD_CAP]; /* 建树用的求值表达式（局部名/成员路径/
-                                  红黑树值字段 cast，长度可到命令上限） */
+                                  值字段 cast，长度可到命令上限） */
     char var[FC_DBG_VARO_NAME];  /* 根 varobj 名 "dv<key>"；未建为空 */
     char van[FC_DBG_VARO_NAME];  /* 伪数组 varobj 名 "va<key>" */
     char rbnm[FC_DBG_VARO_NAME]; /* 红黑树当前导航节点 varobj 名 */
@@ -71,16 +78,26 @@ typedef struct {
     int cmdn;             /* 本节点已发的 children 命令数（BFS 预算） */
     int bfs_at;           /* varos 扫描游标 */
     unsigned long long elem_size;
+    unsigned long long ptr_size;
     unsigned long long rbH;    /* 红黑树 header 节点地址 */
     unsigned long long rbcur;  /* 红黑树当前节点地址 */
     unsigned long long rbneed; /* ASCEND 相：上溯起点（已发出的节点） */
     int rbn;               /* 红黑树已发导航命令数 */
     int rbcnt;             /* 红黑树已挂 [i] 节点数 */
+    unsigned long long hbcur;  /* 哈希单链当前节点地址 */
+    int hbcnt;             /* 哈希已挂 [i] 节点数 */
+    int hbn;               /* 哈希已发求值命令数 */
+    unsigned long long dq_base; /* deque：已知块（kcur）的基址 */
+    int dq_i;              /* deque：下一个待挂元素序号 */
+    int dq_kcur;           /* deque：已取到基址的块号（0 走 sf） */
+    int dq_kwant;          /* deque：在途 slot 求值的块号 */
+    int dqn;               /* deque：已发 slot 求值命令数 */
     unsigned loaded : 1;    /* 子级已挂 */
     unsigned listed_root : 1; /* dv 直接子级已列出 */
     unsigned user_open : 1;
-    unsigned rb : 1;        /* 本节点走红黑树链（时限放宽） */
+    unsigned walk : 1;      /* 本节点走链（红黑树/哈希/分段，时限放宽） */
     unsigned rbmode : 1;    /* 0＝ENTER（可下潜/挂值），1＝ASCEND（找后继） */
+    unsigned ptr_pass : 1;  /* sizeof 两遍：deque 第二遍取指针宽 */
 } db_priv;
 
 static pthread_mutex_t dbglk = PTHREAD_MUTEX_INITIALIZER;
@@ -203,18 +220,29 @@ static int varo_descendant_rows(const char *prefix, fc_stl_member *rows,
     return n;
 }
 
-/* 容器类别对应的必需叶子（stl_render 的布局成员名）。 */
-static const char *const *needed_leaves(fc_stl_kind kind) {
-    static const char *vec[] = {"_M_start", "_M_finish", NULL};
-    static const char *str[] = {"_M_p", "_M_string_length", NULL};
-    static const char *cnt[] = {"_M_node_count", NULL};
-    static const char *uptr[] = {"_M_head_ptr", NULL};
-    static const char *sptr[] = {"_M_ptr", NULL};
+/* 容器类别对应的必需叶子（stl_render 的布局成员名）。min＝该尾段
+   需出现的最少行数：deque 的 start/finish 叶子同名，各一份才能算齐。 */
+typedef struct {
+    const char *leaf;
+    int min;
+} db_leaf_req;
+
+static const db_leaf_req *needed_leaves(fc_stl_kind kind) {
+    static const db_leaf_req vec[] = {{"_M_start", 1}, {"_M_finish", 1}, {NULL, 0}};
+    static const db_leaf_req str[] = {{"_M_p", 1}, {"_M_string_length", 1}, {NULL, 0}};
+    static const db_leaf_req cnt[] = {{"_M_node_count", 1}, {NULL, 0}};
+    static const db_leaf_req hsh[] = {{"_M_element_count", 1}, {NULL, 0}};
+    static const db_leaf_req deq[] = {{"_M_cur", 2}, {"_M_node", 2}, {NULL, 0}};
+    static const db_leaf_req uptr[] = {{"_M_head_ptr", 1}, {NULL, 0}};
+    static const db_leaf_req sptr[] = {{"_M_ptr", 1}, {NULL, 0}};
     switch (kind) {
         case FC_STL_VECTOR: return vec;
         case FC_STL_STRING: return str;
         case FC_STL_MAP:
         case FC_STL_SET: return cnt;
+        case FC_STL_UMAP:
+        case FC_STL_USET: return hsh;
+        case FC_STL_DEQUE: return deq;
         case FC_STL_UNIQUE_PTR: return uptr;
         case FC_STL_SHARED_PTR: return sptr;
         default: return NULL;
@@ -222,23 +250,26 @@ static const char *const *needed_leaves(fc_stl_kind kind) {
 }
 
 static int leaves_present(const char *var, fc_stl_kind kind) {
-    const char *const *leaves = needed_leaves(kind);
+    const db_leaf_req *leaves = needed_leaves(kind);
     if (!leaves) return 1; /* pair：无必需叶子，raw 子级即 first/second */
-    for (int i = 0; leaves[i]; i++) {
-        char full[FC_DBG_VARO_NAME];
-        snprintf(full, sizeof full, "%s.%s", var, leaves[i]);
-        if (varo_find(full)) continue;
-        /* libstdc++ 嵌套层级不定（_M_impl._M_start 等）：扫后代尾段 */
-        size_t fl = strlen(leaves[i]);
+    size_t vl = strlen(var);
+    for (int i = 0; leaves[i].leaf; i++) {
+        size_t fl = strlen(leaves[i].leaf);
         int found = 0;
-        for (int k = 0; k < sess.st.varo_count; k++) {
+        for (int k = 0; k < sess.st.varo_count && found < leaves[i].min; k++) {
             const char *nm = sess.st.varos[k].name;
             size_t nl = strlen(nm);
-            if (nl > fl + 1 && nm[nl - fl - 1] == '.' &&
-                !strcmp(nm + (nl - fl), leaves[i]) &&
-                !strncmp(nm, var, strlen(var))) { found = 1; break; }
+            if (strncmp(nm, var, vl) || nm[vl] != '.' ||
+                nl < vl + fl + 1)
+                continue;
+            /* 直接子级（var.leaf）或任意深后代（尾段 .leaf）都算；
+               nm[vl]=='.' 已排除 "dv1" 误吃 "dv12…" 行的跨界计数 */
+            if ((nl == vl + fl + 1 && !strcmp(nm + vl + 1, leaves[i].leaf)) ||
+                (nl > vl + fl + 1 && nm[nl - fl - 1] == '.' &&
+                 !strcmp(nm + (nl - fl), leaves[i].leaf)))
+                found++;
         }
-        if (!found) return 0;
+        if (found < leaves[i].min) return 0;
     }
     return 1;
 }
@@ -348,10 +379,107 @@ static int rb_row_u64(const char *nm, const char *leaf,
     return 1;
 }
 
-static void rb_finish(int idx) {
+/* 收尾（三条走链共用）：已挂节点保留，未挂到的不补。 */
+static void walk_finish(int idx) {
     db_priv *pp = &priv[idx];
     pp->loaded = 1;
     pp->stage = XS_DONE;
+}
+
+/* ---------- 哈希单链（P-b 余段：unordered 家族） ---------- */
+
+static void hb_begin(int idx) {
+    db_priv *pp = &priv[idx];
+    char q[FC_DBG_CMD_CAP];
+    fc_stl_hb_first_expr(pp->var, q, sizeof q);
+    unsigned long w = snap_done();
+    if (fc_debug_eval(&sess, q) == FC_OK) {
+        cur.wait = w;
+        pp->walk = 1;
+        pp->stage = XS_HB_INIT_W;
+    } else
+        pp->stage = -1;
+}
+
+/* 一拍一命令：挂完当前节点再发后继 _M_nxt 求值；不预取整链。
+   链断（0／超预算／表达式超限）即停，保留已挂节点与摘要。 */
+static void hb_walk_step(int idx) {
+    db_priv *pp = &priv[idx];
+    for (int guard = 0; guard < FC_STL_WALK_MAX_NODES * 2 + 16; guard++) {
+        if (pp->hbcnt >= pp->view.count || !pp->hbcur) {
+            walk_finish(idx);
+            return;
+        }
+        char exp[FC_DBG_CMD_CAP];
+        char lab[16];
+        if (!fc_stl_hb_value_expr(pp->view.expr, pp->hbcur, exp, sizeof exp))
+            { walk_finish(idx); return; }
+        snprintf(lab, sizeof lab, "[%d]", pp->hbcnt);
+        int c = pool_add(idx, lab, pp->view.expr, "{...}", 1);
+        if (c < 0) { walk_finish(idx); return; }
+        snprintf(priv[c].expr, sizeof priv[c].expr, "%s", exp);
+        pp->hbcnt++;
+        if (pp->hbcnt >= pp->view.count ||
+            pp->hbn >= pp->view.count * 2 + 12) {
+            walk_finish(idx);
+            return;
+        }
+        char q[FC_DBG_CMD_CAP];
+        fc_stl_hb_next_expr(pp->hbcur, q, sizeof q);
+        unsigned long w = snap_done();
+        if (fc_debug_eval(&sess, q) == FC_OK) {
+            pp->hbn++;
+            cur.wait = w;
+            pp->stage = XS_HB_WAIT;
+        } else
+            pp->stage = -1;
+        return;
+    }
+    walk_finish(idx); /* 防链异常死循环 */
+}
+
+/* ---------- deque 分段映射（P-b 余段） ---------- */
+
+/* 一拍一命令：块内元素地址可算直接挂（零命令）；跨块发一次 slot
+   求值取块基址。已知块基址只缓存最近一块（走表按块序前进）。 */
+static void deq_walk_step(int idx) {
+    db_priv *pp = &priv[idx];
+    for (int guard = 0; guard < FC_STL_MAX_EXPAND + 16; guard++) {
+        if (pp->dq_i >= pp->view.count) { walk_finish(idx); return; }
+        long long g = (long long)pp->view.deq_off0 + pp->dq_i;
+        int k = (int)(g / pp->view.deq_e);
+        int w = (int)(g % pp->view.deq_e);
+        unsigned long long base;
+        if (k == 0)
+            base = pp->view.deq_sf;
+        else if (k == pp->dq_kcur)
+            base = pp->dq_base;
+        else {
+            if (pp->dqn >= pp->view.count + 8) { walk_finish(idx); return; }
+            char q[FC_DBG_CMD_CAP];
+            fc_stl_deq_slot_expr(pp->view.deq_sn, k, q, sizeof q);
+            unsigned long w2 = snap_done();
+            if (fc_debug_eval(&sess, q) == FC_OK) {
+                pp->dqn++;
+                pp->dq_kwant = k;
+                cur.wait = w2;
+                pp->stage = XS_DEQ_WAIT;
+            } else
+                pp->stage = -1;
+            return;
+        }
+        unsigned long long addr = base + (unsigned long long)w * pp->elem_size;
+        char exp[FC_DBG_CMD_CAP];
+        char lab[16];
+        if (!fc_stl_deq_value_expr(pp->view.expr, addr, exp, sizeof exp))
+            { walk_finish(idx); return; }
+        snprintf(lab, sizeof lab, "[%d]", pp->dq_i);
+        int c = pool_add(idx, lab, pp->view.expr, "{...}", 1);
+        if (c < 0) { walk_finish(idx); return; }
+        snprintf(priv[c].expr, sizeof priv[c].expr, "%s", exp);
+        pp->dq_i++;
+    }
+    walk_finish(idx); /* 防异常死循环 */
 }
 
 /* 挂一个中序 [i] 节点，值表达式留给懒建；失败返回 0（截断收尾）。 */
@@ -376,7 +504,7 @@ static void rb_begin(int idx) {
     unsigned long w = snap_done();
     if (fc_debug_eval(&sess, q) == FC_OK) {
         cur.wait = w;
-        pp->rb = 1;
+        pp->walk = 1;
         pp->rbmode = 0;
         pp->stage = XS_RB_INIT_W;
     } else
@@ -388,9 +516,9 @@ static void rb_begin(int idx) {
 static void rb_walk_step(int idx) {
     db_priv *pp = &priv[idx];
     int key = pool[idx].key;
-    for (int guard = 0; guard < FC_STL_RB_MAX_NODES * 4 + 16; guard++) {
+    for (int guard = 0; guard < FC_STL_WALK_MAX_NODES * 4 + 16; guard++) {
         if (pp->rbcnt >= pp->view.count ||
-            pp->rbn >= pp->view.count * 2 + 12) { rb_finish(idx); return; }
+            pp->rbn >= pp->view.count * 2 + 12) { walk_finish(idx); return; }
         rb_name(key, pp->rbcur, pp->rbnm, sizeof pp->rbnm);
         char fl[FC_DBG_VARO_NAME];
         snprintf(fl, sizeof fl, "%s._M_left", pp->rbnm);
@@ -422,8 +550,8 @@ static void rb_walk_step(int idx) {
         if (!pp->rbmode) { /* ENTER：左子树可能未出，先下潜再挂 */
             if (!rb_row_u64(pp->rbnm, "_M_left", &v)) { pp->stage = -1; return; }
             if (v && v != pp->rbH) { pp->rbcur = v; continue; }
-            if (!rb_attach(idx)) { rb_finish(idx); return; }
-            if (pp->rbcnt >= pp->view.count) { rb_finish(idx); return; }
+            if (!rb_attach(idx)) { walk_finish(idx); return; }
+            if (pp->rbcnt >= pp->view.count) { walk_finish(idx); return; }
             if (!rb_row_u64(pp->rbnm, "_M_right", &v)) { pp->stage = -1; return; }
             if (v && v != pp->rbH) { pp->rbcur = v; continue; }
             pp->rbmode = 1;
@@ -437,7 +565,7 @@ static void rb_walk_step(int idx) {
         rb_name(key, x, xn, sizeof xn);
         unsigned long long px;
         if (!rb_row_u64(xn, "_M_parent", &px)) { pp->stage = -1; return; }
-        if (!px || px == pp->rbH) { rb_finish(idx); return; }
+        if (!px || px == pp->rbH) { walk_finish(idx); return; }
         char pn[FC_DBG_VARO_NAME];
         rb_name(key, px, pn, sizeof pn);
         char pf[FC_DBG_VARO_NAME];
@@ -449,13 +577,13 @@ static void rb_walk_step(int idx) {
         if (!rb_row_u64(pn, "_M_right", &v)) { pp->stage = -1; return; }
         if (v == x) { pp->rbneed = px; continue; } /* 继续上溯 */
         pp->rbcur = px; /* 后继＝px，其左子树已尽，直接挂 */
-        if (!rb_attach(idx)) { rb_finish(idx); return; }
-        if (pp->rbcnt >= pp->view.count) { rb_finish(idx); return; }
+        if (!rb_attach(idx)) { walk_finish(idx); return; }
+        if (pp->rbcnt >= pp->view.count) { walk_finish(idx); return; }
         if (!rb_row_u64(pn, "_M_right", &v)) { pp->stage = -1; return; }
         if (v && v != pp->rbH) { pp->rbcur = v; pp->rbmode = 0; continue; }
         pp->rbneed = px; /* 无右子树：接着上溯 */
     }
-    rb_finish(idx); /* 防链异常死循环 */
+    walk_finish(idx); /* 防链异常死循环 */
 }
 
 /* 渲染＋挂子级（XS_ARR_ISSUE 前的汇合点）。 */
@@ -466,7 +594,8 @@ static void expand_render(int idx) {
     fc_stl_member rows[48];
     int n = varo_descendant_rows(pp->var, rows, 48);
     fc_stl_view view;
-    if (fc_stl_render(root->type, rows, n, pp->elem_size, &view) != FC_OK ||
+    if (fc_stl_render(root->type, rows, n, pp->elem_size, pp->ptr_size,
+                      &view) != FC_OK ||
         !view.ok) {
         pp->view_valid = 0;
         /* 渲染失败：回落 raw 子级（仍可能有可展开成员） */
@@ -479,11 +608,27 @@ static void expand_render(int idx) {
     }
     pp->view = view;
     pp->view_valid = 1;
-    if (view.expand == FC_STL_RB_WALK) {
+    if (view.expand == FC_STL_RB_WALK || view.expand == FC_STL_HB_WALK ||
+        view.expand == FC_STL_DEQ_WALK) {
         snprintf(pool[idx].value, sizeof pool[idx].value, "%s", view.summary);
         if (view.count <= 0) { pp->loaded = 1; pp->stage = XS_DONE; return; }
-        if (!pp->user_open) { pp->stage = XS_RB_STAGED; return; }
-        rb_begin(idx); /* 用户点开：先求 header 地址 */
+        if (view.expand == FC_STL_DEQ_WALK) {
+            /* 分段映射走块参数在入库时就从 view 抄好（view 会被复用） */
+            pp->dq_i = 0;
+            pp->dq_kcur = 0;
+        }
+        if (!pp->user_open) {
+            pp->stage = view.expand == FC_STL_RB_WALK    ? XS_RB_STAGED
+                        : view.expand == FC_STL_HB_WALK  ? XS_HB_STAGED
+                                                         : XS_DEQ_STAGED;
+            return;
+        }
+        if (view.expand == FC_STL_RB_WALK) rb_begin(idx);
+        else if (view.expand == FC_STL_HB_WALK) hb_begin(idx);
+        else {
+            pp->walk = 1; /* 分段映射无前置求值：直接进走块 */
+            pp->stage = XS_DEQ_WALK;
+        }
         return;
     }
     if (view.expand == FC_STL_ARRAY_EXPR && view.expr[0]) {
@@ -531,6 +676,16 @@ static void expand_step(void) {
             fc_stl_kind kind = fc_stl_classify(root->type, e1, sizeof e1, e2,
                                                 sizeof e2);
             if (kind == FC_STL_NONE) {
+                /* 标量（走链挂出的 [i] 元素之类）：var-create 回执已带
+                   真实值，直接回填收尾，无须再列子级；聚合仍走 raw 子级。 */
+                if (strcmp(root->value, "{...}")) {
+                    snprintf(pool[idx].value, sizeof pool[idx].value, "%s",
+                             root->value);
+                    pool[idx].expandable = 0;
+                    pp->loaded = 1;
+                    pp->stage = XS_DONE;
+                    break;
+                }
                 unsigned long w = snap_done();
                 if (fc_debug_var_children(&sess, pp->var) == FC_OK) {
                     cur.wait = w;
@@ -560,8 +715,10 @@ static void expand_step(void) {
                                                       ce2, sizeof ce2)
                                     : FC_STL_NONE;
             if (leaves_present(pp->var, kind)) {
-                if (kind == FC_STL_VECTOR) pp->stage = XS_SIZE_ISSUE;
-                else expand_render(idx);
+                if (kind == FC_STL_VECTOR || kind == FC_STL_DEQUE)
+                    pp->stage = XS_SIZE_ISSUE;
+                else
+                    expand_render(idx);
                 break;
             }
             /* 找下一条未列出的可展开后代：numchild>0（-1 未知也试） */
@@ -587,27 +744,47 @@ static void expand_step(void) {
             pp->stage = XS_BFS_ISSUE;
             break;
         case XS_SIZE_ISSUE: {
-            char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
-            const fc_debug_varobj *root = varo_find(pp->var);
-            fc_stl_classify(root ? root->type : "", e1, sizeof e1, e2,
-                            sizeof e2);
             char q[FC_DBG_CMD_CAP];
-            snprintf(q, sizeof q, "sizeof(%s)", e1);
+            if (pp->ptr_pass) /* deque 第二遍：指针宽度（slot 距离换算） */
+                snprintf(q, sizeof q, "sizeof(void *)");
+            else {
+                char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
+                const fc_debug_varobj *root = varo_find(pp->var);
+                fc_stl_classify(root ? root->type : "", e1, sizeof e1, e2,
+                                sizeof e2);
+                snprintf(q, sizeof q, "sizeof(%s)", e1);
+            }
             unsigned long w = snap_done();
             if (fc_debug_eval(&sess, q) == FC_OK) {
                 cur.wait = w;
                 pp->stage = XS_SIZE_WAIT;
             } else {
-                pp->elem_size = 0;
+                if (!pp->ptr_pass) pp->elem_size = 0;
+                pp->ptr_size = 0;
                 expand_render(idx);
             }
             break;
         }
         case XS_SIZE_WAIT:
             if (!got) break;
-            pp->elem_size = sess.st.eval_state == 2 ?
-                strtoull(sess.st.eval_value, NULL, 0) : 0;
-            expand_render(idx);
+            if (!pp->ptr_pass) {
+                pp->elem_size = sess.st.eval_state == 2 ?
+                    strtoull(sess.st.eval_value, NULL, 0) : 0;
+                char e1[FC_STL_TYPE_ARG], e2[FC_STL_TYPE_ARG];
+                const fc_debug_varobj *root = varo_find(pp->var);
+                fc_stl_kind k = fc_stl_classify(root ? root->type : "",
+                                                e1, sizeof e1, e2, sizeof e2);
+                if (k == FC_STL_DEQUE) { /* 还差一遍指针宽度 */
+                    pp->ptr_pass = 1;
+                    pp->stage = XS_SIZE_ISSUE;
+                    break;
+                }
+                expand_render(idx);
+            } else {
+                pp->ptr_size = sess.st.eval_state == 2 ?
+                    strtoull(sess.st.eval_value, NULL, 0) : 0;
+                expand_render(idx);
+            }
             break;
         case XS_ARR_ISSUE:
             if (!got) break;
@@ -654,6 +831,53 @@ static void expand_step(void) {
         case XS_RB_WALK:
             rb_walk_step(idx);
             break;
+        case XS_HB_STAGED:
+            if (pp->user_open) hb_begin(idx);
+            else cur_active = 0;
+            break;
+        case XS_HB_INIT_W: {
+            if (!got) break;
+            if (sess.st.eval_state != 2) { pp->stage = -1; break; }
+            char *e;
+            pp->hbcur = strtoull(sess.st.eval_value, &e, 0);
+            if (pp->hbcur == ULLONG_MAX) { pp->stage = -1; break; }
+            if (!pp->hbcur) { walk_finish(idx); break; } /* 首节点空：摘要保底 */
+            pp->stage = XS_HB_WALK;
+            break;
+        }
+        case XS_HB_WAIT: {
+            if (!got) break;
+            if (sess.st.eval_state != 2) { pp->stage = -1; break; }
+            char *e;
+            pp->hbcur = strtoull(sess.st.eval_value, &e, 0);
+            if (pp->hbcur == ULLONG_MAX) { pp->stage = -1; break; }
+            pp->stage = XS_HB_WALK;
+            break;
+        }
+        case XS_HB_WALK:
+            hb_walk_step(idx);
+            break;
+        case XS_DEQ_STAGED:
+            if (pp->user_open) {
+                pp->walk = 1;
+                pp->stage = XS_DEQ_WALK;
+            } else
+                cur_active = 0;
+            break;
+        case XS_DEQ_WAIT: {
+            if (!got) break;
+            if (sess.st.eval_state != 2) { pp->stage = -1; break; }
+            char *e;
+            pp->dq_base = strtoull(sess.st.eval_value, &e, 0);
+            if (pp->dq_base == ULLONG_MAX) { pp->stage = -1; break; }
+            if (!pp->dq_base) { walk_finish(idx); break; } /* 块基址空：截断保底 */
+            pp->dq_kcur = pp->dq_kwant;
+            pp->stage = XS_DEQ_WALK;
+            break;
+        }
+        case XS_DEQ_WALK:
+            deq_walk_step(idx);
+            break;
         default:
             cur_active = 0;
             return;
@@ -698,7 +922,7 @@ static void task_step(void) {
     int dl = DEADLINE_TICKS;
     if (cur.kind == TASK_EXPAND) {
         int idx = pool_find(cur.key);
-        if (idx >= 0 && priv[idx].rb) dl = DEADLINE_TICKS * RB_DEADLINE_MULT;
+        if (idx >= 0 && priv[idx].walk) dl = DEADLINE_TICKS * RB_DEADLINE_MULT;
     }
     if (cur.ticks > dl) {
         if (cur.kind == TASK_EXPAND) {
@@ -780,7 +1004,8 @@ static void publish(void) {
         if (priv[i].user_open && pool[i].first >= 0) t->flags |= CUI_TREE_OPEN;
         if (pool[i].expandable) t->flags |= CUI_TREE_HAS_CHILDREN;
         if (pool[i].expandable && !priv[i].loaded && priv[i].stage > 0 &&
-            priv[i].stage != XS_RB_STAGED)
+            priv[i].stage != XS_RB_STAGED && priv[i].stage != XS_HB_STAGED &&
+            priv[i].stage != XS_DEQ_STAGED)
             t->flags |= CUI_TREE_LOADING;
     }
     const char *msg = NULL;
