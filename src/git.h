@@ -59,10 +59,6 @@ fc_result fc_git_unstage_path(const char *git, const char *dir, const char *path
                               char *output, size_t cap);
 fc_result fc_git_unstage_all(const char *git, const char *dir, char *output, size_t cap);
 
-/* git commit -m msg */
-fc_result fc_git_commit(const char *git, const char *dir, const char *msg,
-                         char *output, size_t cap);
-
 /* git diff (unstaged) for a file; empty path = all unstaged. */
 fc_result fc_git_diff(const char *git, const char *dir, const char *path,
                       char *out, size_t cap);
@@ -74,12 +70,6 @@ fc_result fc_git_diff_cached(const char *git, const char *dir,
 /* git diff --cached -- path (staged diff of one file). */
 fc_result fc_git_diff_staged(const char *git, const char *dir, const char *path,
                              char *out, size_t cap);
-
-/* git push */
-fc_result fc_git_push(const char *git, const char *dir, char *output, size_t cap);
-
-/* git pull */
-fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap);
 
 /* Background clone: runs `git clone --progress -- url dir` on a worker thread
    (dir must not exist) so the UI can poll live progress. Opaque job. */
@@ -102,6 +92,40 @@ void fc_git_clone_cancel(fc_git_clone_job *job);
 /* Release the job. When the clone is still running the job frees itself once
    the worker finishes; the clone itself is NOT aborted. */
 void fc_git_clone_free(fc_git_clone_job *job);
+
+/* ---- 0113（Git 异步化）：commit/push/pull 在工作线程执行，UI 轮询 ---- */
+
+typedef enum {
+    FC_GIT_OP_COMMIT = 0,   /* git commit -m <msg> */
+    FC_GIT_OP_PUSH,         /* git push --progress */
+    FC_GIT_OP_PULL,         /* git pull --progress */
+} fc_git_op_kind;
+
+typedef struct fc_git_op_job fc_git_op_job;
+
+/* Returns NULL when the job could not start. dir is the repository root the
+   git command runs in; msg is required for FC_GIT_OP_COMMIT and ignored
+   otherwise. */
+fc_git_op_job *fc_git_op_start(const char *git, const char *dir, fc_git_op_kind kind,
+                               const char *msg);
+
+/* Reads job state: 0 running, 1 succeeded, 2 failed, 3 cancelled. percent is
+   the latest git progress (0..100, only meaningful for push/pull), phase the
+   stage label ("Writing objects", ...). exit_code receives the process exit
+   code; output receives the \r-compact final output — both only once the job
+   reached a terminal state. err receives the one-line failure summary when
+   done==2. */
+int fc_git_op_poll(fc_git_op_job *job, int *percent, char *phase, size_t phase_cap,
+                   int *exit_code, char *output, size_t out_cap,
+                   char *err, size_t err_cap);
+
+/* Ask a running job to abort: the worker kills git; the job reports done==3.
+   No-op once the job finished. */
+void fc_git_op_cancel(fc_git_op_job *job);
+
+/* Release the job; same deferred-free contract as the clone job (a running
+   job is NOT aborted). */
+void fc_git_op_free(fc_git_op_job *job);
 
 /* Cheap branch label for a folder: reads <dir>/.git/HEAD directly (no process).
    Returns 1 with the branch name, or a short hash for detached HEAD; 0 when the

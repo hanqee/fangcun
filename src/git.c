@@ -227,12 +227,6 @@ fc_result fc_git_unstage_all(const char *git, const char *dir, char *output, siz
     return run_git(git, argv, dir, output, cap, 10000);
 }
 
-fc_result fc_git_commit(const char *git, const char *dir, const char *msg,
-                        char *output, size_t cap) {
-    char *argv[] = { (char *)git, (char *)"commit", (char *)"-m", (char *)msg, NULL };
-    return run_git(git, argv, dir, output, cap, 10000);
-}
-
 fc_result fc_git_diff(const char *git, const char *dir, const char *path,
                       char *out, size_t cap) {
     if (path && *path) {
@@ -254,16 +248,6 @@ fc_result fc_git_diff_staged(const char *git, const char *dir, const char *path,
     char *argv[] = { (char *)git, (char *)"diff", (char *)"--cached",
                      (char *)"--", (char *)path, NULL };
     return run_git(git, argv, dir, out, cap, 10000);
-}
-
-fc_result fc_git_push(const char *git, const char *dir, char *output, size_t cap) {
-    char *argv[] = { (char *)git, (char *)"push", NULL };
-    return run_git(git, argv, dir, output, cap, 30000);
-}
-
-fc_result fc_git_pull(const char *git, const char *dir, char *output, size_t cap) {
-    char *argv[] = { (char *)git, (char *)"pull", NULL };
-    return run_git(git, argv, dir, output, cap, 30000);
 }
 
 #define FC_CLONE_TIMEOUT_MS 900000
@@ -444,6 +428,174 @@ void fc_git_clone_cancel(fc_git_clone_job *j) {
 }
 
 void fc_git_clone_free(fc_git_clone_job *j) {
+    if (!j) return;
+    if (j->done) free(j);
+    else j->orphaned = 1;
+}
+
+/* ---- 0113（Git 异步化）：commit/push/pull 后台作业 ---- */
+
+struct fc_git_op_job {
+    char git[FC_PATH_CAP];
+    char dir[FC_PATH_CAP];         /* 仓库根；worker 以此为 cwd */
+    int kind;                      /* fc_git_op_kind */
+    char msg[FC_GIT_MSG_MAX];      /* 仅 COMMIT：提交说明快照 */
+    char phase[128];
+    char output[FC_OUTPUT_CAP];    /* 滚动输出窗口（丢头留尾，错误在末行） */
+    char err[512];
+    size_t out_len;
+    volatile int percent;
+    volatile int cancel;
+    volatile int done;             /* 0 running, 1 ok, 2 failed, 3 cancelled */
+    volatile int code;             /* 进程退出码，终态前有效（取消时为 -1） */
+    volatile int orphaned;
+};
+
+/* 与 clone 相同的滚动窗口思路，但不限定 "Phase:" 前缀：取窗口内最后一个
+   "…NN%"，阶段名＝该行数字段之前的整段文字（"Writing objects:" 去
+   尾部冒号截断）。commit 输出里可能带 %% 字样的普通文本，不解析。 */
+static void op_on_chunk(const char *data, size_t len, void *user) {
+    fc_git_op_job *j = user;
+    size_t cap = sizeof j->output - 1;
+    if (len > cap) { data += len - cap; len = cap; }
+    if (j->out_len + len > cap) {
+        size_t drop = j->out_len + len - cap;
+        memmove(j->output, j->output + drop, j->out_len - drop);
+        j->out_len -= drop;
+    }
+    memcpy(j->output + j->out_len, data, len);
+    j->out_len += len;
+    j->output[j->out_len] = 0;
+    if (j->kind == FC_GIT_OP_COMMIT) return;
+    const char *end = j->output + j->out_len;
+    const char *start = j->output, *pct = NULL, *pct_line = NULL;
+    for (const char *p = j->output; p < end; p++) {
+        if (*p == '\r' || *p == '\n') { start = p + 1; continue; }
+        if (*p == '%') { pct = p; pct_line = start; }
+    }
+    if (!pct) return;
+    const char *q = pct;
+    while (q > pct_line && q[-1] == ' ') q--;
+    const char *digits = q;
+    while (digits > pct_line && digits[-1] >= '0' && digits[-1] <= '9') digits--;
+    if (digits == q) return;
+    int value = 0;
+    for (const char *d = digits; d < q; d++) value = value * 10 + (*d - '0');
+    if (value > 100) return;
+    j->percent = value;
+    size_t n = (size_t)(digits - pct_line);
+    while (n && (pct_line[n - 1] == ' ' || pct_line[n - 1] == ':')) n--;
+    if (n >= sizeof j->phase) n = sizeof j->phase - 1;
+    memcpy(j->phase, pct_line, n);
+    j->phase[n] = 0;
+}
+
+/* git 用 \r 原地重写进度行；压缩＝每行只保留最后一个 \r 之后的段，
+   与终端上最终留下的画面一致。 */
+static void op_compact(char *s) {
+    if (!s) return;
+    char *read = s, *write = s;
+    while (*read) {
+        char *line_end = read;
+        while (*line_end && *line_end != '\n') line_end++;
+        char *keep = read;
+        for (char *p = read; p < line_end; p++)
+            if (*p == '\r') keep = p + 1;
+        size_t keep_len = (size_t)(line_end - keep);
+        memmove(write, keep, keep_len);
+        write += keep_len;
+        if (*line_end) *write++ = '\n';
+        read = line_end + (*line_end ? 1 : 0);
+    }
+    *write = 0;
+}
+
+static void *op_thread(void *arg) {
+    fc_git_op_job *j = arg;
+    const char *opname = j->kind == FC_GIT_OP_PUSH ? "push"
+                        : j->kind == FC_GIT_OP_PULL ? "pull" : "commit";
+    char *argv[8];
+    int n = 0;
+    argv[n++] = j->git;
+    argv[n++] = (char *)opname;
+    if (j->kind == FC_GIT_OP_COMMIT) {
+        argv[n++] = (char *)"-m";
+        argv[n++] = j->msg;
+    } else {
+        argv[n++] = (char *)"--progress";
+    }
+    argv[n] = NULL;
+    int timeout_ms = j->kind == FC_GIT_OP_COMMIT ? 10000 : 30000;
+    char sink[2048]; /* run_live 必须有落点；真实展示走 on_chunk 的滚动窗口 */
+    int code = -1, missing = 0;
+    FC_LOGI("git", "%s start dir=%s", opname, j->dir);
+    fc_result r = fc_process_run_live(j->git, argv, j->dir, NULL, sink, sizeof sink,
+                                      timeout_ms, &code, &missing, &j->cancel,
+                                      op_on_chunk, j);
+    j->code = code;
+    if (r == FC_CANCELLED) {
+        j->done = 3;
+        FC_LOGI("git", "%s cancelled", opname);
+    } else {
+        op_compact(j->output);
+        if (missing) snprintf(j->output, sizeof j->output, "%s", sink);
+        int ok = (r == FC_OK && !missing && code == 0);
+        if (!ok) {
+            if (r == FC_TIMED_OUT) snprintf(j->err, sizeof j->err, "git %s timed out", opname);
+            else {
+                const char *last = "";
+                for (const char *s = j->output; *s;) {
+                    size_t ln = strcspn(s, "\n");
+                    if (ln && *s != '\r') last = s;
+                    s += ln + (s[ln] ? 1 : 0);
+                }
+                snprintf(j->err, sizeof j->err, "%.*s", (int)strcspn(last, "\r\n"), last);
+                if (!j->err[0]) snprintf(j->err, sizeof j->err, "git %s failed", opname);
+            }
+            FC_LOGE("git", "%s failed err=%s", opname, j->err);
+        } else {
+            FC_LOGI("git", "%s done", opname);
+        }
+        j->done = ok ? 1 : 2;
+    }
+    if (j->orphaned) free(j);
+    return NULL;
+}
+
+fc_git_op_job *fc_git_op_start(const char *git, const char *dir, fc_git_op_kind kind,
+                               const char *msg) {
+    if (!git || !git[0] || !dir || !dir[0]) return NULL;
+    if (kind == FC_GIT_OP_COMMIT && (!msg || !msg[0])) return NULL;
+    fc_git_op_job *j = calloc(1, sizeof *j);
+    if (!j) return NULL;
+    snprintf(j->git, sizeof j->git, "%s", git);
+    snprintf(j->dir, sizeof j->dir, "%s", dir);
+    j->kind = (int)kind;
+    if (kind == FC_GIT_OP_COMMIT) snprintf(j->msg, sizeof j->msg, "%s", msg);
+    pthread_t th;
+    if (pthread_create(&th, NULL, op_thread, j) != 0) { free(j); return NULL; }
+    pthread_detach(th);
+    return j;
+}
+
+int fc_git_op_poll(fc_git_op_job *j, int *percent, char *phase, size_t phase_cap,
+                   int *exit_code, char *output, size_t out_cap,
+                   char *err, size_t err_cap) {
+    if (percent) *percent = j->percent;
+    if (phase && phase_cap) snprintf(phase, phase_cap, "%s", j->phase);
+    if (j->done) {
+        if (exit_code) *exit_code = j->code;
+        if (output && out_cap) snprintf(output, out_cap, "%s", j->output);
+    }
+    if (j->done == 2 && err && err_cap) snprintf(err, err_cap, "%s", j->err);
+    return j->done;
+}
+
+void fc_git_op_cancel(fc_git_op_job *j) {
+    if (j && !j->done) j->cancel = 1;
+}
+
+void fc_git_op_free(fc_git_op_job *j) {
     if (!j) return;
     if (j->done) free(j);
     else j->orphaned = 1;
