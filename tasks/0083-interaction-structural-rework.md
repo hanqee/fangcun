@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：S1、S2、S3、S4 已完成（2026-12-30）；S5–S6 待开工（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
+状态：S1、S2、S3、S4、S6 已完成（2026-12-30）；S5 待用户决策（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
 
 ## 决策记录
 
@@ -124,11 +124,22 @@
 - 判定不收编并留痕：工具链页 `C:\mingw64` 占位（路径示例，非文案）、keymap 名 `"Windows"/"macOS"/"Linux"`（专有名）、`✓/✗` 符号（无语言属性图形字符）。
 - 新增 `tests/agent_switch_test.c`：真实 `fc_agent_start` 会话＋两轮 `pick_model` 点击，断言弹确认、取消零改动、确认后销毁＋清块＋切模型、无会话直落。选择器点击对残留弹层态做了最靠下同名节点匹配与开合重试（确认弹窗打断收起动画所致）。
 
+### S6 3.5 离线降级保存＋收尾回归（2026-12-30 完成）
+
+- 3.5 降级保存链路：`app_dlg` 新增 `model_check_failed`；`fc_agent_check_poll` 失败分支在填错误文案同时置位（仅非取消失败），成功分支与降级路径统一走新抽出的 `model_form_commit(a, unverified)`——写草稿、收起表单、复位失败态。表单行在"未通过校验且有失败态、校验未在跑"时出 `UI_MODEL_SAVE_IGNORE`（"忽略校验仍保存"）按钮，点击＝`model_form_commit(&state, true)`。
+- unverified 持久化：`fc_model` 补 `bool unverified`（`ui_settings.h` 此前无 bool 用法，补 `<stdbool.h>`）；保存端仅 true 落键（旧文件天然无键＝false 回落，前向兼容）；加载端 `cJSON_IsTrue` 读取。列表行对 `unverified` 模型渲染 `UI_MODEL_UNVERIFIED`（"未验证"）红色徽标（`cui_text_ex` CUI_COLOR_DANGER 12pt）。
+- 失败态复位点：`open_options()`、模型"编辑"/"添加"入口、表单"取消"、新一轮校验启动共四处，防跨表单残留。
+- 3.7 收口：`UI_AGENT_KEY_HINT` 值改（键允许变更，非插键）——补"共用电脑上同机其他账户仍可读取，建议只用临时或低权限密钥"风险提示；en 同步。
+- 收尾回归：zh/en 硬编码扫描——`cui_text/button/label/muted` 与 `.placeholder/.tooltip/.title/.description` 全量 grep，main.c 无裸文案字面量；其余命中为注释、语言自称（i18n.c "简体中文"）、品牌串（"方寸C/C++"/"Fangcun C/C++"，AGENTS.md 定名）、模板内容（single_file.c markdown）、gitignore 注释（workspace_state.c），及 S4 已留痕不收录的技术示例占位（路径示例、gcc/cmake、编译参数、"200000"）——无新增违规。
+- 0004 门禁④对照：全量套件绿另记；8 动作菜单/快捷键双路径抽测已随 S3 留痕；S6 改动全部落在选项窗模型页内部（表单＋列表行），不触菜单与布局拖拽，拖拽分屏基线不受本批影响。
+- 0006 M3 出口勾账（如实）：0083 验收除 S5 外全绿；S5（kit 选项页并入＋就绪探测哨兵）待用户决策未开工，故 **M3 出口未达**——退化门禁（删 `edition.json`＋`compilers/` 对照轻量版基线）依赖 S5 实施，本批不勾。`fc_edition_probe` 与 kit gdb 位已在库层存在（M2 R0/R3 产物），仅未接选项页。
+- 新增 `tests/model_degrade_test.c`：无头点击注入走完整链路——摆失败态→点降级钮（草稿带位/表单收起/失败态复位）→列表徽标渲染→应用提交（prefs 带位）→落盘重载保真→旧式无键文件回落 false→校验通过路径 `unverified=false`。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
-| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1 设置草稿管线、S2 两阶段生命周期已落地；S3–S6 待开工 |
+| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1–S4、S6 已落地（各见专属行）；S5 待用户决策 |
 | src/shortcuts.h | 删 `FC_ACTION_TOGGLE_WELCOME` 枚举项 | 已验证（无键表持久化，索引不残留） |
 | src/i18n_keys.inl / i18n_en.c | 删 `UI_WELCOME_PAGE` 键（zh 随 inl 同源） | 已验证（i18n_test 双表一致性） |
 | src/ui_settings.c/.h | `ui_validate_settings()` 预检提为公开 API | 已验证（ui_settings_test 断言） |
@@ -147,6 +158,10 @@
 | src/main.c | S4：面板默认收起、模型切换确认流＋`agent_switch_apply` 漏清修复、三处硬编码收编 | 已验证（套件＋截图） |
 | src/i18n_keys.inl / i18n_en.c | S4：追加 `UI_AGENT_MODE_CHAT/AGENT`、`UI_CHECK_START_FAILED`、`UI_AGENT_SWITCH_MSG` | 已验证（i18n_test） |
 | tests/agent_switch_test.c | S4 切换确认回归 | 绿 |
+| src/main.c | S6：`model_check_failed` 失败态、`model_form_commit()` 统一提交、降级钮、列表"未验证"徽标、四处复位点 | 已验证（套件＋无头点击） |
+| src/ui_settings.h / ui_settings.c | S6：`fc_model.unverified` 字段＋序列化（仅 true 落键）＋`<stdbool.h>` | 已验证（落盘重载与旧文件回落断言） |
+| src/i18n_keys.inl / i18n_en.c | S6：追加 `UI_MODEL_SAVE_IGNORE`/`UI_MODEL_UNVERIFIED`；改值 `UI_AGENT_KEY_HINT`（3.7 风险提示） | 已验证（i18n_test） |
+| tests/model_degrade_test.c | S6 降级保存全链路回归 | 绿 |
 
 ## 验证结果
 
@@ -179,10 +194,17 @@
 | S4 已存展开态工作区重开恢复（覆盖逻辑） | 本仓库带 `agentPanel=true` 存档重开截图 | 通过 | 首张 `/tmp/fc_s4_default.png` 覆盖前形态：面板恢复展开 |
 | Windows 7/10/11 S4 各项 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
 | S4 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-30，含新增 agent_switch_test） | 通过 | **29 过 0 失败** |
+| S6 降级保存全链路（点钮→草稿带位→徽标→应用落盘→重载保真→旧文件回落→通过路径不带位） | macOS 无头：`model_degrade_test` 真实鼠标点击注入＋断言 | 通过 | 套件 PASS |
+| S6 断网真实场景 | macOS 未模拟真实断网（以检查失败态直接置位代替） | 未验证 | 待有网损环境补 |
+| S6 降级保存 UI 实机截图 | 失败态需真实校验计时，截图钩子无法稳定摆拍；文案与徽标由无头文本断言覆盖 | 未执行（受阻） | 无头断言替代留痕 |
+| S6 zh/en 硬编码扫描 | 全 `src/*.c` 界面控件与窗口属性字面量 grep 核类 | 通过 | 结论见 S6 实施记录（无新增违规） |
+| S6 0004 门禁④对照 | 套件＋S3 双路径 8 项留痕＋改动面核对（仅选项窗模型页） | 通过 | 见 S6 实施记录 |
+| Windows 7/10/11 S6 各项 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
+| S6 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-30，含新增 model_degrade_test；单实例脱离会话运行） | 通过 | **30 过 0 失败** |
 
 ## 遗留问题与下一步
 
-- S1、S2、S3、S4 已落地；下一步按 S5 开工；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
+- S1、S2、S3、S4、S6 已落地；**S5（0005 R1 kit 选项页并入）待用户决策**，故 0006 M3 出口（0083 全绿＋退化门禁）未勾账；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
 - S2 手工闭环中"新建向导/克隆对话框在欢迎窗内点完进主窗"路径由无头测试覆盖接线、实机点击未逐项复验（版式冻结项除外）；发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
 - S3 已知边界：菜单项无 tooltip，最近项目以全路径行呈现；"另存为"因功能边界不做；编辑器撤销/重做禁用态取上一帧快照，首帧菜单若被立即点击可能偏差一帧（与右键菜单既有行为一致）。
 - S3 的 `screencapture` 系统级截图在本机锁屏期间不可用，实机复验以应用内 `CUI_SCREENSHOT` 为准；中文界面菜单截图待屏幕可用时补。
