@@ -1,6 +1,6 @@
 # 任务：设置窗口 IDEA 化与圆角可调
 
-状态：进行中（R1/R2/S1/S2 已完成并验证，S3 待开工）
+状态：已完成（R1/R2/S1/S2/S3 全部落地并验证；Windows 实机对照不在本机范围）
 
 ## 目标、范围与验收条件
 
@@ -22,6 +22,8 @@
 
 - S2：选项对话框视觉标定落码——配色表按 IDEA New UI 目视基准（暗色：面板 #45494A、边框 #5C5F60、正文 #DFE1E5、次级 #A9ACB0、弱化 #86888B、导航选中 #4C5052、悬停按 FOREGROUND α0.05 显式重算、强调色保留；浅色：面板 #FFFFFF、边框 #D3D5D9、次级 #565A5F、弱化 #6E7176、选中 #DAE3F3、强调 #4276E8、正文保留），实现为 options_palette/options_palette_restore 一对助手，在 draw_options_dialog 帧入口覆写 8 个主题 token 与 nav_h、帧尾还原，零 CUI 改动；HOVER 因主题构建期固化不随 FOREGROUND 覆写联动，暗色下显式重算。度量：对话框宽 680→1000（persistent），导航列 150→240，行高 nav_h=28×font_scale，内容列宽随 240 列重算。英文 UI_EDITOR_EOL 由 "File Encoding and Line Endings" 改 "Encoding and Line Endings"（220px 下仍省略，240px＋更名后零省略；中文"文件编码与换行"不变）。窗口高度维持内容自适应，未钉 720。
 
+- S3：树顶搜索框页面级过滤落码——导航列顶部新增 `opt-search` 输入（占位"搜索设置项"/"Search settings"，i18n 双语新键），查询串 `dlg.opt_search` 为瞬时态、open_options 复位不跨会话保留。`opt_nav_match`：查询对导航文案做 ASCII 大小写不敏感子串匹配（非 ASCII 按 UTF-8 字节等值），空查询恒过；顶层行未命中即隐藏；编辑器分组在任一字页命中时强制显形并只列命中子行，搜索态下分组行点击不再切换展开态。冒烟钩子新增 `FC_SMOKE_SEARCH` 环境变量预置查询。dialog_layout_test 增过滤显隐探针（空查询全树、"git" 单行命中、标签前缀命中子行三断言段；计数限导航列并排除标题栏同名节点）；options_draft_test 增第 10 组（重开复位、空查询恒过、大小写不敏感、未命中拒绝、前缀只命中该页）。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
@@ -29,10 +31,10 @@
 | `docs/decisions/0007-settings-window-idea-style.md` | 结构与圆角方案定案 | 已生成 |
 | `src/ui_settings.h` | radius 三字段声明 | 已验证 |
 | `src/ui_settings.c` | 默认值、JSON v4 读写、校验 | 已验证 |
-| `src/main.c` | apply_radius 挂点、外观页圆角节、选项窗实时预览、冒烟钩子走正式入口；R2：`fc_r_panel` 助手与五处组件半径挂主题、`welcome_palette` 卡片圆角改随设置；S1：两级导航树、面包屑＋前进后退历史、编辑器页拆 2/6/7、高级页收编 dev_mode/log_level；S2：`options_palette`/`options_palette_restore` 帧内配色覆写、窗宽 1000、导航列 240、行高 28×scale | 已验证 |
-| `tests/dialog_layout_test.c` | S1：选项页遍历扩至九页（kind −1..−9） | 已验证 |
-| `tests/options_draft_test.c` | S1：第 9 组导航历史与高级页草稿断言 | 已验证 |
-| `src/i18n_keys.inl` / `src/i18n_en.c` | 圆角节 6 个文案键；S1 追加 4 键并把 UI_GIT_PAGE 改 "Git"；S2 英文 UI_EDITOR_EOL 更名 "Encoding and Line Endings" | 已验证 |
+| `src/main.c` | apply_radius 挂点、外观页圆角节、选项窗实时预览、冒烟钩子走正式入口；R2：`fc_r_panel` 助手与五处组件半径挂主题、`welcome_palette` 卡片圆角改随设置；S1：两级导航树、面包屑＋前进后退历史、编辑器页拆 2/6/7、高级页收编 dev_mode/log_level；S2：`options_palette`/`options_palette_restore` 帧内配色覆写、窗宽 1000、导航列 240、行高 28×scale；S3：树顶搜索框与 `opt_nav_match` 页面级过滤、`FC_SMOKE_SEARCH` 冒烟钩子 | 已验证 |
+| `tests/dialog_layout_test.c` | S1：选项页遍历扩至九页（kind −1..−9）；S3：树顶搜索过滤显隐探针 | 已验证 |
+| `tests/options_draft_test.c` | S1：第 9 组导航历史与高级页草稿断言；S3：第 10 组搜索复位与匹配语义断言 | 已验证 |
+| `src/i18n_keys.inl` / `src/i18n_en.c` | 圆角节 6 个文案键；S1 追加 4 键并把 UI_GIT_PAGE 改 "Git"；S2 英文 UI_EDITOR_EOL 更名 "Encoding and Line Endings"；S3 追加 UI_OPT_SEARCH | 已验证 |
 | `tests/ui_settings_test.c` | 往返/越界/旧版本回落断言 | 已验证 |
 | `tests/options_draft_test.c` | 圆角生效链断言（第 7 组）＋R2 派生宏断言（第 8 组） | 已验证 |
 | `third_party/cui/cui.c` | R2 补丁：`CUI__R_ITEM` 比例下限；导航滑动高亮改读 `CUI__R_ITEM`；栅格四角负值钳位 | 已验证 |
@@ -57,6 +59,10 @@
 | S2 配色/度量双主题目视复核 | CUI_SCREENSHOT 冒烟（临时 HOME；暗色 o0/o1/o6，浅色 o0/o1，均截毕还原 /tmp/fc_s2_cfg.bak） | 通过 | /tmp/fc_s2_dark0.png、/tmp/fc_s2_dark1.png、/tmp/fc_s2_dark6.png、/tmp/fc_s2_light0.png、/tmp/fc_s2_light1.png：暗色 #45494A 面板/#4C5052 选中/#DFE1E5 正文分层与 IDEA 暗色基准一致；浅色白底/#DAE3F3 选中/#4276E8 强调徽标一致；1000px 宽、240px 导航列、28px 行高落地 |
 | S2 英文导航省略号消除 | 同法英文 o7 | 通过 | /tmp/fc_s2_en7b.png："Encoding and Line Endings" 全显无省略（改前 220px＋旧名截作 "File Encoding and Line…"） |
 | S2 全量回归 | macOS 本机 `zsh .temp/run_tests2.sh`（含 dialog_layout_test 九页×四窗档×两缩放与 options_draft_test 全部断言） | 通过 | 2026-12-30 本机 pass=30 fail=0（/tmp/fc_s2_tests.log） |
+| S3 搜索过滤显隐 | 无头帧测试：dialog_layout_test 过滤探针（空查询全树、"git" 仅 Git 行且编辑器分组隐藏、标签前缀命中子行且分组强制显形） | 通过 | tests/dialog_layout_test.c |
+| S3 搜索复位与匹配语义 | 无头帧测试：options_draft_test 第 10 组（重开复位、空查询恒过、大小写不敏感、未命中拒绝、前缀只命中该页） | 通过 | tests/options_draft_test.c |
+| S3 全量回归 | macOS 本机 `zsh .temp/run_tests2.sh` | 通过 | 2026-12-30 本机 pass=30 fail=0（/tmp/fc_s3_tests.log） |
+| S3 搜索态观感 | CUI_SCREENSHOT 冒烟（临时 HOME；中文暗色 o0＋FC_SMOKE_SEARCH=字体/git，截毕还原 /tmp/fc_s3_cfg.bak） | 通过 | /tmp/fc_s3_zh_font.png（编辑器分组联动显形＋仅字体子行）、/tmp/fc_s3_zh_git.png（仅 Git 行）；面包屑与当前页内容不受过滤影响 |
 | Windows 7/10/11 | 无对应环境 | 未测试 | — |
 
 顺带修复：冒烟钩子 `FC_SMOKE_PAGE=o` 原直接置 open 标志绕过 `open_options`，草稿为零值内存；已改走正式入口。
@@ -67,12 +73,13 @@
 - 2026-12-30 R2 三组提交落本地：`4bfe398` fix(cui) 派生下限比例化与负半径钳位（含 README 欠账补记）；`9924121` feat(ui) 方寸侧组件半径挂主题；`1247ba7` docs(tasks) R2 收口。
 
 - 2026-12-30 S1 三组提交落本地：`3341f79` feat(i18n) 四文案键与 Git 更名；`d37c44d` feat(options) 两级导航树与面包屑历史；`9ffa075` test(options) 九页布局与历史断言；台账收口 `7bf5597` docs(tasks)。
-- 2026-12-30 S2 两组提交落本地：`074d83f` feat(options) 配色表与度量标定（含英文 EOL 更名）；docs 收口（0007 阶段表＋本台账）随后一笔。
+- 2026-12-30 S2 两组提交落本地：`074d83f` feat(options) 配色表与度量标定（含英文 EOL 更名）；`81bea7d` docs(tasks) 0007 阶段表＋本台账收口。
+- 2026-12-30 S3 三组提交落本地：`10f4889` feat(options) 树顶搜索框与页面级过滤；`1c1792b` test(options) 过滤探针与匹配断言；docs 收口（0007 阶段表勾 S3＋本台账）随后一笔。S2/S3 及本笔 docs 均未推送远端（待用户指示）。
 - 2026-12-30 三端推送（用户明确指示）：R1/R2 六笔已随早前批次推齐（远端基线 `86cce3e`）；本次快进 `86cce3e..7bf5597`（S1 四笔）逐端完成——origin（GitHub）`86cce3e..7bf5597 main -> main`；gitee 同区间；gitcode 同区间且 `Git Hooks Checking [PASSED]`。推后 `git ls-remote <remote> refs/heads/main` 逐端核对，三端指针均为 `7bf5597`，与本地一致，同步完成。
 
 ## 遗留问题与下一步
 
-- S3 未开工。
+- 五刀全部完成；后续仅余 Windows 7/10/11 实机对照（无环境，未测试口径不变）。
 - 配色值取自用户提供的 IDEA 本机截图目视取色＋JetBrains New UI 公开基准，非像素级取数（截图原件不在本机可读位置）；如后续在 Windows 实机对照有偏差，微调 options_palette 常量即可。
 - 选项窗高度仍随内容自适应，未钉死 0007 提及的 ~720；宽度已定 1000。若实机需要固定高度再议。
 - 搜索框设置项级直达、IDEA 齿轮"每项快捷设置"入口：明确不做，见 0007 备选理由。
