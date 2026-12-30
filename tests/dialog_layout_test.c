@@ -189,8 +189,6 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         state.dlg.open[FC_DIALOG_OPTIONS] = true;
         /* 0105 S1：kind −1..−9 对应页号 0..8。 */
         state.dlg.options_page = -1 - kind;
-        if (state.dlg.options_page == 2 || state.dlg.options_page == 6 ||
-            state.dlg.options_page == 7) state.dlg.editor_expanded = true;
         /* 0083 S5：带清单的工具链页也要过同一套布局约束。 */
         if (kind == -2 && g_edition_on) fill_edition_cache(1, 0, -1);
     }
@@ -355,7 +353,10 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
             }
         }
     }
-    if (require_no_clip && clip_excess > 0) {
+    /* 0108：编辑器三子页合并为单页后内容有意变长，最大窗下也允许滚动
+       （滚动区与页脚约束仍由上方各段把关）；其余页仍须一屏放下。 */
+    int opt_page = kind < 0 ? -1 - kind : -1;
+    if (require_no_clip && opt_page != 2 && clip_excess > 0) {
         printf("kind=%d zoom=%d window %.0fx%.0f: %.0fpt of dialog body clipped "
                "though the window could hold it\n", kind, zoom, vw, vh, clip_excess);
         interactive_bad++;
@@ -416,13 +417,14 @@ static int search_filter_probe(void) {
     if (nav_count(ui, fc_text(UI_GIT_PAGE), nav_xmax) != 1) bad |= 4;
     if (nav_count(ui, fc_text(UI_TOOLCHAIN_PAGE), nav_xmax)) bad |= 8;
     if (nav_count(ui, fc_text(UI_EDITOR_PAGE), nav_xmax)) bad |= 16;
-    /* 3) 查询＝编辑器·常规标签前缀：分组行强制显形，仅命中子行可见 */
+    /* 3) 0108：查询＝旧子页键"常规"前缀：编辑器行因旧键命中显形，
+          扁平导航下无子行，"常规""字体"均不得作为导航行出现 */
     char q[8];
     snprintf(q, sizeof q, "%.3s", fc_text(UI_EDITOR_GENERAL));
     strcpy(state.dlg.opt_search, q);
     probe_frames(ui, 4);
     if (nav_count(ui, fc_text(UI_EDITOR_PAGE), nav_xmax) != 1) bad |= 32;
-    if (nav_count(ui, fc_text(UI_EDITOR_GENERAL), nav_xmax) != 1) bad |= 64;
+    if (nav_count(ui, fc_text(UI_EDITOR_GENERAL), nav_xmax)) bad |= 64;
     if (nav_count(ui, fc_text(UI_SECTION_FONT), nav_xmax)) bad |= 128;
     cui_destroy(ui);
     return bad;
@@ -443,7 +445,7 @@ int main(void) {
             }
     for (int w = 0; w < 4; w++)
         for (int zoom = 0; zoom <= 5; zoom += 5)
-            for (int page = 0; page < 9; page++) {
+            for (int page = 0; page < 7; page++) {
                 int bad = run_page(-1 - page, zoom, windows[w][0], windows[w][1],
                                    w == 0 && zoom == 0);
                 if (bad) printf("options page %d zoom %d window %dx%d: %d problem(s)\n",

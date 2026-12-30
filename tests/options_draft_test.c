@@ -162,16 +162,15 @@ int main(int argc, char **argv) {
     cui_theme_get(ui)->radius_panel = 6.0f;
     assert(CUI__R_ITEM(ui) == CUI_MAX(6.0f * 0.43f, 0.0f));
 
-    /* 9) 0105 S1 导航历史管线 */
+    /* 9) 0108 导航历史管线（扁平七页：0 外观 1 工具链 2 编辑器 3 运行 4 模型 5 Git 6 高级） */
     open_options(&state);
     assert(state.dlg.options_page == 0);
     assert(state.dlg.opt_hist_n == 1 && state.dlg.opt_hist_pos == 0);
-    assert(state.dlg.editor_expanded == false);
     options_goto(&state, 1);
     options_goto(&state, 1);                          /* 同页重复：零追加 */
     assert(state.dlg.opt_hist_n == 2 && state.dlg.options_page == 1);
-    options_goto(&state, 6);                          /* 编辑器子页联动展开 */
-    assert(state.dlg.editor_expanded == true && state.dlg.options_page == 6);
+    options_goto(&state, 2);                          /* 编辑器合并页 */
+    assert(state.dlg.options_page == 2);
     options_step(&state, -1);
     assert(state.dlg.options_page == 1 && state.dlg.opt_hist_pos == 1);
     options_step(&state, -1);
@@ -180,9 +179,9 @@ int main(int argc, char **argv) {
     assert(state.dlg.opt_hist_pos == 0);
     options_step(&state, 1);
     assert(state.dlg.options_page == 1 && state.dlg.opt_hist_n == 3); /* 前进不生新史 */
-    options_goto(&state, 8);                          /* 新导航截断前进分支 */
+    options_goto(&state, 6);                          /* 新导航截断前进分支（高级页） */
     assert(state.dlg.opt_hist_n == 3 && state.dlg.opt_hist_pos == 2);
-    assert(state.dlg.options_page == 8);
+    assert(state.dlg.options_page == 6);
     /* 高级页草稿：dev_mode/log_level 经"应用"回写 prefs 并触发 log_apply，
        "取消"零回写（日志配置真源是 prefs，log_apply 以 prefs 为准）。 */
     state.agent.agent = NULL;

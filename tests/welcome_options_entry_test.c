@@ -103,6 +103,25 @@ int main(int argc, char **argv) {
     ui_settings disk;
     assert(ui_load_settings(cfg, &disk) && disk.theme == UI_THEME_LIGHT);
 
+    /* 1b) 0108：导航树扁平——编辑器无子行；点进去后正文合并呈现，面包屑单级 */
+    cui_rect ed, sub;
+    assert(item_rect(T(&state, UI_EDITOR_PAGE), &ed));
+    assert(!rect_for_text(T(&state, UI_EDITOR_GENERAL), &sub));   /* 无"常规"子行 */
+    assert(!rect_for_text(T(&state, UI_SECTION_FONT), &sub));     /* 无"字体"子行 */
+    assert(!rect_for_text(T(&state, UI_EDITOR_EOL), &sub));      /* 无"编码换行"子行 */
+    click_rect(ed);
+    for (int i = 0; i < 5; i++) frame();
+    assert(state.dlg.options_page == 2);
+    assert(rect_for_text(T(&state, UI_SECTION_FONT), &sub));       /* 字体小节并入正文 */
+    assert(rect_for_text(T(&state, UI_TAB_WIDTH_LABEL), &sub));   /* Tab 宽度仍在 */
+    assert(rect_for_text(T(&state, UI_UTF8_LABEL), &sub));        /* 默认编码仍在 */
+    {
+        int n = 0;
+        for (int i = 0; i < ui->node_count; i++)
+            if (ui->nodes[i].text && !strcmp(ui->nodes[i].text, T(&state, UI_EDITOR_PAGE))) n++;
+        assert(n == 2);                                           /* 导航行＋面包屑，无"› 子页"级联 */
+    }
+
     /* 3) 页脚"确定"：提交成功即关窗 */
     assert(item_rect(T(&state, UI_COMPILER_OK), &ok));
     click_rect(ok);
