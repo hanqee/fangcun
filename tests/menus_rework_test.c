@@ -239,6 +239,69 @@ int main(void) {
     assert(two.y < one.y);
 
     close_menus();
-    puts("PASS: menubar rework headless regression");
+
+    /* J. 0114：最近打开子菜单的键盘导航——键高亮停留触发展开（与鼠标 dwell
+       同阈值）、Enter 定向到子层（父层先 take 挡住触发行、子层块内 post 回放）、
+       Esc 收子层而父菜单保持、帧戳灭跨开的残留高亮。 */
+    {
+        snprintf(state.prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", "/kbd/one");
+        snprintf(state.prefs.preferences.recent_folders[1], FC_PATH_CAP, "%s", "/kbd/two");
+        state.prefs.preferences.recent_count = 2;
+        open_menu(T(&state, UI_FILE));
+
+        /* J1 键高亮移到触发行：DOWN 循环直至键 dwell 自动展开子层——
+           命中触发行后 2 帧开层并 prime 首项，slot 随即为子层首条（清空）
+           占据，不能再用触发行标签做命中判定。 */
+        for (int i = 0; i < 24 && !cui_kbd_highlighted(ui, T(&state, UI_CLEAR_RECENT)); i++) {
+            cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+            frame();
+            cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+            frame();
+        }
+        assert(cui_kbd_highlighted(ui, T(&state, UI_CLEAR_RECENT)));
+
+        /* J2 dwell：高亮停留数帧后子层展开，路径出现在触发行右侧 */
+        for (int i = 0; i < 4 && !rect_for_text("/kbd/one", &one); i++) frame();
+        assert(rect_for_text("/kbd/one", &one));
+        assert(rect_for_text(T(&state, UI_CLEAR_RECENT), &clear));
+        assert(one.x > cut.x + cut.w);
+
+        /* J3 Enter 定向：命中的应是子层首条（清空打开记录）——recent 归零即证
+           走了子层路径（父层触发行吃 Enter 只会关整菜单、recent 不动） */
+        cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+        frame();
+        cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+        for (int i = 0; i < 20 && rect_for_text(T(&state, UI_NEW), &gone); i++) frame();
+        assert(state.prefs.preferences.recent_count == 0);
+        assert(!rect_for_text(T(&state, UI_NEW), &gone));
+
+        /* J4 Esc 收子层：子层条目消失而父菜单体仍在 */
+        snprintf(state.prefs.preferences.recent_folders[0], FC_PATH_CAP, "%s", "/kbd/esc");
+        state.prefs.preferences.recent_count = 1;
+        open_menu(T(&state, UI_FILE));
+        for (int i = 0; i < 24 && !cui_kbd_highlighted(ui, T(&state, UI_CLEAR_RECENT)); i++) {
+            cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+            frame();
+            cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+            frame();
+        }
+        for (int i = 0; i < 4 && !rect_for_text("/kbd/esc", &one); i++) frame();
+        assert(rect_for_text("/kbd/esc", &one));
+        cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+        frame();
+        cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+        for (int i = 0; i < 20 && rect_for_text("/kbd/esc", &one); i++) frame();
+        assert(!rect_for_text("/kbd/esc", &one));
+        assert(rect_for_text(T(&state, UI_NEW), &copy));
+        close_menus();
+
+        /* J5 帧戳防残留：键高亮记录在菜单关闭后成为陈值，重开不得因此展开 */
+        open_menu(T(&state, UI_FILE));
+        for (int i = 0; i < 6; i++) frame();
+        assert(!rect_for_text("/kbd/esc", &one));
+        close_menus();
+    }
+
+    puts("PASS: menubar rework headless regression (recent submenu opens and drives from the keyboard; Enter routes to the submenu layer while Esc keeps the parent menu)");
     return 0;
 }
