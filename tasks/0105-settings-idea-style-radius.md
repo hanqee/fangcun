@@ -58,10 +58,11 @@
 
 ## 提交记录
 
-- 2026-12-30 R1 三组提交落本地（未推送远端）：`4980b64` feat(ui_settings) 圆角字段与 JSON v4；`4785b0c` feat(options) 生效链与外观页圆角节；`3413fd2` docs(tasks) 0007 决策与 0105 台账。
-- 2026-12-30 R2 三组提交落本地（未推送远端）：`4bfe398` fix(cui) 派生下限比例化与负半径钳位（含 README 欠账补记）；`9924121` feat(ui) 方寸侧组件半径挂主题；`1247ba7` docs(tasks) R2 收口。
+- 2026-12-30 R1 三组提交落本地：`4980b64` feat(ui_settings) 圆角字段与 JSON v4；`4785b0c` feat(options) 生效链与外观页圆角节；`3413fd2` docs(tasks) 0007 决策与 0105 台账。
+- 2026-12-30 R2 三组提交落本地：`4bfe398` fix(cui) 派生下限比例化与负半径钳位（含 README 欠账补记）；`9924121` feat(ui) 方寸侧组件半径挂主题；`1247ba7` docs(tasks) R2 收口。
 
-- 2026-12-30 S1 三组提交落本地（未推送远端）：`3341f79` feat(i18n) 四文案键与 Git 更名；`d37c44d` feat(options) 两级导航树与面包屑历史；`9ffa075` test(options) 九页布局与历史断言；台账收口随后 docs 提交。
+- 2026-12-30 S1 三组提交落本地：`3341f79` feat(i18n) 四文案键与 Git 更名；`d37c44d` feat(options) 两级导航树与面包屑历史；`9ffa075` test(options) 九页布局与历史断言；台账收口 `7bf5597` docs(tasks)。
+- 2026-12-30 三端推送（用户明确指示）：R1/R2 六笔已随早前批次推齐（远端基线 `86cce3e`）；本次快进 `86cce3e..7bf5597`（S1 四笔）逐端完成——origin（GitHub）`86cce3e..7bf5597 main -> main`；gitee 同区间；gitcode 同区间且 `Git Hooks Checking [PASSED]`。推后 `git ls-remote <remote> refs/heads/main` 逐端核对，三端指针均为 `7bf5597`，与本地一致，同步完成。
 
 ## 遗留问题与下一步
 
