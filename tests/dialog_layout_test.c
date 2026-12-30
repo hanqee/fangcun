@@ -261,6 +261,36 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
         if (n->text && !strcmp(n->text, confirm)) { confirm_bottom = n->rect.y + n->rect.h; footer_ok |= 2; }
         if (kind < 0 && n->text && !strcmp(n->text, apply)) { apply_bottom = n->rect.y + n->rect.h; footer_ok |= 4; }
     }
+    /* 0109：选项窗两条不变量——① 标题栏 X 已移除，面板头部带（标题行，
+       panel 顶 60px 内）不得再有关闭字形节点；② 滚动列右缘 12px 命中区
+       保留带（pad_right 14）内不得伸入任何交互控件，滚动条不覆盖元素。 */
+    if (kind < 0 && panel >= 0) {
+        const char *x_glyph = "\xee\x86\xb2";   /* CUI_ICON_X */
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            int p = n->parent, in_panel = 0;
+            while (p >= 0) {
+                if (p == panel) { in_panel = 1; break; }
+                p = ui->nodes[p].parent;
+            }
+            if (in_panel && n->text && !strcmp(n->text, x_glyph) &&
+                n->rect.y < ui->nodes[panel].rect.y + 60.0f) {
+                printf("kind=%d zoom=%d window %.0fx%.0f: close glyph still in options header\n",
+                       kind, zoom, vw, vh);
+                interactive_bad++;
+            }
+            if (!(n->flags & CUI_NF_INTERACTIVE)) continue;
+            int in = 0;
+            for (p = n->parent; p >= 0; p = ui->nodes[p].parent)
+                if (p == scroll_col) { in = 1; break; }
+            if (in && n->rect.x + n->rect.w >
+                ui->nodes[scroll_col].rect.x + ui->nodes[scroll_col].rect.w - 12.0f) {
+                printf("kind=%d zoom=%d window %.0fx%.0f: control %u enters scrollbar keep-out band\n",
+                       kind, zoom, vw, vh, n->id);
+                interactive_bad++;
+            }
+        }
+    }
     /* A vertical scroll area cannot fix horizontal overflow: its own bounds
        and un-clipped controls must remain within the actual dialog panel. */
     if (panel >= 0) {

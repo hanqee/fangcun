@@ -5550,7 +5550,7 @@ static void draw_options_dialog(cui_ctx *ui) {
             float opt_size_save[1];
             options_palette(ui, opt_pal_save, opt_size_save);
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.dlg.open[FC_DIALOG_OPTIONS],
-                       .width = 1000, .persistent = true) {
+                       .width = 1000, .persistent = true, .no_close_button = true) {
                 /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
                    (max_height) 才限高滚动，页脚常驻滚动区外。上限 = 视口−48
                    (CUI 面板钳制线) − 170×字号（实测标题+页脚+内边距≈154–157pt，
@@ -5558,9 +5558,11 @@ static void draw_options_dialog(cui_ctx *ui) {
                 float scale = cui_theme_get(ui)->font_scale;
                 float page_height = cui_viewport_size(ui).y - 48 - 170 * scale;
                 if (page_height < 160 * scale) page_height = 160 * scale;
-                float detail_width = fminf(1000.0f, cui_viewport_size(ui).x - 32) - 48 - 240 - 12;
+                /* 0109：选项窗不带标题栏 X（页脚取消/确定承担关闭）；
+                   滚动列右侧留 14px 保留带，滚动条画在带内不覆盖控件 */
+                float detail_width = fminf(1000.0f, cui_viewport_size(ui).x - 32) - 48 - 240 - 12 - 14;
                 cui_column(ui, .id = "options-scroll", .width = CUI_FILL, .max_height = page_height,
-                           .scroll_y = true, .clip = true) {
+                           .scroll_y = true, .clip = true, .pad_right = 14) {
                 cui_row(ui, .id = "options-body", .gap = 12, .width = CUI_FILL,
                         .align = CUI_ALIGN_START) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(240)) {
