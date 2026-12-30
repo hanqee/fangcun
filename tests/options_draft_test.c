@@ -4,7 +4,8 @@
    3) 模型未变更＝不触发 Agent 重建（哨兵指针原样保留）；
    4) 校验失败＝提示且不回写；
    5) 模型真实变更且会话在跑＝应用被重建确认挂起；无会话＝直接提交；
-   6) 确定＝提交成功才关窗。
+   6) 确定＝提交成功才关窗；
+   7) 圆角草稿经"应用"覆写全局主题半径，"取消"零触碰。
    编译（macOS，先 make 出对象；自带 CUI_NO_APP 打桩，故不得链 build/cui.o）：
    见 .temp/run_tests2.sh 的 NO_CUI 分支。
    运行：build/t_options_draft_test <临时目录> */
@@ -129,6 +130,23 @@ int main(int argc, char **argv) {
     assert(!state.dlg.open[FC_DIALOG_OPTIONS]);
     assert(ui_load_settings(cfg, &disk) && disk.model_count == 1);
     assert(disk.default_model == 0);
+
+    /* 7) 0105 R1 圆角生效链：应用＝草稿半径覆写全局主题并落盘；取消＝零触碰 */
+    open_options(&state);
+    state.dlg.draft.radius_control = 2;
+    state.dlg.draft.radius_panel = 3;
+    state.dlg.draft.radius_surface = 4;
+    options_apply(&state, ui, true);
+    assert(state.prefs.preferences.radius_control == 2);
+    assert(ui_load_settings(cfg, &disk) && disk.radius_surface == 4);
+    assert(cui_theme_get(ui)->radius_control == 2.0f &&
+           cui_theme_get(ui)->radius_panel == 3.0f &&
+           cui_theme_get(ui)->radius_surface == 4.0f);
+    open_options(&state);
+    state.dlg.draft.radius_control = 9;
+    options_cancel(&state);
+    assert(cui_theme_get(ui)->radius_control == 2.0f);
+    assert(state.prefs.preferences.radius_control == 2);
 
     puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes");
     cui_destroy(ui);

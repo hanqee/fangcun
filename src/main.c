@@ -275,6 +275,15 @@ static void apply_text_scale(app_state *a, cui_ctx *ui) {
     cui_theme_get(ui)->font_scale = text_scale(a);
 }
 
+/* 0105 R1：圆角三档直接覆写主题字段，CUI 每帧从主题取值，下一帧全局生效。
+   cui_set_theme 会重置主题，切主题后必须重放本函数。 */
+static void apply_radius(cui_ctx *ui, const ui_settings *s) {
+    cui_theme *t = cui_theme_get(ui);
+    t->radius_control = (float)s->radius_control;
+    t->radius_panel = (float)s->radius_panel;
+    t->radius_surface = (float)s->radius_surface;
+}
+
 static void set_text_zoom(app_state *a, cui_ctx *ui, int step) {
     if (step < -3) step = -3;
     if (step > 11) step = 11;
@@ -399,6 +408,7 @@ static void set_theme(app_state *a, cui_app *app, cui_ctx *ui, ui_theme theme) {
     a->prefs.preferences.theme = theme;
     apply_theme(app, ui, theme);
     apply_text_scale(a, ui);
+    apply_radius(ui, &a->prefs.preferences);
 }
 
 static void change_theme(app_state *a, cui_app *app, cui_ctx *ui, ui_theme theme) {
@@ -5293,11 +5303,15 @@ static void options_commit(app_state *a, cui_ctx *ui, bool close_after) {
     bool models_changed = d->model_count != p->model_count ||
                           d->default_model != p->default_model ||
                           memcmp(d->models, p->models, sizeof d->models) != 0;
+    bool radius_changed = d->radius_control != p->radius_control ||
+                          d->radius_panel != p->radius_panel ||
+                          d->radius_surface != p->radius_surface;
     if (lang_changed)
         set_language(a, d->lang_code[0] ? fc_bundle_find(d->lang_code) : NULL);
     if (theme_changed) set_theme(a, app, ui, d->theme);
     if (zoom_changed) set_text_zoom(a, ui, d->text_zoom);
     *p = *d;
+    if (radius_changed) apply_radius(ui, p);
     if (font_changed) fc_editor_font_apply(ui, p->font_family);
     if (wrap_changed) a->ui.wrap_view = -1;   /* 设置重新压过视图开关 */
     if (kit_changed) rescan_toolchains(a);
@@ -5355,6 +5369,12 @@ static void draw_options_dialog(cui_ctx *ui) {
             cmake_items[cmake_count++] = T(&state, UI_SUITE_MANUAL);
             if (state.dlg.dialog_cmake_choice < 0) state.dlg.dialog_cmake_choice = cmake_count - 1;
             if (state.dlg.dialog_cmake_choice >= cmake_count) state.dlg.dialog_cmake_choice = cmake_count - 1;
+            /* 0105 R1：圆角实时预览——选项窗本帧内用草稿值覆写主题三档半径，
+               块尾按 prefs 重放；其余草稿项仍按"应用/确定"才生效。 */
+            cui_theme *opt_th = cui_theme_get(ui);
+            opt_th->radius_control = (float)state.dlg.draft.radius_control;
+            opt_th->radius_panel = (float)state.dlg.draft.radius_panel;
+            opt_th->radius_surface = (float)state.dlg.draft.radius_surface;
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.dlg.open[FC_DIALOG_OPTIONS],
                        .width = 680, .persistent = true) {
                 /* 正文高度跟随内容：能放下就不滚动、不裁剪，只有窗口真放不下
@@ -5436,6 +5456,41 @@ static void draw_options_dialog(cui_ctx *ui) {
                             if (cui_step_slider(ui, T(&state, UI_DEFAULT_TEXT_SIZE),
                                                 &state.dlg.draft.text_zoom, -3, 11,
                                                 .labels = zoom_labels) & CUI_WELL_CHANGED) {}
+                            /* 0105 R1：边框圆角三档滑条。草稿值经帧内主题覆写
+                               实时预览（见选项窗块首），"应用/确定"才落全局。
+                               plain 无框行＋节题右侧快捷钮，控制页高不触发滚动。 */
+                            cui_row(ui, .id = "opt-radius-head", .width = CUI_FILL,
+                                    .align = CUI_ALIGN_CENTER) {
+                                cui_text_ex(ui, T(&state, UI_SECTION_RADIUS),
+                                            &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                .size = 13.0f });
+                                cui_spacer(ui);
+                                cui_push_id(ui, "radius-square");
+                                if (cui_button(ui, T(&state, UI_RADIUS_SQUARE),
+                                               .size = CUI_SIZE_SM)) {
+                                    state.dlg.draft.radius_control = 0;
+                                    state.dlg.draft.radius_panel = 0;
+                                    state.dlg.draft.radius_surface = 0;
+                                }
+                                cui_pop_id(ui);
+                                cui_push_id(ui, "radius-default");
+                                if (cui_button(ui, T(&state, UI_RADIUS_DEFAULT),
+                                               .size = CUI_SIZE_SM)) {
+                                    state.dlg.draft.radius_control = 10;
+                                    state.dlg.draft.radius_panel = 14;
+                                    state.dlg.draft.radius_surface = 18;
+                                }
+                                cui_pop_id(ui);
+                            }
+                            if (cui_step_slider(ui, T(&state, UI_RADIUS_CONTROL),
+                                                 &state.dlg.draft.radius_control, 0, 16,
+                                                 .format = "%d px", .plain = true) & CUI_WELL_CHANGED) {}
+                            if (cui_step_slider(ui, T(&state, UI_RADIUS_PANEL),
+                                                 &state.dlg.draft.radius_panel, 0, 20,
+                                                 .format = "%d px", .plain = true) & CUI_WELL_CHANGED) {}
+                            if (cui_step_slider(ui, T(&state, UI_RADIUS_SURFACE),
+                                                 &state.dlg.draft.radius_surface, 0, 24,
+                                                 .format = "%d px", .plain = true) & CUI_WELL_CHANGED) {}
                             cui_text_ex(ui, T(&state, UI_SECTION_STARTUP),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
@@ -6005,6 +6060,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                         options_apply(&state, ui, true);
                 }
             }
+            apply_radius(ui, &state.prefs.preferences);
         }
         /* 模型变更触发的重建确认压在选项窗之上：确定＝续做本次应用，
            取消＝中止应用、选项窗与草稿原样保留。
@@ -6287,6 +6343,7 @@ static cui_app *create_app_window(app_state *a, const cui_window_placement *plac
         return NULL;
     }
     apply_text_scale(a, cui_app_ui(w));
+    apply_radius(cui_app_ui(w), &a->prefs.preferences);
     fc_editor_font_apply(cui_app_ui(w), a->prefs.preferences.font_family);
     if (main_window) fc_shortcut_attach(cui_app_ui(w), &a->session.shortcuts);
     cui_app_set_frame_callback(w, main_window ? draw_frame : draw_welcome_frame, NULL);
@@ -6377,7 +6434,7 @@ static int fangcun_main(void) {
     if (getenv("FC_SMOKE_PAGE")) {
         switch (getenv("FC_SMOKE_PAGE")[0]) {
         case 'n': open_new_page(&state, atoi(getenv("FC_SMOKE_PAGE") + 1)); break;
-        case 'o': state.dlg.open[FC_DIALOG_OPTIONS] = true;
+        case 'o': open_options(&state);   /* 走正式入口：草稿快照、工具链兜底扫描 */
                   state.dlg.options_page = atoi(getenv("FC_SMOKE_PAGE") + 1); break;
         case 'c': state.dlg.open[FC_DIALOG_CLONE] = true;
                   snprintf(state.dlg.clone_url, sizeof state.dlg.clone_url, "%s",

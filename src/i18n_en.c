@@ -461,4 +461,10 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_EDITION_KIT_MISSING] = "Manifest payload directory not found",
     [UI_EDITION_GDB_CLEAN] = "gdb zero-Python sentinel: no libpython in the import table",
     [UI_EDITION_GDB_PYTHON] = "gdb imports libpython and cannot run on Windows 7 (mis-packaged)",
+    [UI_SECTION_RADIUS] = "Corner Radius",
+    [UI_RADIUS_CONTROL] = "Control radius",
+    [UI_RADIUS_PANEL] = "Panel radius",
+    [UI_RADIUS_SURFACE] = "Window radius",
+    [UI_RADIUS_SQUARE] = "Square",
+    [UI_RADIUS_DEFAULT] = "Default",
 };
