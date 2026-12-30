@@ -67621,10 +67621,20 @@ static void cui__theme_retarget(cui_ctx *ui) {
     ui->theme_t = 0;
 }
 
+#ifndef CUI_NO_APP
+/* Fangcun patch: defined with the platform code. cui_set_theme used to leave
+   the OS-drawn titlebar (themed once at window creation) and desc.theme (what
+   later-created windows inherit) stuck on the startup theme until restart. */
+void cui__theme_native_sync(cui_ctx *ui);
+#endif
+
 void cui_set_theme(cui_ctx *ui, cui_theme_mode mode) {
     if (mode == ui->mode) return;
     ui->mode = mode;
     cui__theme_retarget(ui);
+#ifndef CUI_NO_APP
+    cui__theme_native_sync(ui);   /* the native chrome and desc.theme follow the live theme */
+#endif
 }
 cui_theme_mode cui_get_theme_mode(cui_ctx *ui) { return ui->mode; }
 
@@ -78931,6 +78941,7 @@ void *cui__plat_native(cui_app *app);
 const char *cui__plat_name(void);
 double cui__plat_now(void);
 int cui__plat_system_dark(void);                      /* -1 unknown, 0 light, 1 dark */
+void cui__plat_theme_native(cui_app *app);            /* Fangcun patch: move the OS chrome to desc.theme */
 bool cui__plat_file_dialog(cui_app *app, const cui_file_dialog_opts *o, char *out, size_t cap);
 bool cui__plat_open_url(const char *url);
 
@@ -79133,6 +79144,18 @@ static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__curr
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
+
+/* Fangcun patch: every runtime theme switch reaches here (settings dialog,
+   follow-system on an OS flip). The backends theme the native titlebar only
+   at window creation; this keeps the OS chrome and desc.theme moving along. */
+void cui__theme_native_sync(cui_ctx *ui) {
+    cui_app *app = cui__current_app;
+    if (!app || !app->plat || app->ui != ui) return;
+    if (app->desc.theme == ui->mode) return;
+    app->desc.theme = ui->mode;
+    cui__plat_theme_native(app);
+}
+
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
 
@@ -79733,6 +79756,9 @@ double cui__plat_now(void) { return (double)SDL_GetPerformanceCounter() / (doubl
 const char *cui__plat_name(void) { return "sdl2"; }
 int cui__plat_system_dark(void) { return -1; }
 
+/* Fangcun patch: SDL2 windows keep the default chrome (creation themes none either). */
+void cui__plat_theme_native(cui_app *app) { (void)app; }
+
 static void cui__sdl_set_cursor(void *user, cui_cursor c) {
     cui__sdl *s = cui__s(user);
     if (c == s->cursor || (int)c < 0 || c >= CUI_CURSOR_COUNT) return;
@@ -80134,6 +80160,9 @@ static cui__glfw *cui__g(cui_app *app) { return app->plat; }
 double cui__plat_now(void) { return glfwGetTime(); }
 const char *cui__plat_name(void) { return "glfw"; }
 int cui__plat_system_dark(void) { return -1; }
+
+/* Fangcun patch: GLFW windows keep the default chrome (creation themes none either). */
+void cui__plat_theme_native(cui_app *app) { (void)app; }
 
 static cui_app *cui__glfw_app(GLFWwindow *w) { return (cui_app *)glfwGetWindowUserPointer(w); }
 
@@ -80594,6 +80623,12 @@ static void cui__win32_dark_titlebar(HWND hwnd, bool dark) {
     if (!set) return;
     BOOL v = dark ? TRUE : FALSE;
     if (FAILED(set(hwnd, 20, &v, sizeof v))) set(hwnd, 19, &v, sizeof v);
+}
+
+/* Fangcun patch: runtime theme switch reaches the OS titlebar, not just creation. */
+void cui__plat_theme_native(cui_app *app) {
+    cui__win32 *w = cui__w(app);
+    if (w->hwnd) cui__win32_dark_titlebar(w->hwnd, app->desc.theme == CUI_THEME_DARK);
 }
 
 static int cui__win32_mods(void) {
@@ -81798,6 +81833,15 @@ cui_window_state cui__plat_window_state(cui_app *app) {
     return w.isMiniaturized ? CUI_WINDOW_MINIMIZED : w.isZoomed ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 
+/* Fangcun patch: runtime theme switch reaches the OS titlebar, same as creation. */
+void cui__plat_theme_native(cui_app *app) {
+    NSWindow *w = cui__p(app).window;
+    if (!w) return;
+    if (@available(macOS 10.14, *))
+        w.appearance = [NSAppearance appearanceNamed:app->desc.theme == CUI_THEME_DARK
+                              ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+}
+
 void cui__plat_set_position(cui_app *app, int x, int y) {
     NSWindow *w = cui__p(app).window;
     NSRect content = [w contentRectForFrameRect:w.frame];
@@ -81960,6 +82004,9 @@ int cui__plat_system_dark(void) {
     if (gtk && strstr(gtk, "dark")) return 1;
     return -1;
 }
+
+/* Fangcun patch: X11 windows keep the window-manager chrome (creation themes none either). */
+void cui__plat_theme_native(cui_app *app) { (void)app; }
 
 static float cui__x11_dpi_scale(Display *dpy) {
     const char *env = getenv("CUI_SCALE");
