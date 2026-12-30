@@ -1,6 +1,6 @@
 # 任务：交互整改结构批——欢迎页统一、设置语义、菜单重排
 
-状态：S1、S2、S3、S4、S6 已完成（2026-12-30）；S5 待用户决策（路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案，实施方案已定稿；0005 R1 kit 选项页并入本批施工）
+状态：S1–S6 全部完成（2026-12-30；路线图 M3；0004 P1–P3 已随 0097 落地；设置语义与欢迎页口径已于 2026-12-29 定案；0005 R1 kit 选项页并入已随 S5 落地）
 
 ## 决策记录
 
@@ -124,6 +124,17 @@
 - 判定不收编并留痕：工具链页 `C:\mingw64` 占位（路径示例，非文案）、keymap 名 `"Windows"/"macOS"/"Linux"`（专有名）、`✓/✗` 符号（无语言属性图形字符）。
 - 新增 `tests/agent_switch_test.c`：真实 `fc_agent_start` 会话＋两轮 `pick_model` 点击，断言弹确认、取消零改动、确认后销毁＋清块＋切模型、无会话直落。选择器点击对残留弹层态做了最靠下同名节点匹配与开合重试（确认弹窗打断收起动画所致）。
 
+### S5 0005 R1 kit 选项页并入（2026-12-30 完成）
+
+- 清单 schema 对齐实发：R0 的 `fc_edition_probe` 按设想字段（`bundle/minKernel/files[]`）解析，与 `tools/package_win_full.sh` 实写结构不符。本次以实发为准重写解析层（`src/edition.h`／`src/edition.c`）：顶层 `edition/platform/abi/version/kernel_min/built_at`＋`kits[]{id,root,abi,libc_flavor,version,source_zip_sha256,has{tool:bool},gdb,gdb_note}`；`edition` 非 "full"、JSON 坏、kits 缺或全坏条目＝轻量形态（清零返回 0）；kit 条目缺 `id`/`root` 整条丢弃；顶层缺 `abi` 回落首个 kit。逐文件 sha256 不在本层（清单只带 `source_zip_sha256`），留待载荷校验层另行规划。
+- kit 匹配 `fc_edition_match()`：清单 id（如 `winlibs-gcc-14.2.0-msvcrt-x86_64`）与 `fc_kit.id`（family|target|version）格式不同，按 `root` 目录末段比对，`/`与`\` 分隔符兼容、ASCII 大小写不敏感。
+- 零 Python 哨兵 `fc_pe_libpython_imports()`：手工解析 PE（MZ→e_lfanew→COFF→可选头 magic 0x10b/0x20b→数据目录[1]导入表→节表 RVA→描述符 Name），导入 DLL 名含 "libpython" 子串返回 1（误打包，Win7 必挂），干净 0，非 PE／读不了 -1；Windows 下 `_wfopen` 宽字符开路。0005 §六口径。
+- 接线（`src/main.c`）：`app_dlg` 新增只读缓存 `edition/edition_matched/edition_gdb_py`，由 `options_probe_edition()` 在 `open_options()` 与 `options_preview_rescan()` 两处刷新；不进草稿、零写点，满足"全部走 S1 草稿管线"。`edition_matched` 记录命中的清单条目下标（-1＝探测表无对应 kit），哨兵仅对命中 kit 且其 `gdb` 路径非空时执行。
+- 工具链页只读清单段：kit 卡区之后，`edition.present` 才渲染——每 kit 一行标题 `id · flavor · x64/x86`、版本横幅、组件行 `gcc✓ g++✓ … gdb✓/✗`、缺 gdb 说明（`gdb_note`）；探测表无对应目录＝红色"清单声明的载荷目录未找到"；命中且带 gdb＝按哨兵分色"导入表无 libpython，通过"／"导入 libpython，Windows 7 上不可用（误打包）"。轻量版（无 `edition.json`）整段不出现。
+- i18n：新增 `UI_EDITION_TITLE/KIT_MISSING/GDB_CLEAN/GDB_PYTHON` 四键，键数 454→458。
+- 测试：`tests/edition_test.c` 重写为实发同构清单全字段解析、缺文件/坏 JSON/非 full/kits 缺或空/坏条目、匹配大小写与分隔符、合成最小 PE 三分支（干净/含 LIBPYTHON3.9.DLL/ELF）；`tests/dialog_layout_test.c` 新增清单段内容矩阵（未命中缺目录／命中干净／命中误打包三措辞互斥、轻量版整段消失＝退化门禁）＋带清单工具链页四档窗口×两档缩放布局复核。
+- 0006 M3 出口勾账（S5 落地后）：0083 六段全绿；退化门禁按 macOS 无头等价验证——无 `edition.json` 时 `fc_edition_probe` 返回 0、工具链页渲染路径与 S5 前基线逐节点一致（`dialog_layout_test` 基线用例原样通过＋off 态整段消失断言），清单缓存零写点由 `options_draft_test` 取消/应用全链路兜底。**Windows 完整版整包实机对照未测试**（本机无 Win 环境；现发完整版 `gdb:false`，哨兵出提示行而非通过态，待零 Python gdb 落入载荷后复验）。据此 0006 M3 出口中 0083 侧验收达成，Win 实机项挂遗留清单。
+
 ### S6 3.5 离线降级保存＋收尾回归（2026-12-30 完成）
 
 - 3.5 降级保存链路：`app_dlg` 新增 `model_check_failed`；`fc_agent_check_poll` 失败分支在填错误文案同时置位（仅非取消失败），成功分支与降级路径统一走新抽出的 `model_form_commit(a, unverified)`——写草稿、收起表单、复位失败态。表单行在"未通过校验且有失败态、校验未在跑"时出 `UI_MODEL_SAVE_IGNORE`（"忽略校验仍保存"）按钮，点击＝`model_form_commit(&state, true)`。
@@ -132,14 +143,14 @@
 - 3.7 收口：`UI_AGENT_KEY_HINT` 值改（键允许变更，非插键）——补"共用电脑上同机其他账户仍可读取，建议只用临时或低权限密钥"风险提示；en 同步。
 - 收尾回归：zh/en 硬编码扫描——`cui_text/button/label/muted` 与 `.placeholder/.tooltip/.title/.description` 全量 grep，main.c 无裸文案字面量；其余命中为注释、语言自称（i18n.c "简体中文"）、品牌串（"方寸C/C++"/"Fangcun C/C++"，AGENTS.md 定名）、模板内容（single_file.c markdown）、gitignore 注释（workspace_state.c），及 S4 已留痕不收录的技术示例占位（路径示例、gcc/cmake、编译参数、"200000"）——无新增违规。
 - 0004 门禁④对照：全量套件绿另记；8 动作菜单/快捷键双路径抽测已随 S3 留痕；S6 改动全部落在选项窗模型页内部（表单＋列表行），不触菜单与布局拖拽，拖拽分屏基线不受本批影响。
-- 0006 M3 出口勾账（如实）：0083 验收除 S5 外全绿；S5（kit 选项页并入＋就绪探测哨兵）待用户决策未开工，故 **M3 出口未达**——退化门禁（删 `edition.json`＋`compilers/` 对照轻量版基线）依赖 S5 实施，本批不勾。`fc_edition_probe` 与 kit gdb 位已在库层存在（M2 R0/R3 产物），仅未接选项页。
+- 0006 M3 出口勾账（如实）：0083 验收除 S5 外全绿；S5（kit 选项页并入＋就绪探测哨兵）待用户决策未开工，故 **M3 出口未达**——退化门禁（删 `edition.json`＋`compilers/` 对照轻量版基线）依赖 S5 实施，本批不勾。`fc_edition_probe` 与 kit gdb 位已在库层存在（M2 R0/R3 产物），仅未接选项页。（2026-12-30 S5 落地后更新见 S5 段，本条为 S6 收尾时点的如实记录。）
 - 新增 `tests/model_degrade_test.c`：无头点击注入走完整链路——摆失败态→点降级钮（草稿带位/表单收起/失败态复位）→列表徽标渲染→应用提交（prefs 带位）→落盘重载保真→旧式无键文件回落 false→校验通过路径 `unverified=false`。
 
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
-| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1–S4、S6 已落地（各见专属行）；S5 待用户决策 |
+| src/main.c（P1/P2 后形态） | 欢迎页、设置、菜单重做 | S1–S6 已落地（各见专属行） |
 | src/shortcuts.h | 删 `FC_ACTION_TOGGLE_WELCOME` 枚举项 | 已验证（无键表持久化，索引不残留） |
 | src/i18n_keys.inl / i18n_en.c | 删 `UI_WELCOME_PAGE` 键（zh 随 inl 同源） | 已验证（i18n_test 双表一致性） |
 | src/ui_settings.c/.h | `ui_validate_settings()` 预检提为公开 API | 已验证（ui_settings_test 断言） |
@@ -162,6 +173,11 @@
 | src/ui_settings.h / ui_settings.c | S6：`fc_model.unverified` 字段＋序列化（仅 true 落键）＋`<stdbool.h>` | 已验证（落盘重载与旧文件回落断言） |
 | src/i18n_keys.inl / i18n_en.c | S6：追加 `UI_MODEL_SAVE_IGNORE`/`UI_MODEL_UNVERIFIED`；改值 `UI_AGENT_KEY_HINT`（3.7 风险提示） | 已验证（i18n_test） |
 | tests/model_degrade_test.c | S6 降级保存全链路回归 | 绿 |
+| src/edition.h / edition.c | S5：`fc_edition_probe` 对齐实发清单 schema、`fc_edition_match` 目录末段匹配、`fc_pe_libpython_imports` 零 Python 哨兵 | 已验证（edition_test 全分支） |
+| src/main.c | S5：`options_probe_edition()` 只读缓存（开窗/重扫两处刷新）、工具链页捆绑载荷清单段 | 已验证（dialog_layout_test 内容矩阵＋布局） |
+| src/i18n_keys.inl / i18n_en.c | S5：追加 `UI_EDITION_TITLE/KIT_MISSING/GDB_CLEAN/GDB_PYTHON`（键数 458） | 已验证（i18n_test） |
+| tests/edition_test.c | S5 清单解析/匹配/PE 哨兵纯逻辑回归 | 绿 |
+| tests/dialog_layout_test.c | S5 清单段四态渲染＋带清单布局复核 | 绿 |
 
 ## 验证结果
 
@@ -201,10 +217,16 @@
 | S6 0004 门禁④对照 | 套件＋S3 双路径 8 项留痕＋改动面核对（仅选项窗模型页） | 通过 | 见 S6 实施记录 |
 | Windows 7/10/11 S6 各项 | 无对应虚拟机环境 | 未测试 | 待 M0 验证线补 |
 | S6 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-30，含新增 model_degrade_test；单实例脱离会话运行） | 通过 | **30 过 0 失败** |
+| S5 清单解析／kit 匹配／PE 哨兵全分支 | macOS 无头：`edition_test`（缺文件/坏 JSON/非 full/kits 缺或空/坏条目/实发同构全字段/大小写与分隔符/合成 PE 三分支） | 通过 | 套件 PASS |
+| S5 清单段四态渲染与退化门禁 | macOS 无头：`dialog_layout_test`（未命中缺目录／命中干净／命中误打包措辞互斥；无清单＝整段消失） | 通过 | 套件 PASS |
+| S5 带清单工具链页布局约束 | 同上四档窗口×两档缩放×滚动兜底复核 | 通过 | 套件 PASS |
+| S5 零新增写点（草稿管线不变） | `options_draft_test` 取消/应用/确定全链路照旧通过（edition 缓存不进草稿） | 通过 | 套件 PASS |
+| S5 Windows 完整版整包实机对照（含删 `edition.json`＋`compilers/` 逐项比对） | 本机无 Windows 环境；且现发完整版 `gdb:false` 只出说明行 | 未测试 | 待 M0 验证线补；零 Python gdb 入包后复验哨兵通过态 |
+| S5 后全量回归无夹带 | `zsh .temp/run_tests2.sh`（macOS，2026-12-30，含 edition_test 与扩展后的 dialog_layout_test；单实例脱离会话运行） | 通过 | **30 过 0 失败** |
 
 ## 遗留问题与下一步
 
-- S1、S2、S3、S4、S6 已落地；**S5（0005 R1 kit 选项页并入）待用户决策**，故 0006 M3 出口（0083 全绿＋退化门禁）未勾账；"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
+- S1–S6 已全部落地，0083 六段完成；0006 M3 出口的 macOS 无头部分勾账（见 S5 实施记录），Windows 完整版整包实机对照（含删 `edition.json`＋`compilers/` 基线比对、零 Python gdb 入包后的哨兵通过态）仍挂 M0 验证线待补。"打开上次项目"直达主窗沿用现有设置开关，若用户要求无条件直达需另行确认并删除该开关。
 - S2 手工闭环中"新建向导/克隆对话框在欢迎窗内点完进主窗"路径由无头测试覆盖接线、实机点击未逐项复验（版式冻结项除外）；发现新的即时生效旁路（S1 清单外），一并收编并在实施记录留痕。
 - S3 已知边界：菜单项无 tooltip，最近项目以全路径行呈现；"另存为"因功能边界不做；编辑器撤销/重做禁用态取上一帧快照，首帧菜单若被立即点击可能偏差一帧（与右键菜单既有行为一致）。
 - S3 的 `screencapture` 系统级截图在本机锁屏期间不可用，实机复验以应用内 `CUI_SCREENSHOT` 为准；中文界面菜单截图待屏幕可用时补。
