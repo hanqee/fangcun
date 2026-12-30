@@ -7,6 +7,7 @@
 #include "shortcuts.h"
 #include "debug_ui.h"
 #include "toolchain.h"
+#include "edition.h"
 #include "git.h"
 #include "process.h"
 #include "log.h"
@@ -205,6 +206,11 @@ typedef struct {
        由本结构对应字段取代。 */
     ui_settings draft;
     bool draft_preview_rescan;       /* 预览重扫用过 draft.compiler_root，取消须按 prefs 还原 */
+    /* 0083 S5（0005 R1）：完整版载荷清单只读缓存，随打开选项窗/重新检测刷新，
+       不进草稿（无写点）。matched＝清单 kit 对应的探测 kit 下标，-1＝未找到。 */
+    fc_edition edition;
+    int edition_matched;
+    int edition_gdb_py;              /* 哨兵：-1 未验证，0 干净，1 导入 libpython */
     bool options_pending_close;      /* 重建确认通过后是否顺带关闭选项窗 */
     int agent_switch_pending;        /* 0083 S4（7.2）：Agent 面板模型切换待确认（sel+1，0=无） */
     int dialog_cmake_choice; /* dropdown index inside 选项 */
@@ -2560,10 +2566,32 @@ static void rescan_toolchains(app_state *a) {
     sync_dialog_choices(a);
 }
 
+/* 0083 S5：读安装目录 edition.json 并核对捆绑 kit 的 gdb 零 Python 哨兵。
+   轻量版无清单＝清零缓存，工具链页渲染与基线逐路径一致。只读，不落盘。
+   edition_matched＝清单中命中的 kit 条目下标（-1＝探测表里没有对应 kit）。 */
+static void options_probe_edition(app_state *a) {
+    char install[FC_PATH_CAP];
+    memset(&a->dlg.edition, 0, sizeof a->dlg.edition);
+    a->dlg.edition_matched = -1;
+    a->dlg.edition_gdb_py = -1;
+    if (!fc_install_dir(install, sizeof install)) return;
+    if (!fc_edition_probe(install, &a->dlg.edition)) return;
+    for (int i = 0; i < a->session.toolchains.count; i++) {
+        const fc_kit *s = &a->session.toolchains.kits[i];
+        if (s->origin != FC_KIT_BUNDLED) continue;
+        const fc_edition_kit *m = fc_edition_match(&a->dlg.edition, s->root);
+        if (!m) continue;
+        a->dlg.edition_matched = (int)(m - a->dlg.edition.kits);
+        if (s->gdb[0]) a->dlg.edition_gdb_py = fc_pe_libpython_imports(s->gdb);
+        break;
+    }
+}
+
 static void open_options(app_state *a) {
     /* First open on a machine where the startup scan never ran still needs
        page contents; a 重新检测 is one click away. */
     if (!a->session.toolchains.count && !a->session.toolchains.cmake[0]) rescan_toolchains(a);
+    options_probe_edition(a);
     /* 0083 S1：整表快照进草稿。recent/dev 字段对话框不可编辑且模态期间无并发
        写点，随整表拷贝回写亦无损。 */
     a->dlg.draft = a->prefs.preferences;
@@ -5245,6 +5273,7 @@ static void options_preview_rescan(app_state *a) {
     kit_migrate(&a->dlg.draft, &a->session.toolchains);
     a->dlg.draft_preview_rescan =
         strcmp(a->prefs.preferences.compiler_root, a->dlg.draft.compiler_root) != 0;
+    options_probe_edition(a);   /* 0083 S5：kit 表变了，清单匹配与哨兵一并重算 */
     sync_dialog_choices(a);
 }
 
@@ -5544,6 +5573,63 @@ static void draw_options_dialog(cui_ctx *ui) {
                                     cui_input(ui, "dialog-cxx", state.dlg.draft.cxx_path,
                                               sizeof state.dlg.draft.cxx_path, .size = 13.0f,
                                               .width = CUI_FILL, .placeholder = "g++");
+                                }
+                            }
+                            /* 0083 S5（0005 R1）：完整版载荷清单只读段。清单缺失
+                               （轻量版）整段不渲染，工具链页与基线逐路径一致；
+                               全部信息来自 edition 缓存，无任何写点。 */
+                            if (state.dlg.edition.present) {
+                                const fc_edition *ed = &state.dlg.edition;
+                                cui_gap(ui, 6);
+                                cui_text_ex(ui, T(&state, UI_EDITION_TITLE),
+                                            &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                .size = 13.0f, .width = CUI_FILL });
+                                for (int i = 0; i < ed->kit_count; i++) {
+                                    const fc_edition_kit *k = &ed->kits[i];
+                                    bool matched = state.dlg.edition_matched == i;
+                                    char head[FC_KIT_ID_MAX + 64];
+                                    snprintf(head, sizeof head, "%s · %s · %s", k->id,
+                                             k->libc_flavor[0] ? k->libc_flavor : "-",
+                                             k->abi == 64 ? "x64" : k->abi == 32 ? "x86" : "-");
+                                    cui_text_ex(ui, head,
+                                                &(cui_text_opts){ .size = 13.0f,
+                                                    .width = CUI_FILL, .nowrap = true });
+                                    if (k->version[0])
+                                        cui_text_ex(ui, k->version,
+                                                    &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                        .size = 12.0f, .width = CUI_FILL,
+                                                        .nowrap = true });
+                                    char comps[FC_EDITION_TOOLS_MAX * (FC_EDITION_TOOL_MAX + 4) + 16];
+                                    size_t used = 0;
+                                    comps[0] = 0;
+                                    for (int t = 0; t < k->tool_count && used < sizeof comps - 8; t++)
+                                        used += (size_t)snprintf(
+                                            comps + used, sizeof comps - used, "%s%s%s",
+                                            t ? " " : "", k->tools[t],
+                                            k->tool_ok[t] ? "✓" : "✗");
+                                    if (used < sizeof comps - 8)
+                                        snprintf(comps + used, sizeof comps - used, " gdb%s",
+                                                 k->gdb ? "✓" : "✗");
+                                    cui_text_ex(ui, comps,
+                                                &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                    .size = 12.0f, .width = CUI_FILL,
+                                                    .nowrap = true });
+                                    if (!k->gdb && k->gdb_note[0])
+                                        cui_text_ex(ui, k->gdb_note,
+                                                    &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                        .size = 12.0f, .width = CUI_FILL });
+                                    if (!matched)
+                                        cui_text_ex(ui, T(&state, UI_EDITION_KIT_MISSING),
+                                                    &(cui_text_opts){ .color = CUI_COLOR_DANGER,
+                                                        .size = 12.0f, .width = CUI_FILL });
+                                    else if (state.dlg.edition_gdb_py == 0)
+                                        cui_text_ex(ui, T(&state, UI_EDITION_GDB_CLEAN),
+                                                    &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
+                                                        .size = 12.0f, .width = CUI_FILL });
+                                    else if (state.dlg.edition_gdb_py == 1)
+                                        cui_text_ex(ui, T(&state, UI_EDITION_GDB_PYTHON),
+                                                    &(cui_text_opts){ .color = CUI_COLOR_DANGER,
+                                                        .size = 12.0f, .width = CUI_FILL });
                                 }
                             }
                             cui_row(ui, .id = "opt-cmake", .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {

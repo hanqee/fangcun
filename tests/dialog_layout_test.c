@@ -55,6 +55,103 @@ static int effective_rect(cui_ctx *ui, cui_node *n, cui_rect *out) {
     return r.w > 0 && r.h > 0;
 }
 
+/* 0083 S5：工具链页捆绑载荷清单段。填一份与实发同构的假清单
+   （gdb 未含，带说明），matched/gdb_py 由调用方指定哨兵结论。 */
+static int g_edition_on;
+
+static void fill_edition_cache(int present, int matched, int gdb_py) {
+    memset(&state.dlg.edition, 0, sizeof state.dlg.edition);
+    state.dlg.edition_matched = matched;
+    state.dlg.edition_gdb_py = gdb_py;
+    if (!present) return;
+    state.dlg.edition.present = 1;
+    state.dlg.edition.kit_count = 1;
+    state.dlg.edition.abi = 64;
+    fc_edition_kit *k = &state.dlg.edition.kits[0];
+    strcpy(k->id, "winlibs-gcc-14.2.0-msvcrt-x86_64");
+    strcpy(k->root, "compilers/winlibs-gcc-14.2.0-msvcrt-x86_64");
+    strcpy(k->version, "gcc-14.2.0 / cmake-3.31 / ninja-1.12.1");
+    strcpy(k->libc_flavor, "msvcrt");
+    strcpy(k->gdb_note, "载荷不含 gdb（两来源均链接 libpython，见 tasks/0082）");
+    k->abi = 64;
+    strcpy(k->tools[0], "gcc"); k->tool_ok[0] = 1;
+    strcpy(k->tools[1], "g++"); k->tool_ok[1] = 1;
+    k->tool_count = 2;
+}
+
+/* 位含义：1 标题／2 kit 头行／4 组件行／8 gdb 说明／16 缺目录／32 干净／64 误打包。 */
+static int scan_edition_bits(cui_ctx *ui) {
+    int bits = 0;
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text) continue;
+        if (!strcmp(n->text, fc_text(UI_EDITION_TITLE))) bits |= 1;
+        if (strstr(n->text, "winlibs-gcc-14.2.0-msvcrt-x86_64 · msvcrt · x64")) bits |= 2;
+        if (strstr(n->text, "gcc✓ g++✓ gdb✗")) bits |= 4;
+        if (strstr(n->text, "tasks/0082")) bits |= 8;
+        if (!strcmp(n->text, fc_text(UI_EDITION_KIT_MISSING))) bits |= 16;
+        if (!strcmp(n->text, fc_text(UI_EDITION_GDB_CLEAN))) bits |= 32;
+        if (!strcmp(n->text, fc_text(UI_EDITION_GDB_PYTHON))) bits |= 64;
+    }
+    return bits;
+}
+
+static int edition_probe_texts(float vw, float vh) {
+    cui_ctx_desc desc;
+    memset(&desc, 0, sizeof desc);
+    cui_ctx *ui = cui_create(&desc);
+    assert(ui);
+    cui_set_viewport(ui, vw, vh, 1.0f);
+    memset(&state, 0, sizeof state);
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    strcpy(state.session.toolchains.kits[0].cc, "/usr/bin/clang");
+    strcpy(state.session.toolchains.kits[0].cxx, "/usr/bin/clang++");
+    state.session.toolchains.count = 1;
+    sync_dialog_choices(&state);
+    state.dlg.open[FC_DIALOG_OPTIONS] = true;
+    state.dlg.options_page = 1;
+    int found = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        fill_edition_cache(1, pass == 0 ? -1 : 0, pass == 0 ? -1 : 0);
+        for (int frame = 0; frame < 6; frame++) {
+            cui_begin_frame(ui, 1.0f / 60);
+            apply_text_scale(&state, ui);
+            draw_frame(ui, NULL);
+            cui_end_frame(ui);
+        }
+        int bits = scan_edition_bits(ui);
+        if (pass) found = (found << 7) | bits; else found = bits;
+    }
+    /* 未验证（-1）只出缺目录；matched＝0 换成干净提示，误两种措辞互斥。 */
+    fill_edition_cache(1, 0, 1);
+    for (int frame = 0; frame < 6; frame++) {
+        cui_begin_frame(ui, 1.0f / 60);
+        apply_text_scale(&state, ui);
+        draw_frame(ui, NULL);
+        cui_end_frame(ui);
+    }
+    int py = scan_edition_bits(ui);
+    /* 退化门禁：清单缺失（轻量版）时整段不渲染，工具链页与基线一致。 */
+    fill_edition_cache(0, -1, -1);
+    for (int frame = 0; frame < 6; frame++) {
+        cui_begin_frame(ui, 1.0f / 60);
+        apply_text_scale(&state, ui);
+        draw_frame(ui, NULL);
+        cui_end_frame(ui);
+    }
+    int off = scan_edition_bits(ui);
+    cui_destroy(ui);
+    /* pass0（matched=-1）：标题/头行/组件/说明/缺目录，无干净/误打包 */
+    if ((found >> 7 & 0x7F) != (1 | 2 | 4 | 8 | 16)) return 1;
+    if ((found & 0x7F) != (1 | 2 | 4 | 8 | 32)) return 2;   /* pass1（matched=0, gdb_py=0） */
+    if (py != (1 | 2 | 4 | 8 | 64)) return 3;               /* gdb_py=1 → 仅误打包提示 */
+    if (off) return 4;                                      /* 轻量版整段消失 */
+    return 0;
+}
+
 static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip) {
     cui_ctx_desc desc;
     memset(&desc, 0, sizeof desc);
@@ -91,6 +188,8 @@ static int run_page(int kind, int zoom, float vw, float vh, bool require_no_clip
     } else {
         state.dlg.open[FC_DIALOG_OPTIONS] = true;
         state.dlg.options_page = kind == -2;
+        /* 0083 S5：带清单的工具链页也要过同一套布局约束。 */
+        if (kind == -2 && g_edition_on) fill_edition_cache(1, 0, -1);
     }
     int interactive_bad = 0, body_scrolls = 0, footer_ok = 0;
     int opened_suite_popup = 0;
@@ -284,7 +383,22 @@ int main(void) {
                                 page, zoom, (int)windows[w][0], (int)windows[w][1], bad);
                 failures += bad;
             }
+    /* 0083 S5：清单段内容与四档窗口布局（含最小窗滚动兜底）。 */
+    int ed_bad = edition_probe_texts(1200, 780);
+    if (ed_bad) {
+        printf("edition manifest section renders wrong (code %d)\n", ed_bad);
+        failures++;
+    }
+    g_edition_on = 1;
+    for (int w = 0; w < 4; w++)
+        for (int zoom = 0; zoom <= 5; zoom += 5) {
+            int bad = run_page(-2, zoom, windows[w][0], windows[w][1], false);
+            if (bad) printf("options toolchain+edition zoom %d window %dx%d: %d problem(s)\n",
+                            zoom, (int)windows[w][0], (int)windows[w][1], bad);
+            failures += bad;
+        }
+    g_edition_on = 0;
     if (failures) { printf("FAIL: %d layout problem(s)\n", failures); return 1; }
-    puts("PASS: six dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed");
+    puts("PASS: six dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent");
     return 0;
 }

@@ -457,4 +457,8 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_AGENT_SWITCH_MSG] = "Model switched. The current Agent session will be rebuilt and the chat history cleared. Continue?",
     [UI_MODEL_SAVE_IGNORE] = "Save without verification",
     [UI_MODEL_UNVERIFIED] = "unverified",
+    [UI_EDITION_TITLE] = "Bundled payload manifest",
+    [UI_EDITION_KIT_MISSING] = "Manifest payload directory not found",
+    [UI_EDITION_GDB_CLEAN] = "gdb zero-Python sentinel: no libpython in the import table",
+    [UI_EDITION_GDB_PYTHON] = "gdb imports libpython and cannot run on Windows 7 (mis-packaged)",
 };
