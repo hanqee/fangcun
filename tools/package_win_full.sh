@@ -73,6 +73,11 @@ missing = [k for k, v in edition['kits'][0]['has'].items() if not v]
 if missing: sys.exit(f'载荷缺少关键工具: {missing}')
 PY
 
+  # 0112（0005 §五）：compilers/ 全树逐文件 sha256 清单，GNU sha256sum 兼容格式
+  # `<hex>  <relpath>`。只盖载荷（工具链树）；exe/字体/edition.json 不进清单，无自引用。
+  ( cd "$S" && find compilers -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 > payload.sha256 )
+  echo "[${A}] payload.sha256：$(wc -l < "$S/payload.sha256" | tr -d ' ') 个文件，$(du -h "$S/payload.sha256" | cut -f1)"
+
   cp assets/licenses/THIRD-PARTY-NOTICES.md "$S/" 2>/dev/null \
     || echo "提示：assets/licenses/THIRD-PARTY-NOTICES.md 不存在，许可附录待 0005 遗留待决 3 定稿" >&2
 
