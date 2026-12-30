@@ -5,7 +5,8 @@
    4) 校验失败＝提示且不回写；
    5) 模型真实变更且会话在跑＝应用被重建确认挂起；无会话＝直接提交；
    6) 确定＝提交成功才关窗；
-   7) 圆角草稿经"应用"覆写全局主题半径，"取消"零触碰。
+   7) 圆角草稿经"应用"覆写全局主题半径，"取消"零触碰；
+   8) CUI__R_ITEM 下限随 radius_panel 比例化（14→8、0→0）。
    编译（macOS，先 make 出对象；自带 CUI_NO_APP 打桩，故不得链 build/cui.o）：
    见 .temp/run_tests2.sh 的 NO_CUI 分支。
    运行：build/t_options_draft_test <临时目录> */
@@ -147,6 +148,15 @@ int main(int argc, char **argv) {
     options_cancel(&state);
     assert(cui_theme_get(ui)->radius_control == 2.0f);
     assert(state.prefs.preferences.radius_control == 2);
+
+    /* 8) 0105 R2 CUI 补丁：CUI__R_ITEM 下限随 radius_panel 比例化，
+       默认档 14 观感不变（＝8），直角档 0 行圆角归零 */
+    cui_theme_get(ui)->radius_panel = 14.0f;
+    assert(CUI__R_ITEM(ui) == 8.0f);
+    cui_theme_get(ui)->radius_panel = 0.0f;
+    assert(CUI__R_ITEM(ui) == 0.0f);
+    cui_theme_get(ui)->radius_panel = 6.0f;
+    assert(CUI__R_ITEM(ui) == CUI_MAX(6.0f * 0.43f, 0.0f));
 
     puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes");
     cui_destroy(ui);

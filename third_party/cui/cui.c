@@ -153,7 +153,9 @@ float cui__tween(cui_ctx *ui, float *x, float target, float duration);   /* expo
 #define CUI__PRESS_WIDE  0.98f   /* rows and cards: wide targets travel further at the same scale */
 #define CUI__DISABLED    0.45f   /* opacity of anything disabled */
 /* Radius steps derived from the theme, so a custom scale carries everywhere */
-#define CUI__R_ITEM(ui)    CUI_MAX(6.0f, (ui)->theme.radius_panel - 6.0f)   /* rows inside a panel */
+/* Fangcun patch: the inset floor scales with radius_panel (43%, i.e. 6/14) and
+ * caps at 6, so a panel radius of 0 yields square rows instead of a pinned 6px. */
+#define CUI__R_ITEM(ui)    CUI_MAX(CUI_MIN(6.0f, (ui)->theme.radius_panel * 0.43f), (ui)->theme.radius_panel - 6.0f)   /* rows inside a panel */
 #define CUI__R_CONTROL(ui, h) CUI_MIN((ui)->theme.radius_control, (h) * 0.5f)
 #define CUI__FIELD_PAD 12.0f      /* fields: text side */
 #define CUI__FIELD_PAD_ICON 10.0f /* fields: the side with an icon */
@@ -9277,7 +9279,7 @@ bool cui_nav_item_ex(cui_ctx *ui, const char *label, const cui_nav_opts *o) {
         hn->flags |= CUI_NF_PAINT_AFTER;
         cui__hl_paint *p = cui__frame_alloc(ui, sizeof *p);
         p->bg = CUI_C(ui, ACTIVE);
-        p->radius = 10;
+        p->radius = CUI__R_ITEM(ui);   /* Fangcun patch: follow the panel radius step, square at 0 */
         hn->paint_data = p;
         extern void cui__paint_nav_highlight(cui_ctx *ui, cui_node *n, void *data);
         hn->paint = cui__paint_nav_highlight;
@@ -21900,8 +21902,10 @@ static bool cui__dither_setup(cui_ctx *ui, const cui__dither *d, cui__dither_px 
         g->hw = d->shape.w * 0.5f * s; g->hh = d->shape.h * 0.5f * s;
         g->cx = (d->shape.x + d->shape.w * 0.5f) * s + x->ox; g->cy = (d->shape.y + d->shape.h * 0.5f) * s + x->oy;
         float m = CUI_MIN(g->hw, g->hh);
-        g->rr.tl = CUI_MIN(d->radius.tl * s, m); g->rr.tr = CUI_MIN(d->radius.tr * s, m);
-        g->rr.br = CUI_MIN(d->radius.br * s, m); g->rr.bl = CUI_MIN(d->radius.bl * s, m);
+        /* Fangcun patch: clamp negatives to 0 — theme-radius subtractions (radius_surface - 10
+         * etc.) go below zero when the user sets a corner radius to 0 (square corners). */
+        g->rr.tl = CUI_MAX(0.0f, CUI_MIN(d->radius.tl * s, m)); g->rr.tr = CUI_MAX(0.0f, CUI_MIN(d->radius.tr * s, m));
+        g->rr.br = CUI_MAX(0.0f, CUI_MIN(d->radius.br * s, m)); g->rr.bl = CUI_MAX(0.0f, CUI_MIN(d->radius.bl * s, m));
     }
     g->c = cui__xa(g->c, x->alpha);
     g->fl = cui__clampf(d->floor, 0, 1);
