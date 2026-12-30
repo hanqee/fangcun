@@ -17,6 +17,9 @@ static const char *FAKE_GDB =
     "  tok=\"${line%% *}\"; cmd=\"${line#* }\"\n"
     "  case \"$cmd\" in\n"
     "    \"-gdb-exit\") printf '%s^done\\n' \"$tok\"; exit 0 ;;\n"
+    "    \"-break-insert t.c:9\")\n"
+    "      printf '%s^error,msg=\"No symbol table is loaded.  Use the "
+    "\\\\\"file\\\\\" command.\"\\n(gdb) \\n' \"$tok\" ;;\n"
     "    \"-break-insert \"*)\n"
     "      printf '=breakpoint-created,bkpt={number=\"1\",type=\"breakpoint\","
     "disp=\"keep\",enabled=\"y\",file=\"t.c\",line=\"7\",func=\"main\"}\\n'\n"
@@ -193,6 +196,15 @@ int main(int argc, char **argv) {
     /* 6. 删除断点：通知驱动移除 */
     assert(fc_debug_delete_breakpoint(&s, "t.c", 7) == FC_OK);
     WAIT(&s, s.st.bkpt_count == 0);
+
+    /* 6b. 0111（0005 §10.4）：产物无调试信息——break-insert 收到
+       "No symbol table" ^error 时 no_symbols 置位（UI 持续提示）；
+       本地断点保留在 pending 表，红点意图不丢。 */
+    assert(fc_debug_breakpoint(&s, "t.c", 9) == FC_OK);
+    assert(s.st.no_symbols == 0);
+    WAIT(&s, s.st.no_symbols == 1);
+    assert(s.st.bkpt_count == 1);
+    assert(s.st.bkpts[0].pending == 1 && s.st.bkpts[0].number == -1);
 
     /* 7. 终止：-gdb-exit 后进程退出 → EXITED */
     fc_debug_terminate(&s);
