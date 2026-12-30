@@ -391,7 +391,7 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_KIT_ADVANCED_HINT] = "Only used when no kit is selected (Automatic); leave empty to follow detection.",
     [UI_KIT_CC] = "C compiler path",
     [UI_KIT_CXX] = "C++ compiler path",
-    [UI_GIT_PAGE] = "Version control",
+    [UI_GIT_PAGE] = "Git",
     [UI_GIT_PAGE_HINT] = "Git powers repository status, commits and the Git panel; leave empty to auto-detect via PATH and common folders.",
     [UI_DEBUG_TAB] = "Debug",
     [UI_DEBUG_START] = "Start Debugging",
@@ -467,4 +467,8 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     [UI_RADIUS_SURFACE] = "Window radius",
     [UI_RADIUS_SQUARE] = "Square",
     [UI_RADIUS_DEFAULT] = "Default",
+    [UI_EDITOR_GENERAL] = "General",
+    [UI_EDITOR_EOL] = "File Encoding and Line Endings",
+    [UI_ADVANCED_PAGE] = "Advanced",
+    [UI_DEV_MODE] = "Developer mode",
 };
