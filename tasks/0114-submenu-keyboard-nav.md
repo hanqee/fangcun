@@ -64,4 +64,8 @@ J1 键盘 dwell 自动展开并 prime 首项；J2 子层出现于触发行右侧
 
 ## 提交
 
-- （待提交后补记）
+- `3b82750` feat(cui): 最近打开子菜单键盘导航四件套补丁（0114）——cui.c/cui.h/README.md
+- `3e8ba2b` feat(main): 文件菜单最近打开子层接键盘通道（0114）——src/main.c
+- `4013f87` test(menus): menus_rework_test 增 J 段键盘导航回归（0114）——tests/menus_rework_test.c
+- `1688dff` docs(tasks): 0114 任务记录收口——tasks/0114-submenu-keyboard-nav.md
+- 未推送远端（未获推送指令）。
