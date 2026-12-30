@@ -55,3 +55,8 @@
 - push/pull 超时上限仍 30s（与同步层持平防行为漂移）；异步化后已具取消兜底，放宽到 300s 属后续项。
 - refresh_git 仍同步（open_workspace:758 的 is_repo 消费契约，详见“明确不做”）；其实 15 处调用里仅 open_workspace 真正依赖同步返回，其余为 fire-and-forget，如需消除帧阻塞再立专项。
 - 菜单项置灰无像素级断言（menu_item 的 .disabled 布尔在渲染层，重入保护由 git_op_begin 兜底断言）。
+
+## 提交与推送
+
+- 五笔本地提交（0113）：`ca48c54`（切① git 层作业族）、`d53dfcd`（切② git_async_test）、`a66eb12`(切③ main.c 接线）、`95c950b`（切④ dialog_layout_test 探针）、`b095dc2`（任务档收口）。
+- 三远端推送（2026-12-31，随 0114 批次同行）：origin / gitee / gitcode 三端 `git push <remote> main` 均返回 `cab48ac..76592c0 main -> main`（gitcode 钩子检查 PASSED）；`git ls-remote` 三端 main 指针核对一致 `76592c0`。同批推送还捎带了 `2137f49`（0112 推送补记）。
