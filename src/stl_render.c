@@ -69,6 +69,13 @@ static const struct {
     {"pair", FC_STL_PAIR, 1},
     {"unique_ptr", FC_STL_UNIQUE_PTR, 1},
     {"shared_ptr", FC_STL_SHARED_PTR, 1},
+    /* unordered_set 的模板实参表以 hash/equal_to 起始，与 map 型不同，
+       故哈希族按"有无键值对"拆两个 kind，避免拿第二实参当 mapped */
+    {"unordered_map", FC_STL_UMAP, 1},
+    {"unordered_multimap", FC_STL_UMAP, 1},
+    {"unordered_set", FC_STL_USET, 1},
+    {"unordered_multiset", FC_STL_USET, 1},
+    {"deque", FC_STL_DEQUE, 1},
 };
 
 fc_stl_kind fc_stl_classify(const char *type, char *elem, size_t elem_cap,
@@ -125,6 +132,29 @@ static const fc_stl_member *row_find(const fc_stl_member *rows, int n,
     return NULL;
 }
 
+/* 双段后缀匹配：叶子同名的中段区分（deque 的 start/finish 展开后
+   各有 _M_cur/_M_first/_M_node）。匹配行名以 ".<mid>.<leaf>" 结尾
+   或恰为 "<mid>.<leaf>"。 */
+static const fc_stl_member *row_find2(const fc_stl_member *rows, int n,
+                                      const char *mid, const char *leaf) {
+    size_t ml = strlen(mid), ll = strlen(leaf);
+    for (int i = 0; i < n; i++) {
+        const char *nm = rows[i].name;
+        size_t nl = strlen(nm);
+        const char *s;
+        if (nl >= ml + ll + 2 && nm[nl - (ml + ll + 2)] == '.') {
+            s = nm + nl - (ml + ll + 1);
+        } else if (nl == ml + ll + 1) {
+            s = nm;
+        } else {
+            continue;
+        }
+        if (!strncmp(s, mid, ml) && s[ml] == '.' && !strcmp(s + ml + 1, leaf))
+            return &rows[i];
+    }
+    return NULL;
+}
+
 /* 地址/十进制计数通用解析：strtoull base 0；前后空白容忍；
    "<unavailable>" 等非数字串解析失败。 */
 static int parse_u64(const char *v, unsigned long long *out) {
@@ -143,7 +173,7 @@ static int parse_u64(const char *v, unsigned long long *out) {
 
 fc_result fc_stl_render(const char *type, const fc_stl_member *rows,
                         int nrows, unsigned long long elem_size,
-                        fc_stl_view *out) {
+                        unsigned long long ptr_size, fc_stl_view *out) {
     if (!type || !out || nrows < 0 || (nrows > 0 && !rows)) return FC_INVALID;
     memset(out, 0, sizeof *out);
     out->expand = FC_STL_RAW;
@@ -151,7 +181,6 @@ fc_result fc_stl_render(const char *type, const fc_stl_member *rows,
 
     char elem[FC_STL_TYPE_ARG] = "", elem2[FC_STL_TYPE_ARG] = "";
     out->kind = fc_stl_classify(type, elem, sizeof elem, elem2, sizeof elem2);
-    (void)elem2; /* pair/map 的子形态展开依赖 varobj 原生子节点，P-a 不使用 */
 
     switch (out->kind) {
         case FC_STL_VECTOR: {
@@ -220,11 +249,103 @@ fc_result fc_stl_render(const char *type, const fc_stl_member *rows,
             if (!typed) return FC_OK;
             snprintf(out->expr, sizeof out->expr, "%s", vt);
             out->expand = FC_STL_RB_WALK;
-            if (n > FC_STL_RB_MAX_NODES) {
+            if (n > FC_STL_WALK_MAX_NODES) {
                 out->truncated = 1;
-                n = FC_STL_RB_MAX_NODES;
+                n = FC_STL_WALK_MAX_NODES;
             }
             out->count = (int)n;
+            return FC_OK;
+        }
+        case FC_STL_UMAP:
+        case FC_STL_USET: {
+            /* P-b 余段：哈希单链（穿桶）。规模取 _M_element_count，
+               桶数为摘要辅助；元素次序按链表序（与桶号无关）。 */
+            const fc_stl_member *ec = row_find(rows, nrows, "_M_element_count");
+            unsigned long long n = 0;
+            if (!ec || !parse_u64(ec->value, &n)) return FC_OK;
+            out->ok = 1;
+            const fc_stl_member *bc = row_find(rows, nrows, "_M_bucket_count");
+            unsigned long long b = 0;
+            if (bc && parse_u64(bc->value, &b))
+                snprintf(out->summary, sizeof out->summary,
+                         "size=%llu buckets=%llu", n, b);
+            else
+                snprintf(out->summary, sizeof out->summary, "size=%llu", n);
+            if (n == 0) { out->count = 0; return FC_OK; }
+            char vt[FC_STL_EXPR_CAP];
+            int typed = 0;
+            if (out->kind == FC_STL_UMAP && elem[0] && elem2[0])
+                typed = snprintf(vt, sizeof vt, "std::pair<const %s, %s>",
+                                 elem, elem2) < (int)sizeof vt;
+            else if (out->kind == FC_STL_USET && elem[0])
+                typed = snprintf(vt, sizeof vt, "%s", elem) < (int)sizeof vt;
+            if (!typed) return FC_OK; /* 模板实参不全：仅摘要 */
+            snprintf(out->expr, sizeof out->expr, "%s", vt);
+            out->expand = FC_STL_HB_WALK;
+            if (n > FC_STL_WALK_MAX_NODES) {
+                out->truncated = 1;
+                n = FC_STL_WALK_MAX_NODES;
+            }
+            out->count = (int)n;
+            return FC_OK;
+        }
+        case FC_STL_DEQUE: {
+            /* P-b 余段：分段映射。规模＝起止迭代器折算（跨块按 slot
+               距离换算）；走块参数（首块基址等）随手带出给 debug_ui。
+               两迭代器叶子同名，走 row_find2 按 start/finish 区分。 */
+            if (!elem[0] || elem_size == 0 || ptr_size == 0) return FC_OK;
+            unsigned long long sc = 0, sf = 0, sl = 0, sn = 0;
+            unsigned long long fcur = 0, ff = 0, fn = 0;
+            {
+                const fc_stl_member *r;
+                if (!(r = row_find2(rows, nrows, "_M_start", "_M_cur")) ||
+                    !parse_u64(r->value, &sc))
+                    return FC_OK;
+                if (!(r = row_find2(rows, nrows, "_M_start", "_M_first")) ||
+                    !parse_u64(r->value, &sf))
+                    return FC_OK;
+                if (!(r = row_find2(rows, nrows, "_M_start", "_M_last")) ||
+                    !parse_u64(r->value, &sl))
+                    return FC_OK;
+                if (!(r = row_find2(rows, nrows, "_M_start", "_M_node")) ||
+                    !parse_u64(r->value, &sn))
+                    return FC_OK;
+                if (!(r = row_find2(rows, nrows, "_M_finish", "_M_cur")) ||
+                    !parse_u64(r->value, &fcur))
+                    return FC_OK;
+                if (!(r = row_find2(rows, nrows, "_M_finish", "_M_first")) ||
+                    !parse_u64(r->value, &ff))
+                    return FC_OK;
+                if (!(r = row_find2(rows, nrows, "_M_finish", "_M_node")) ||
+                    !parse_u64(r->value, &fn))
+                    return FC_OK;
+            }
+            if (sl <= sf || sc < sf || sc > sl) return FC_OK; /* 首块失配 */
+            if (fcur < ff || fn < sn) return FC_OK;           /* 收尾失配 */
+            unsigned long long e = (sl - sf) / elem_size;
+            if (e == 0) return FC_OK;
+            unsigned long long off0 = (sc - sf) / elem_size;
+            unsigned long long offF = (fcur - ff) / elem_size;
+            if (off0 > e || offF > e) return FC_OK;
+            unsigned long long dslot = (fn - sn) / ptr_size; /* 跨块数 */
+            long long size = dslot == 0 ? (long long)offF - (long long)off0
+                : (long long)(e - off0) + (long long)(dslot - 1) * (long long)e
+                      + (long long)offF;
+            if (size < 0) return FC_OK;
+            out->ok = 1;
+            snprintf(out->summary, sizeof out->summary, "size=%lld", size);
+            if (size == 0) { out->count = 0; return FC_OK; }
+            snprintf(out->expr, sizeof out->expr, "%s", elem);
+            out->expand = FC_STL_DEQ_WALK;
+            out->deq_sf = sf;
+            out->deq_sn = sn;
+            out->deq_e = (int)e;
+            out->deq_off0 = (int)off0;
+            if ((unsigned long long)size > FC_STL_WALK_MAX_NODES) {
+                out->truncated = 1;
+                size = FC_STL_WALK_MAX_NODES;
+            }
+            out->count = (int)size;
             return FC_OK;
         }
         case FC_STL_PAIR:
@@ -270,6 +391,49 @@ int fc_stl_rb_value_expr(const char *value_type, unsigned long long addr,
     int l = snprintf(out, cap,
                      "((std::_Rb_tree_node<%s%s>*)0x%llx)->_M_value_field",
                      value_type, gap, addr);
+    if (l < 0 || l >= (int)cap) { out[0] = 0; return 0; }
+    return 1;
+}
+
+void fc_stl_hb_first_expr(const char *var, char *out, size_t cap) {
+    /* _M_before_begin 为幽灵节点：其 _M_nxt 即首元素节点。
+       var 为 varobj 名（dvNN），成员链直达叶子，不依赖行前缀。
+       路径按 GCC 14.2 bits/hashtable.h：_M_before_begin 是 _Hashtable
+       的直属成员（__node_base 型），单段直达，无中间包裹层。 */
+    if (out && cap)
+        snprintf(out, cap, "%s._M_h._M_before_begin._M_nxt", var ? var : "");
+}
+
+void fc_stl_hb_next_expr(unsigned long long addr, char *out, size_t cap) {
+    if (out && cap)
+        snprintf(out, cap, "((std::__detail::_Hash_node_base*)0x%llx)->_M_nxt",
+                 addr);
+}
+
+int fc_stl_hb_value_expr(const char *value_type, unsigned long long addr,
+                         char *out, size_t cap) {
+    if (!value_type || !value_type[0] || !out || !cap) return 0;
+    /* 节点模板后随 ", false>"、铸造后随 ')'，均无 ">>" 合并问题，
+       不需要 rb_value_expr 的 > 补格 */
+    int l = snprintf(out, cap,
+                     "((%s*)&((std::__detail::_Hash_node<%s, false>*)"
+                     "0x%llx)->_M_storage)",
+                     value_type, value_type, addr);
+    if (l < 0 || l >= (int)cap) { out[0] = 0; return 0; }
+    return 1;
+}
+
+void fc_stl_deq_slot_expr(unsigned long long slot0, int k, char *out,
+                          size_t cap) {
+    /* 解引用取槽位内的块基址；char** 指针步进绕开硬编码指针宽度 */
+    if (out && cap)
+        snprintf(out, cap, "*((char**)0x%llx + %d)", slot0, k);
+}
+
+int fc_stl_deq_value_expr(const char *elem_type, unsigned long long addr,
+                          char *out, size_t cap) {
+    if (!elem_type || !elem_type[0] || !out || !cap) return 0;
+    int l = snprintf(out, cap, "*(%s*)0x%llx", elem_type, addr);
     if (l < 0 || l >= (int)cap) { out[0] = 0; return 0; }
     return 1;
 }

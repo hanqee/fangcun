@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     snprintf(rows[1].name, sizeof rows[1].name, "%s", b->name);
     snprintf(rows[1].value, sizeof rows[1].value, "%s", b->value);
     fc_stl_view view;
-    assert(fc_stl_render(varo_get(&s, "v0")->type, rows, 2, 4, &view) == FC_OK);
+    assert(fc_stl_render(varo_get(&s, "v0")->type, rows, 2, 4, 0, &view) == FC_OK);
     assert(view.kind == FC_STL_VECTOR && view.ok == 1 && view.count == 4);
     assert(!strcmp(view.summary, "size=4"));
     assert(!strcmp(view.expr, "*(int*)0x555555559000 @ 4"));
