@@ -74,7 +74,8 @@
 
 - 2026-12-30 S1 三组提交落本地：`3341f79` feat(i18n) 四文案键与 Git 更名；`d37c44d` feat(options) 两级导航树与面包屑历史；`9ffa075` test(options) 九页布局与历史断言；台账收口 `7bf5597` docs(tasks)。
 - 2026-12-30 S2 两组提交落本地：`074d83f` feat(options) 配色表与度量标定（含英文 EOL 更名）；`81bea7d` docs(tasks) 0007 阶段表＋本台账收口。
-- 2026-12-30 S3 三组提交落本地：`10f4889` feat(options) 树顶搜索框与页面级过滤；`1c1792b` test(options) 过滤探针与匹配断言；docs 收口（0007 阶段表勾 S3＋本台账）随后一笔。S2/S3 及本笔 docs 均未推送远端（待用户指示）。
+- 2026-12-30 S3 三组提交落本地：`10f4889` feat(options) 树顶搜索框与页面级过滤；`1c1792b` test(options) 过滤探针与匹配断言；`e6a8655` docs(tasks) 0007 阶段表勾 S3＋本台账收口。
+- 2026-12-30 三端推送（用户明确指示）：快进 `5a9c495..e6a8655`（S2/S3 五笔）逐端完成——origin（GitHub）`5a9c495..e6a8655 main -> main`；gitee 同区间；gitcode 同区间且 `Git Hooks Checking [PASSED]`。推后 `git ls-remote <remote> refs/heads/main` 逐端核对，三端指针均为 `e6a8655`，与本地一致，同步完成。
 - 2026-12-30 三端推送（用户明确指示）：R1/R2 六笔已随早前批次推齐（远端基线 `86cce3e`）；本次快进 `86cce3e..7bf5597`（S1 四笔）逐端完成——origin（GitHub）`86cce3e..7bf5597 main -> main`；gitee 同区间；gitcode 同区间且 `Git Hooks Checking [PASSED]`。推后 `git ls-remote <remote> refs/heads/main` 逐端核对，三端指针均为 `7bf5597`，与本地一致，同步完成。
 
 ## 遗留问题与下一步
