@@ -550,6 +550,11 @@ struct cui_ctx {
     int *float_roots; int float_count, float_cap;
     int last_node;
     cui_id last_id;
+    /* Fangcun patch (0114): label of the menu item the keyboard highlight
+     * rests on, plus the frame it was seen on; the frame stamp goes stale so
+     * a reopened menu never reads a highlight from an earlier session. */
+    const char *fc_kbd_hl_label;
+    uint64_t fc_kbd_hl_frame;
 
     /* ids */
     cui_id id_stack[CUI_ID_STACK]; int id_depth;
@@ -10044,6 +10049,26 @@ cui_id cui_last_id(cui_ctx *ui) { return ui->last_id; }
 cui_rect cui_last_rect(cui_ctx *ui) { return cui__prev_rect(ui, ui->last_id); }
 cui_rect cui_get_rect(cui_ctx *ui, cui_id id) { return cui__prev_rect(ui, id); }
 bool cui_last_hovered(cui_ctx *ui) { return ui->last_id && ui->hot == ui->last_id; }
+
+/* Fangcun patch (0114): see cui.h. */
+bool cui_kbd_highlighted(cui_ctx *ui, const char *label) {
+    return ui->fc_kbd_hl_label && label && !strcmp(ui->fc_kbd_hl_label, label)
+        && ui->frame - ui->fc_kbd_hl_frame <= 1;
+}
+bool cui_key_take(cui_ctx *ui, cui_key key) {
+    if (key <= 0 || key >= CUI_KEY_COUNT || !ui->kpressed[key]) return false;
+    ui->kpressed[key] = 0;
+    return true;
+}
+void cui_key_post(cui_ctx *ui, cui_key key) {
+    if (key > 0 && key < CUI_KEY_COUNT) ui->kpressed[key] = 1;
+}
+void cui_popover_key_prime(cui_ctx *ui, const char *id) {
+    cui_id pid = cui_make_id(ui, id);
+    cui__menu_nav *nav = cui_state(ui, pid ^ 0x4E4156u, sizeof *nav);
+    nav->highlight = 0;
+    nav->keyboard = true;
+}
 
 bool cui_is_disabled(cui_ctx *ui) { return ui->disabled_depth > 0; }
 void cui_push_disabled(cui_ctx *ui, bool d) {
@@ -52581,7 +52606,7 @@ bool cui_popover_begin(cui_ctx *ui, const char *id, const cui_popover_opts *o) {
     if (p->open && p->opened_frame == ui->frame) anchor = ui->last_id;
     if (!p->anchor || p->opened_frame + 1 >= ui->frame) p->anchor = ui->last_id;
     anchor = p->anchor;
-    return cui__popup_begin(ui, pid, anchor, o->placement, o->width, o->pad > 0 ? o->pad : 16, o->gap > 0 ? o->gap : 10, false);
+    return cui__popup_begin(ui, pid, anchor, o->placement, o->width, o->pad > 0 ? o->pad : 16, o->gap > 0 ? o->gap : 10, o->menu);
 }
 
 void cui_popover_end(cui_ctx *ui) { cui__popup_end(ui); }
@@ -52694,6 +52719,10 @@ bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *
        cui_last_hovered/cui_last_rect work on it (hover-opened submenus). */
     ui->last_id = id;
     ui->last_node = i;
+    /* Fangcun patch (0114): record the keyboard-highlighted label, excluding
+       the mouse (r.hovered clears nav->keyboard), so a host may open a
+       hover-style submenu from keyboard focus on its trigger item. */
+    if (hl && nav && nav->keyboard) { ui->fc_kbd_hl_label = label; ui->fc_kbd_hl_frame = ui->frame; }
     return chosen;
 }
 

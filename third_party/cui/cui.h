@@ -770,6 +770,19 @@ CUI_API cui_rect cui_last_rect(cui_ctx *ui);
 /* Rectangle of any component or box id from the latest layout. */
 CUI_API cui_rect cui_get_rect(cui_ctx *ui, cui_id id);
 CUI_API bool cui_last_hovered(cui_ctx *ui);
+/* Fangcun patch (0114): true while the keyboard highlight rests on a menu
+ * item with this label (seen this frame or the previous one); lets an app
+ * open a hover-style submenu while keyboard focus sits on its trigger item. */
+CUI_API bool cui_kbd_highlighted(cui_ctx *ui, const char *label);
+/* Fangcun patch (0114): take clears a pending keydown (the host re-posts it
+ * later with post when its intended consumer draws); post marks one pending. */
+CUI_API bool cui_key_take(cui_ctx *ui, cui_key key);
+CUI_API void cui_key_post(cui_ctx *ui, cui_key key);
+/* Fangcun patch (0114): prime the menu nav of the named popover (same id
+ * scope as cui_popover_open) so its items start with the keyboard highlight
+ * on the first item. Call it on the frame the popover opens from the
+ * keyboard — the open itself resets the nav to no-highlight, mouse mode. */
+CUI_API void cui_popover_key_prime(cui_ctx *ui, const char *id);
 CUI_API bool cui_is_disabled(cui_ctx *ui);
 CUI_API void cui_push_disabled(cui_ctx *ui, bool disabled);
 CUI_API void cui_pop_disabled(cui_ctx *ui);
@@ -994,8 +1007,9 @@ typedef enum cui_placement {
 } cui_placement;
 
 /* Popover anchored to the previous component. Toggle it with
- * cui_popover_toggle / cui_popover_open. */
-typedef struct cui_popover_opts { int _; cui_placement placement; float width; float pad; float gap; } cui_popover_opts;
+ * cui_popover_toggle / cui_popover_open. menu=true lets the popover drive its
+ * items with the same UP/DOWN keyboard highlight a dropdown menu gets. */
+typedef struct cui_popover_opts { int _; cui_placement placement; float width; float pad; float gap; bool menu; } cui_popover_opts;
 CUI_API bool cui_popover_begin(cui_ctx *ui, const char *id, const cui_popover_opts *opts);
 CUI_API void cui_popover_end(cui_ctx *ui);
 
