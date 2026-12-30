@@ -36,6 +36,8 @@ cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 /* Effective visible rect: the node itself intersected with every clipping
    ancestor. Empty means hidden (scrolled/clip-folded); a nonempty result may
@@ -536,6 +538,167 @@ static int nav_count(cui_ctx *ui, const char *label, float xmax) {
     return c;
 }
 
+/* 0113：Git 作业进度窗渲染三态（运行中有进度／运行中提交无进度／失败）
+   与 pump 终态语义（失败保窗、成功关窗清草稿、取消关窗）。渲染态由
+   dlg 字段直驱（作业指针仅判空，不解读内容）。 */
+static int probe_git_op_dialog_render(float vw, float vh) {
+    cui_ctx_desc desc;
+    memset(&desc, 0, sizeof desc);
+    cui_ctx *ui = cui_create(&desc);
+    assert(ui);
+    cui_set_viewport(ui, vw, vh, 1.0f);
+    memset(&state, 0, sizeof state);
+    state.session.active = -1;
+    state.session.pending_close = -1;
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.prefs.preferences = ui_default_settings();
+    for (int pass = 0; pass < 3; pass++) {
+        state.dlg.open[FC_DIALOG_GIT_OP] = true;
+        state.dlg.git_op_job = (fc_git_op_job *)(long)1;   /* 仅用于判空，不解读 */
+        state.dlg.git_op_kind = pass == 0 ? FC_GIT_OP_PUSH : FC_GIT_OP_COMMIT;
+        state.dlg.git_op_pct = pass == 0 ? 55 : 0;
+        strcpy(state.dlg.git_op_phase, pass == 0 ? "Writing objects" : "");
+        state.dlg.git_op_err[0] = 0;
+        state.dlg.git_op_output[0] = 0;
+        if (pass == 2) {   /* 失败态：无作业在跑 */
+            state.dlg.git_op_job = NULL;
+            state.dlg.git_op_kind = FC_GIT_OP_PULL;
+            strcpy(state.dlg.git_op_err, "fatal: test failure");
+            strcpy(state.dlg.git_op_output, "line one\nline two");
+        }
+        for (int frame = 0; frame < 4; frame++) {
+            cui_begin_frame(ui, 1.0f / 60);
+            apply_text_scale(&state, ui);
+            draw_git_dialogs(ui);   /* 直调对话框；pump 在 draw_frame 内会真解引用假指针，语义另由真作业探针覆盖 */
+            cui_end_frame(ui);
+        }
+        int running_txt = 0, failed_txt = 0, phase_txt = 0, pct_txt = 0,
+            cancel_btn = 0, close_btn = 0, out_label = 0, err_txt = 0, title_txt = 0;
+        for (int i = 0; i < ui->node_count; i++) {
+            cui_node *n = &ui->nodes[i];
+            if (!n->text) continue;
+            if (!strcmp(n->text, fc_text(UI_GIT_OP_RUNNING))) running_txt++;
+            if (!strcmp(n->text, fc_text(UI_GIT_OP_FAILED))) failed_txt++;
+            if (strstr(n->text, "Writing objects")) phase_txt++;
+            if (!strcmp(n->text, "55%")) pct_txt++;
+            if (!strcmp(n->text, fc_text(UI_GIT_OP_CANCEL))) cancel_btn++;
+            if (!strcmp(n->text, fc_text(UI_GIT_OP_CLOSE))) close_btn++;
+            if (!strcmp(n->text, fc_text(UI_GIT_OP_OUTPUT))) out_label++;
+            if (!strcmp(n->text, "fatal: test failure")) err_txt++;
+            if (pass == 0 && !strcmp(n->text, fc_text(UI_GIT_PUSH))) title_txt++;
+            if (pass == 1 && !strcmp(n->text, fc_text(UI_GIT_COMMIT_BTN))) title_txt++;
+            if (pass == 2 && !strcmp(n->text, fc_text(UI_GIT_PULL))) title_txt++;
+        }
+        if (pass == 0 && !(running_txt == 1 && phase_txt == 1 && pct_txt == 1 &&
+                           cancel_btn == 1 && close_btn == 0 && failed_txt == 0 &&
+                           title_txt >= 1)) return 1;
+        if (pass == 1 && !(running_txt == 1 && pct_txt == 0 && cancel_btn == 1 &&
+                           close_btn == 0 && failed_txt == 0 && title_txt >= 1)) return 2;
+        if (pass == 2 && !(failed_txt == 1 && err_txt >= 1 && out_label == 1 &&
+                           close_btn == 1 && cancel_btn == 0 && running_txt == 0 &&
+                           title_txt >= 1)) return 3;
+    }
+    cui_destroy(ui);
+    return 0;
+}
+
+/* 自建假 git（目录标记开关），驱动真实作业线程走 pump 的三条终态路径。 */
+static int probe_git_op_pump(void) {
+    char tmpl[] = "/tmp/fcgitopXXXXXX";
+    char *root = mkdtemp(tmpl);
+    if (!root) return 9;
+    char bin_dir[FC_PATH_CAP], git_path[FC_PATH_CAP];
+    char d_ok[FC_PATH_CAP], d_fail[FC_PATH_CAP], d_sleep[FC_PATH_CAP];
+    snprintf(bin_dir, sizeof bin_dir, "%s/bin", root);
+    snprintf(git_path, sizeof git_path, "%s/git", bin_dir);
+    snprintf(d_ok, sizeof d_ok, "%s/ws-ok", root);
+    snprintf(d_fail, sizeof d_fail, "%s/ws-fail", root);
+    snprintf(d_sleep, sizeof d_sleep, "%s/ws-sleep", root);
+    mkdir(bin_dir, 0755); mkdir(d_ok, 0755); mkdir(d_fail, 0755); mkdir(d_sleep, 0755);
+    FILE *f = fopen(git_path, "wb");
+    if (!f) return 10;
+    fputs("#!/bin/sh\n"
+          "case \"$1\" in\n"
+          "commit)\n"
+          "  echo '[main abc123] draft'\n"
+          "  echo ' 1 file changed'\n"
+          "  exit 0 ;;\n"
+          "pull)\n"
+          "  if [ -f .sleep ]; then sleep 30; exit 0; fi\n"
+          "  if [ -f .fail ]; then\n"
+          "    printf 'fatal: not a git repository\\n' >&2\n"
+          "    exit 128\n"
+          "  fi\n"
+          "  printf 'Already up to date.\\n'\n"
+          "  exit 0 ;;\n"
+          "esac\n"
+          "exit 64\n", f);
+    fclose(f);
+    chmod(git_path, 0755);
+    char marker[FC_PATH_CAP];
+    snprintf(marker, sizeof marker, "%s/.fail", d_fail); 
+    { FILE *m = fopen(marker, "wb"); if (m) { fputc('1', m); fclose(m); } }
+    snprintf(marker, sizeof marker, "%s/.sleep", d_sleep);
+    { FILE *m = fopen(marker, "wb"); if (m) { fputc('1', m); fclose(m); } }
+
+    int rc = 0;
+    /* A. 拉取失败（exit 128）：对话框保留，输出与摘要行落在 dlg 字段。 */
+    memset(&state, 0, sizeof state);
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.dlg.open[FC_DIALOG_GIT_OP] = true;
+    state.dlg.git_op_job = fc_git_op_start(git_path, d_fail, FC_GIT_OP_PULL, NULL);
+    if (!state.dlg.git_op_job) { rc = 1; goto cleanup; }
+    for (int t = 0; t < 5000 && state.dlg.git_op_job; t += 20) {
+        git_op_pump(&state);
+        if (state.dlg.git_op_job) usleep(20000);
+    }
+    if (state.dlg.git_op_job) { rc = 2; goto cleanup; }
+    if (!state.dlg.open[FC_DIALOG_GIT_OP]) { rc = 3; goto cleanup; }
+    if (!strstr(state.dlg.git_op_err, "fatal: not a git repository") ||
+        !strstr(state.dlg.git_op_output, "fatal: not a git repository")) { rc = 4; goto cleanup; }
+
+    /* B. 提交成功：自动关作业窗与提交窗、清草稿、状态栏报已完成。 */
+    strcpy(state.dlg.git_commit_msg, "draft");
+    state.dlg.open[FC_DIALOG_GIT_COMMIT] = true;
+    state.dlg.open[FC_DIALOG_GIT_OP] = true;
+    snprintf(state.session.workspace, sizeof state.session.workspace, "%s", d_ok);
+    state.dlg.git_op_job = fc_git_op_start(git_path, d_ok, FC_GIT_OP_COMMIT, "draft");
+    if (!state.dlg.git_op_job) { rc = 5; goto cleanup; }
+    for (int t = 0; t < 5000 && state.dlg.git_op_job; t += 20) {
+        git_op_pump(&state);
+        if (state.dlg.git_op_job) usleep(20000);
+    }
+    if (state.dlg.git_op_job) { rc = 6; goto cleanup; }
+    if (state.dlg.open[FC_DIALOG_GIT_OP] || state.dlg.open[FC_DIALOG_GIT_COMMIT]) { rc = 7; goto cleanup; }
+    if (state.dlg.git_commit_msg[0]) { rc = 8; goto cleanup; }
+    if (state.session.last_message_key != UI_RESULT_OK) { rc = 12; goto cleanup; }
+
+    /* C. 长拉取取消：关窗并报“已取消”。 */
+    memset(&state, 0, sizeof state);
+    state.session.last_message_key = UI_TEXT_COUNT;
+    state.dlg.open[FC_DIALOG_GIT_OP] = true;
+    state.dlg.git_op_job = fc_git_op_start(git_path, d_sleep, FC_GIT_OP_PULL, NULL);
+    if (!state.dlg.git_op_job) { rc = 13; goto cleanup; }
+    usleep(200000);   /* 让 worker 进入 sleep 30 */
+    if (!state.dlg.git_op_job) { rc = 14; goto cleanup; }
+    fc_git_op_cancel(state.dlg.git_op_job);
+    for (int t = 0; t < 4000 && state.dlg.git_op_job; t += 20) {
+        git_op_pump(&state);
+        if (state.dlg.git_op_job) usleep(20000);
+    }
+    if (state.dlg.git_op_job) { rc = 15; goto cleanup; }
+    if (state.dlg.open[FC_DIALOG_GIT_OP]) { rc = 16; goto cleanup; }
+    if (state.session.last_message_key != UI_GIT_OP_CANCELLED) { rc = 17; goto cleanup; }
+
+cleanup:
+    snprintf(marker, sizeof marker, "%s/.fail", d_fail); unlink(marker);
+    snprintf(marker, sizeof marker, "%s/.sleep", d_sleep); unlink(marker);
+    unlink(git_path);
+    rmdir(bin_dir); rmdir(d_ok); rmdir(d_fail); rmdir(d_sleep);
+    rmdir(root);
+    return rc;
+}
+
 static void probe_frames(cui_ctx *ui, int n) {
     for (int f = 0; f < n; f++) {
         cui_begin_frame(ui, 1.0f / 60);
@@ -644,7 +807,18 @@ int main(void) {
         printf("payload dialog renders wrong (code %d)\n", pl_bad);
         failures++;
     }
+    /* 0113：Git 作业进度窗三态渲染＋pump 终态语义。 */
+    int go_bad = probe_git_op_dialog_render(1200, 780);
+    if (go_bad) {
+        printf("git op dialog renders wrong (code %d)\n", go_bad);
+        failures++;
+    }
+    go_bad = probe_git_op_pump();
+    if (go_bad) {
+        printf("git op pump semantics wrong (code %d)\n", go_bad);
+        failures++;
+    }
     if (failures) { printf("FAIL: %d layout problem(s)\n", failures); return 1; }
-    puts("PASS: nine options pages and dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent; payload status line and failed dialog render per state");
+    puts("PASS: nine options pages and dialog pages at four window sizes and two zooms; horizontal controls and long-label popup stay bounded, footer visible, body scrolls only when needed; edition manifest renders per state and disappears when absent; payload status line and failed dialog render per state; git op progress dialog and pump terminal semantics render per state");
     return 0;
 }
