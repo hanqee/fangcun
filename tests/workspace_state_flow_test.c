@@ -73,8 +73,13 @@ int main(int argc, char **argv) {
     assert(expanded);
     *expanded = true;
 
-    /* 切到 B：先为 A 落盘，再关闭干净 tab（脏 tab 保留），B 无状态 → 默认布局 */
+    /* 切到 B：先为 A 落盘，再关闭干净 tab（脏 tab 保留），B 无状态 → 默认布局
+       （0115 切①：预置在途作业，断言切换工作区时置停） */
+    g_job.active = 1;
+    g_job.cancel = 0;
     apply_workspace(a, dir_b);
+    assert(g_job.cancel == 1); /* 在途构建/运行作业获停 */
+    g_job.cancel = 0;
     char json_path[FC_PATH_CAP];
     assert(snprintf(json_path, sizeof json_path, "%s/.fangcun/workspace.json", dir_a)
            < (int)sizeof json_path);
@@ -83,8 +88,13 @@ int main(int argc, char **argv) {
     assert(a->ui.sidebar_ratio == 0.22f && !a->ui.bottom_visible && !a->ui.agent_panel_visible);
     assert(a->session.folder_count == 0);
 
-    /* 回到 A：布局、面板、目录树与标签页全部恢复，脏标签仍在（脏 1 + 恢复 2） */
+    /* 回到 A：布局、面板、目录树与标签页全部恢复，脏标签仍在（脏 1 + 恢复 2）
+       （0115 切①：再次切换同样置停） */
+    g_job.cancel = 0;
     apply_workspace(a, dir_a);
+    assert(g_job.cancel == 1);
+    g_job.cancel = 0;
+    g_job.active = 0;
     assert(a->session.count == 3);
     bool saw_main = false, saw_md = false;
     for (int i = 0; i < a->session.count; i++) {
@@ -177,10 +187,18 @@ int main(int argc, char **argv) {
     cui_app_destroy(app);
     app = NULL;
 
+    /* 0115 切①：关闭文件夹同样置停在途作业 */
+    g_job.active = 1;
+    g_job.cancel = 0;
+    close_folder(a);
+    assert(g_job.cancel == 1);
+    g_job.active = 0;
+    g_job.cancel = 0;
+
     while (a->session.count) remove_tab(a, a->session.count - 1);
     free(a);
     puts("PASS: workspace save-on-switch, clean-tab close with dirty keep, layout/tabs/"
          "folders/md/active restore, persist-on-tab-edit, portable rel paths, "
-         "gitignore prompt gating, dialog render");
+         "gitignore prompt gating, dialog render, job stop on switch/close");
     return 0;
 }
