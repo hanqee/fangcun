@@ -16,7 +16,9 @@ typedef struct {
     char name[64];                    /* display name in the panel picker */
     fc_agent_provider provider;       /* 1 anthropic, 2 openai, 3 custom */
     char base_url[256];               /* endpoint base, e.g. https://api.example.com/v1 */
-    char api_key[256];                /* user's own key; stored as-is, this machine only */
+    /* 0118（批次 E）：内存中恒为明文；加密仅发生在落盘边界——
+       Windows 按用户域 DPAPI 存 "fcenc:<base64>"，POSIX 明文直存但文件收紧 0600。 */
+    char api_key[256];
     char model[128];                  /* model id sent to the provider */
     int context_window;               /* token budget; 0 = FC_AGENT_CTX_DEFAULT */
     /* 0083 S6（3.5）：离线降级保存——校验失败仍保存时置位，列表行标警示。 */
@@ -60,6 +62,10 @@ typedef struct {
     fc_model models[FC_MODEL_MAX];
     int model_count;
     int default_model;
+    /* 0118（批次 E）：非持久化加载标志——读到旧式明文存储的 key 时置 1
+       （Windows 才有意义），ui_load_settings_migrating 据此自动重写落盘
+       迁入 DPAPI 密文；save 从不写出此字段，POSIX 恒 0。 */
+    int raw_key_seen;
     /* logging: hidden developer mode state. dev_mode 0/1; log_level indexes
        fc_log_level (0 error .. 3 debug). Absent keys keep the defaults. */
     int dev_mode;

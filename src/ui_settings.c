@@ -17,6 +17,7 @@
 #else
 #include <direct.h>
 #include <windows.h>
+#include <wincrypt.h>
 #include <wchar.h>
 #endif
 
@@ -363,7 +364,152 @@ static int json_string_array(const cJSON *arr, char (*out)[FC_PATH_CAP],
     return 1;
 }
 
-static int json_model(const cJSON *item, fc_model *m) {
+/* ---- 0118（批次 E）：apiKey 落盘加密边界 ----
+   fc_model.api_key 在内存恒为明文，加密只发生在存储边界。
+   Windows：用户域 DPAPI 存 "fcenc:<base64>"；POSIX：明文直存（文件 chmod 0600
+   在 save 侧收紧），不自造对称加密——无密钥管理基础设施，伪加密是伪安全。 */
+#ifdef _WIN32
+
+static const char kFcenc[] = "fcenc:";
+
+static void b64_encode(const unsigned char *in, size_t n, char *out) {
+    static const char tab[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < n) v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < n) v |= (unsigned)in[i + 2];
+        out[o++] = tab[(v >> 18) & 63];
+        out[o++] = tab[(v >> 12) & 63];
+        out[o++] = (i + 1 < n) ? tab[(v >> 6) & 63] : '=';
+        out[o++] = (i + 2 < n) ? tab[v & 63] : '=';
+    }
+    out[o] = 0;
+}
+
+static int b64_value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static size_t b64_decode(const char *in, size_t n, unsigned char *out, size_t cap) {
+    if (!n || n % 4) return 0;
+    size_t groups = n / 4, o = 0;
+    for (size_t g = 0; g < groups; g++) {
+        const char *q = in + g * 4;
+        int pad = 0;
+        if (q[3] == '=') pad = 1;
+        if (q[2] == '=' && pad) pad = 2;
+        if (pad && g + 1 != groups) return 0;      /* '=' 只允许出现在末组 */
+        for (int k = 4 - pad; k < 4; k++)
+            if (q[k] != '=') return 0;
+        unsigned v = 0;
+        for (int k = 0; k < 4 - pad; k++) {
+            int six = b64_value(q[k]);
+            if (six < 0) return 0;
+            v = (v << 6) | (unsigned)six;
+        }
+        v <<= 6 * (unsigned)pad;
+        if (o + (size_t)(3 - pad) > cap) return 0;
+        out[o++] = (unsigned char)(v >> 16);
+        if (pad < 2) out[o++] = (unsigned char)(v >> 8);
+        if (pad < 1) out[o++] = (unsigned char)v;
+    }
+    return o;
+}
+
+/* 加密落盘串：malloc 返回（调用方 free）；加密失败回退明文并留痕——丢了
+   key 比存一次明文更伤用户。 */
+static char *secret_store(const char *plain) {
+    if (!plain) return NULL;
+    if (!plain[0]) { char *e = malloc(1); if (e) e[0] = 0; return e; }
+    DATA_BLOB in, out;
+    in.cbData = (DWORD)strlen(plain);
+    in.pbData = (BYTE *)plain;               /* CryptProtectData 只读输入 */
+    if (!CryptProtectData(&in, L"fangcun-ui-api-key", NULL, NULL, NULL, 0, &out)) {
+        FC_LOGW("cfg", "CryptProtectData failed; api key stays plaintext");
+        char *dup = malloc(strlen(plain) + 1);
+        if (dup) strcpy(dup, plain);
+        return dup;
+    }
+    size_t b64_len = ((out.cbData + 2) / 3) * 4 + 1;
+    char *stored = malloc(6 + b64_len);
+    if (!stored) { LocalFree(out.pbData); return NULL; }
+    memcpy(stored, kFcenc, 6);
+    b64_encode(out.pbData, out.cbData, stored + 6);
+    LocalFree(out.pbData);
+    return stored;
+}
+
+/* 与 json_string 同一返回语义（1＝字段可用，0＝拒绝整个文件）。
+   解密坏 → key 置空＋留痕，仍返回 1：坏密文不应牵连该模型的其它字段。 */
+static int secret_parse(const char *stored, char *out, size_t cap, int *raw_seen) {
+    if (!strncmp(stored, kFcenc, 6)) {
+        const char *b64 = stored + 6;
+        size_t b64n = strlen(b64);
+        unsigned char *blob = malloc(b64n / 4 * 3 + 3);
+        if (!blob) { out[0] = 0; return 1; }
+        size_t n = b64_decode(b64, b64n, blob, b64n / 4 * 3 + 3);
+        DATA_BLOB in, dec;
+        BOOL ok = n > 0;
+        if (ok) {
+            in.cbData = (DWORD)n;
+            in.pbData = blob;
+            ok = CryptUnprotectData(&in, NULL, NULL, NULL, NULL, 0, &dec);
+        }
+        free(blob);
+        if (!ok || dec.cbData >= cap) {
+            if (ok) LocalFree(dec.pbData);
+            out[0] = 0;
+            FC_LOGW("cfg", "api key decrypt failed (other user or machine?); key cleared");
+            return 1;
+        }
+        memcpy(out, dec.pbData, dec.cbData);
+        out[dec.cbData] = 0;
+        LocalFree(dec.pbData);
+        return 1;
+    }
+    /* 旧式明文存储：兼容读入，标记待加密迁移。 */
+    if (raw_seen && stored[0]) *raw_seen = 1;
+    if (strlen(stored) >= cap) return 0;
+    strcpy(out, stored);
+    return 1;
+}
+
+#else /* POSIX：明文直存＋0600 文件权限，无迁移语义 */
+
+static char *secret_store(const char *plain) {
+    if (!plain) return NULL;
+    char *dup = malloc(strlen(plain) + 1);
+    if (dup) strcpy(dup, plain);
+    return dup;
+}
+
+static int secret_parse(const char *stored, char *out, size_t cap, int *raw_seen) {
+    (void)raw_seen;
+    if (strlen(stored) >= cap) return 0;
+    strcpy(out, stored);
+    return 1;
+}
+
+#endif
+
+/* 模型对象里的 "apiKey" 字段读取；存储串恶性膨胀（>1024）直接拒绝文件。 */
+static int secret_read(const cJSON *obj, const char *key_name, char *out,
+                       size_t cap, int *raw_seen) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(obj, key_name);
+    if (!it) return 1;                    /* 缺键保持调用方默认（空 key） */
+    if (!cJSON_IsString(it)) return 0;
+    if (strlen(it->valuestring) > 1024) return 0;
+    return secret_parse(it->valuestring, out, cap, raw_seen);
+}
+
+static int json_model(const cJSON *item, fc_model *m, int *raw_seen) {
     if (!cJSON_IsObject(item)) return 0;
     int provider = 0, cw = 0, found = 0;
     char name[sizeof m->name], base[sizeof m->base_url], key[sizeof m->api_key],
@@ -371,7 +517,7 @@ static int json_model(const cJSON *item, fc_model *m) {
     name[0] = base[0] = key[0] = model[0] = 0;
     if (!json_string(item, "name", name, sizeof name) ||
         !json_string(item, "baseUrl", base, sizeof base) ||
-        !json_string(item, "apiKey", key, sizeof key) ||
+        !secret_read(item, "apiKey", key, sizeof key, raw_seen) ||
         !json_string(item, "model", model, sizeof model) ||
         !json_int(item, "contextWindow", 0, 100000000, &cw, &found)) return 0;
     const cJSON *p = cJSON_GetObjectItemCaseSensitive(item, "provider");
@@ -468,7 +614,7 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 cJSON *it = NULL;
                 int bad = 0;
                 cJSON_ArrayForEach(it, models) {
-                    if (!json_model(it, &out->models[i])) { bad = 1; break; }
+                    if (!json_model(it, &out->models[i], &out->raw_key_seen)) { bad = 1; break; }
                     i++;
                 }
                 if (bad) break;
@@ -613,7 +759,11 @@ int ui_save_settings(const char *path, ui_settings settings) {
         cJSON_AddStringToObject(item, "name", m->name);
         cJSON_AddStringToObject(item, "provider", ui_provider_names[m->provider - 1]);
         cJSON_AddStringToObject(item, "baseUrl", m->base_url);
-        cJSON_AddStringToObject(item, "apiKey", m->api_key);
+        {   /* 0118（批次 E）：落盘串经 secret 边界（Windows DPAPI），空串原样。 */
+            char *stored = secret_store(m->api_key);
+            cJSON_AddStringToObject(item, "apiKey", stored ? stored : m->api_key);
+            free(stored);
+        }
         cJSON_AddStringToObject(item, "model", m->model);
         cJSON_AddNumberToObject(item, "contextWindow", m->context_window);
         if (m->unverified) cJSON_AddBoolToObject(item, "unverified", true);
@@ -658,6 +808,12 @@ int ui_save_settings(const char *path, ui_settings settings) {
         remove_settings_file(temp);
         return 0;
     }
+#ifndef _WIN32
+    /* 0118（批次 E）：POSIX 无 DPAPI 等价物，明文保留但文件收紧 0600；
+       失败仅留痕（FAT/exFAT 等不支持权限的载体），保存本身仍算成功。 */
+    if (chmod(path, 0600) != 0)
+        FC_LOGW("cfg", "chmod 0600 on settings failed: %.128s", path);
+#endif
     return 1;
 }
 
@@ -743,7 +899,13 @@ static int sibling_txt_path(const char *json_path, char *out, size_t cap) {
    .bak), then the pre-install-dir location. */
 int ui_load_settings_migrating(const char *path, ui_settings *out) {
     if (!path || !out) return 0;
-    if (ui_load_settings(path, out)) return 1;
+    if (ui_load_settings(path, out)) {
+        /* 0118（批次 E）：读到旧式明文存储的 key 时启动即重写落盘
+           （Windows 迁入 DPAPI 密文）；失败不阻断启动，下次启动再试。 */
+        if (out->raw_key_seen && !ui_save_settings(path, *out))
+            FC_LOGW("cfg", "re-saving settings to encrypt api keys failed");
+        return 1;
+    }
     char txt[FC_PATH_CAP];
     if (sibling_txt_path(path, txt, sizeof txt) && ui_load_settings(txt, out)) {
         if (ui_save_settings(path, *out)) {

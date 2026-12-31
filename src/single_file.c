@@ -10,7 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>   /* 0117 D5：discard_build_dir 需要 DeleteFileW/RemoveDirectoryW；
+                           该函数位于 win.inc include 点之前，等 win.inc 自带不可见 */
+#else
 #include <fcntl.h>
 #include <unistd.h>
 #endif

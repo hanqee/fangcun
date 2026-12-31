@@ -68,7 +68,7 @@ LDLIBS += $(WIN_STARTUP) $(WIN_SYSROOT)/lib/libmingw32.a $(WIN_SYSROOT)/lib/libm
           $(WIN_SYSROOT)/lib/libmingwex.a $(WIN_SYSROOT)/lib/libmsvcrt-os.a $(WIN_BUILTINS) \
           -lkernel32 -ladvapi32
 endif
-LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp -lwinpthread
+LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp -lwinpthread -lcrypt32
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
 LDFLAGS += -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework OpenGL -framework CoreFoundation
