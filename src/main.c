@@ -856,15 +856,6 @@ static int job_busy(app_state *a);
 static int job_start(app_state *a, editor_tab *tab, int do_run, int project_mode, int debug_force);
 static void debug_start_action(app_state *a);
 
-static void run_file(app_state *a) {
-    editor_tab *tab = current(a);
-    if (!tab || job_busy(a)) return;
-    if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) return;
-    reset_execution(tab);
-    if (!job_start(a, tab, 1, 0, 0)) return;
-    show_bottom(a, 0); /* 构建流式输出；进入运行阶段后 pump 切到运行标签 */
-}
-
 /* F9 in single-file mode: compile and link, but never execute. */
 static void compile_file(app_state *a) {
     editor_tab *tab = current(a);
@@ -1636,21 +1627,6 @@ static void build_project(app_state *a) {
     show_bottom(a, 0);
 }
 
-/* Project-mode F5: save everything, configure+build, then run the executable
-   when one was produced. Library projects build only (decision 0002). */
-static void run_project(app_state *a) {
-    if (job_busy(a)) return;
-    const char *name = base_name(a->session.workspace);
-    if (fc_project_name_valid(name) != FC_OK) {
-        message_text(a, UI_PROJECT_NOT_TARGET);
-        return;
-    }
-    if (dirty_tabs(a) && !save_all(a)) return;
-    reset_project_exec(a);
-    if (!job_start(a, NULL, 1, 1, 0)) return;
-    show_bottom(a, 0);
-}
-
 static void refresh_git(app_state *a) {
     if (!a->session.workspace[0]) return;
     /* fc_git_state 约 2MB，放栈上会击穿 Windows 默认 1MB 栈（0xc00000fd）；
@@ -1778,10 +1754,58 @@ static void git_op_pump(app_state *a) {
 }
 
 /* F5 semantics (decision 0002): a project workspace always runs the project
-   flow; a plain folder or no workspace keeps the single-file behaviour. */
+   flow; a plain folder or no workspace keeps the single-file behaviour.
+   0116（批次 C3）：返回 1＝任务已受理；0＝未启动并把英文原因写进 err，
+   ide_build_run 据此对模型回真话，UI 入口忽略返回值只看 session.message。 */
+static int build_run_dispatch(app_state *a, char *err, size_t cap) {
+    if (a->session.project_mode) {
+        if (job_busy(a)) {
+            snprintf(err, cap, "error: a build/run job is already active");
+            return 0;
+        }
+        const char *name = base_name(a->session.workspace);
+        if (fc_project_name_valid(name) != FC_OK) {
+            message_text(a, UI_PROJECT_NOT_TARGET);
+            snprintf(err, cap, "error: the workspace is not a runnable project target");
+            return 0;
+        }
+        if (dirty_tabs(a) && !save_all(a)) {
+            snprintf(err, cap, "error: saving dirty tabs failed");
+            return 0;
+        }
+        reset_project_exec(a);
+        if (!job_start(a, NULL, 1, 1, 0)) {
+            snprintf(err, cap, "error: could not start the job");
+            return 0;
+        }
+    } else {
+        editor_tab *tab = current(a);
+        if (!tab) {
+            snprintf(err, cap, "error: no C/C++ file tab is active to run");
+            return 0;
+        }
+        if (job_busy(a)) {
+            snprintf(err, cap, "error: a build/run job is already active");
+            return 0;
+        }
+        if ((tab->doc.dirty || !tab->doc.has_path) && !save_file(a)) {
+            snprintf(err, cap, "error: saving the current file failed");
+            return 0;
+        }
+        reset_execution(tab);
+        if (!job_start(a, tab, 1, 0, 0)) {
+            snprintf(err, cap, "error: could not start the job");
+            return 0;
+        }
+    }
+    show_bottom(a, 0);
+    snprintf(err, cap, "ok");
+    return 1;
+}
+
 static void build_run_action(app_state *a) {
-    if (a->session.project_mode) run_project(a);
-    else run_file(a);
+    char err[256];
+    (void)build_run_dispatch(a, err, sizeof err);
 }
 
 static void compile_action(app_state *a) {
@@ -3218,6 +3242,30 @@ static void agent_sync_tab(app_state *a, const char *path) {
     }
 }
 
+/* 0116（批次 C2）：整文件先写 <path>.fctmp 再替换目标；写或替换失败时
+   原文件字节不动。POSIX rename 原子替换已有文件；Windows 的 C rename
+   不覆盖已存在目标，走 MoveFileExW(REPLACE_EXISTING)。 */
+static int agent_write_atomic(const char *path, const char *data, size_t len) {
+    char tmp[FC_PATH_CAP + 16];
+    if (snprintf(tmp, sizeof tmp, "%s.fctmp", path) >= (int)sizeof tmp) return 0;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    int ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(tmp); return 0; }
+#ifdef _WIN32
+    wchar_t *wfrom = fc_wide(tmp), *wto = fc_wide(path);
+    if (!wfrom || !wto) { free(wfrom); free(wto); remove(tmp); return 0; }
+    int moved = MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    free(wfrom); free(wto);
+    if (!moved) { remove(tmp); return 0; }
+    return 1;
+#else
+    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
+    return 1;
+#endif
+}
+
 /* Execute an approved tool call. Result text goes back to the model. */
 static void agent_execute_tool(app_state *a, const char *name,
                                const char *args_json, char *out, size_t cap) {
@@ -3244,8 +3292,11 @@ static void agent_execute_tool(app_state *a, const char *name,
             }
         }
     } else if (!strcmp(name, "ide_build_run")) {
-        build_run_action(a);
-        snprintf(out, cap, "build and run triggered; see the Build/Run output panel");
+        char err[256];
+        if (build_run_dispatch(a, err, sizeof err))
+            snprintf(out, cap, "build and run started; see the Build/Run output panel");
+        else
+            snprintf(out, cap, "%s", err);
     } else if (!strcmp(name, "ide_apply_patch")) {
         const cJSON *jp = cJSON_GetObjectItem(args, "path");
         const cJSON *jold = cJSON_GetObjectItem(args, "old");
@@ -3259,18 +3310,14 @@ static void agent_execute_tool(app_state *a, const char *name,
         } else {
             FILE *f = fopen(full, "rb");
             if (!f) {
-                /* 文件不存在：old 为空即新建 */
+                /* 文件不存在：old 为空即新建（0116 C2：同样走临时文件原子落盘） */
                 if (jold->valuestring[0])
                     snprintf(out, cap, "error: %s does not exist; pass empty old to create it", full);
+                else if (!agent_write_atomic(full, jnew->valuestring, strlen(jnew->valuestring)))
+                    snprintf(out, cap, "error: cannot create %s", full);
                 else {
-                    FILE *w = fopen(full, "wb");
-                    if (!w) snprintf(out, cap, "error: cannot create %s", full);
-                    else {
-                        fwrite(jnew->valuestring, 1, strlen(jnew->valuestring), w);
-                        fclose(w);
-                        agent_sync_tab(a, full);
-                        snprintf(out, cap, "created %s", full);
-                    }
+                    agent_sync_tab(a, full);
+                    snprintf(out, cap, "created %s", full);
                 }
             } else if (!jold->valuestring[0]) {
                 fclose(f);
@@ -3284,32 +3331,47 @@ static void agent_execute_tool(app_state *a, const char *name,
                     snprintf(out, cap, "error: cannot read %s", full);
                 } else {
                     buf[size] = 0;
-                    char *hit = strstr(buf, jold->valuestring);
-                    if (!hit) snprintf(out, cap, "error: old text not found in %s", full);
-                    else {
-                        size_t oldlen = strlen(jold->valuestring), newlen = strlen(jnew->valuestring);
-                        size_t head = (size_t)(hit - buf);
-                        size_t tail = (size_t)(buf + size - (hit + oldlen));
-                        /* 补丁后总长可以超过原文件：先按需扩容再搬移。旧写法拿
-                           结果缓冲的 cap 当文件缓冲上限，newlen>oldlen 且总长
-                           <cap 时 memmove 直接写越出 buf 堆块（Win 堆破坏静默杀进程）。 */
-                        size_t need = head + newlen + tail + 1;
+                    /* 0116（批次 C2）：全量替换＋原子落盘＋命中数回报。
+                       两遍法：先数命中数，扩容后倒序替换（正序会使后面的
+                       偏移失效）；扩容沿用旧防堆破坏修复的语义。 */
+                    const char *olds = jold->valuestring, *news = jnew->valuestring;
+                    size_t oldlen = strlen(olds), newlen = strlen(news);
+                    size_t hits = 0;
+                    for (const char *q = buf; (q = strstr(q, olds)) != NULL; q += oldlen)
+                        hits++;
+                    if (!hits) {
+                        snprintf(out, cap, "error: old text not found in %s", full);
+                    } else {
+                        size_t grow = newlen > oldlen ? hits * (newlen - oldlen) : 0;
+                        size_t need = size + grow + 1;
                         char *grown = need > (size_t)size + 1 ? realloc(buf, need) : buf;
-                        if (!grown) snprintf(out, cap, "error: out of memory");
-                        else {
+                        if (!grown) {
+                            snprintf(out, cap, "error: out of memory");
+                        } else {
                             buf = grown;
-                            hit = buf + head;
-                            memmove(hit + newlen, hit + oldlen, tail + 1);
-                            memcpy(hit, jnew->valuestring, newlen);
-                            FILE *w = fopen(full, "wb");
-                            if (!w) snprintf(out, cap, "error: cannot write %s", full);
-                            else {
-                                /* wb 已截断，必须整文件回写：旧写法从 hit 起写，
-                                   命中位置之前的内容被静默丢弃。 */
-                                fwrite(buf, 1, need - 1, w);
-                                fclose(w);
-                                agent_sync_tab(a, full);
-                                snprintf(out, cap, "patched %s", full);
+                            size_t *off = malloc(hits * sizeof *off);
+                            if (!off) {
+                                snprintf(out, cap, "error: out of memory");
+                            } else {
+                                size_t k = 0;
+                                for (const char *q = buf; (q = strstr(q, olds)) != NULL; q += oldlen)
+                                    off[k++] = (size_t)(q - buf);
+                                size_t newsize = size;
+                                for (k = hits; k-- > 0; ) {
+                                    size_t h = off[k];
+                                    size_t tail = newsize - (h + oldlen);
+                                    memmove(buf + h + newlen, buf + h + oldlen, tail + 1);
+                                    memcpy(buf + h, news, newlen);
+                                    newsize += newlen - oldlen;
+                                }
+                                free(off);
+                                if (!agent_write_atomic(full, buf, newsize))
+                                    snprintf(out, cap, "error: cannot write %s", full);
+                                else {
+                                    agent_sync_tab(a, full);
+                                    snprintf(out, cap, "patched %s (%lu occurrence%s replaced)",
+                                             full, (unsigned long)hits, hits == 1 ? "" : "s");
+                                }
                             }
                         }
                     }
