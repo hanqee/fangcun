@@ -29,6 +29,12 @@
   - `make` 零告警；全量回归：`zsh .temp/run_tests2.sh` pass=38 fail=0 全绿（含选项草稿、对话框布局、无头键盘等用例）。
 - 2026-12-31 收口：用户拍板提交并推送三远端。代码提交 `6fc454e`（fix(options): 深色底色统一为主窗口背景）；提交区间与三端推送结果补记于下节。
 
+## 提交与推送
+
+- 本任务提交区间：`6fc454e`（fix(options) 代码修正）、`56776c2`（docs(tasks) 收口记录）。
+- 三端推送：`git push origin/gitee/gitcode main`，均自 `64e1069` 快进至 `56776c2`，返回成功；`git ls-remote` 核对三端 main 指针均为 `56776c2` 与本地一致（gitcode 钩子检查 PASSED）。
+- 每端一次推送成功，无补推与重试。
+
 ## 产物清单
 
 - `src/main.c`：`options_palette`/`fc_opt_tokens` 扩展与深色底色统一（唯一代码变更）。
