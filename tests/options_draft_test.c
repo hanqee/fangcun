@@ -10,7 +10,9 @@
    9) 0105 S1 导航历史：重开复位、同页去重、前进分支截断、
       编辑器子页联动展开、后退/前进仅移指针;
    10) 0105 S3 树顶搜索：重开复位、空查询恒过、大小写不敏感子串、
-       未命中拒绝、标签前缀只命中该页。
+       未命中拒绝、标签前缀只命中该页;
+   11) 0115 切④：预览污染后草稿改回保存值再“确定”，运行时表按保存根
+       重扫（draft_preview_rescan 被消费，污染不留存）。
    编译（macOS，先 make 出对象；自带 CUI_NO_APP 打桩，故不得链 build/cui.o）：
    见 .temp/run_tests2.sh 的 NO_CUI 分支。
    运行：build/t_options_draft_test <临时目录> */
@@ -29,10 +31,12 @@ cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
 #include "../src/main.c"
 #undef main
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* 哨兵：非 NULL 即“有活会话”。模型未变更路径必须不碰它；模型变更且要提交时
    先清 NULL，避免对假指针调 fc_agent_destroy。 */
@@ -211,7 +215,33 @@ int main(int argc, char **argv) {
     assert(opt_nav_match(UI_MODEL_PAGE, state.dlg.opt_search));
     assert(!opt_nav_match(UI_TOOLCHAIN_PAGE, state.dlg.opt_search));
 
-    puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes");
+    /* 11) 0115 切④：预览污染后草稿改回保存值再“确定”，运行时表必须重扫。
+       场景：保存值＝rootA；用户曾钉到别的目录点“重新检测”（运行时表变成
+       别的根的产物并置 draft_preview_rescan），随后把草稿改回 rootA 再点
+       “确定”。此时 kit_changed 为假（草稿==保存值）但污染仍在，确定须按
+       保存根重扫，否则污染表留存到重启。 */
+    {
+        char rootA[FC_PATH_CAP];
+        assert(snprintf(rootA, sizeof rootA, "%s/rootA", argv[1]) < (int)sizeof rootA);
+        assert(!mkdir(rootA, 0777) || errno == EEXIST);
+        snprintf(state.prefs.preferences.compiler_root,
+                 sizeof state.prefs.preferences.compiler_root, "%s", rootA);
+        /* 模拟预览污染落点：运行时表是别的根（rootB）的产物。 */
+        strcpy(state.session.toolchains.kits[0].cc, "/B/bin/gcc");
+        strcpy(state.session.toolchains.kits[0].cxx, "/B/bin/g++");
+        strcpy(state.session.toolchains.cmake, "POLLUTED");
+        open_options(&state);
+        state.dlg.draft_preview_rescan = true;  /* 预览已发生并已被改回 */
+        options_commit(&state, ui, true);
+        assert(!state.dlg.open[FC_DIALOG_OPTIONS]);       /* 确定关窗 */
+        assert(!state.dlg.draft_preview_rescan);          /* 标志被消费 */
+        int polluted = !strcmp(state.session.toolchains.cmake, "POLLUTED") ||
+            (state.session.toolchains.count == 1 &&
+             !strcmp(state.session.toolchains.kits[0].cc, "/B/bin/gcc"));
+        assert(!polluted); /* 运行时表已按保存根重建，预览残留不再留存 */
+    }
+
+    puts("PASS: options draft pipeline — cancel no-op, apply persists, validate gate, model-change confirm defers, OK closes, preview pollution cleared on OK");
     cui_destroy(ui);
     return 0;
 }
