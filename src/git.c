@@ -14,6 +14,7 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -266,6 +267,24 @@ struct fc_git_clone_job {
     volatile int orphaned;
 };
 
+/* 0117（批次 D9）：真实路径是符号链接时返回 1——删除递归绝不跟随。
+   POSIX 用 lstat；Windows 用 REPARSE_POINT 位（covers 目录 junction、
+   目录/文件 symlink）。 */
+int fc_path_is_symlink(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef _WIN32
+    wchar_t *w = fc_wide(path);
+    if (!w) return 0;
+    DWORD attrs = GetFileAttributesW(w);
+    free(w);
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+#endif
+}
+
 #ifdef _WIN32
 /* Recursive delete on wide paths: clones may sit under non-ASCII directories,
    and git stores read-only object files that must be unlocked before unlink. */
@@ -290,8 +309,12 @@ static void remove_tree_w(const wchar_t *w) {
         memcpy(child, w, wlen * sizeof *child);
         child[wlen] = L'\\';
         wcscpy(child + wlen + 1, fd.cFileName);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree_w(child);
-        else {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            /* 0117（批次 D9）：目录 symlink/junction 只删链接本身，绝不递归进目标。 */
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                RemoveDirectoryW(child);
+            else remove_tree_w(child);
+        } else {
             SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
             DeleteFileW(child);
         }
@@ -318,6 +341,9 @@ static void remove_tree(const char *path) {
         char child[FC_PATH_CAP];
         if (snprintf(child, sizeof child, "%s%c%s", path, fc_path_sep(), e->d_name) >= (int)sizeof child)
             continue;
+        /* 0117（批次 D9）：opendir 会跟随目录 symlink 展开目标目录内容，
+           删除链必须只摘链接本身。 */
+        if (fc_path_is_symlink(child)) { unlink(child); continue; }
         remove_tree(child);
     }
     closedir(d);

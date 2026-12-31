@@ -132,4 +132,8 @@ void fc_git_op_free(fc_git_op_job *job);
    folder is not a plain git repository. */
 int fc_git_branch_of(const char *dir, char *out, size_t cap);
 
+/* 0117（批次 D9）：UTF-8 路径是符号链接（Windows：reparse point）时返回 1。
+   供删除递归与测试共同使用：删除链遇链接只摘链接本身。 */
+int fc_path_is_symlink(const char *path);
+
 #endif
