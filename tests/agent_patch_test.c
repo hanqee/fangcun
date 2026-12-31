@@ -126,6 +126,17 @@ int main(int argc, char **argv) {
     assert(!strncmp(out, "error: cannot write", 19));
     assert(!strcmp(read_file(), "int main(){return 0;}\n"));
 
+    /* 用例 7（0117 D8）：反斜杠形式的 ".." 逃逸拒绝。旧实现段界只切 '/'，
+       "a\..\..\evil" 拼接后逃出工作区；正斜杠路径是既有基线不受影响。 */
+    patch("a\\..\\..\\evil", "return 0;", "return 1;", out, sizeof out);
+    assert(!strncmp(out, "error: path outside the workspace", 33));
+    assert(!strcmp(read_file(), "int main(){return 0;}\n") && "escape must not touch anything");
+    patch("a/../../evil", "return 0;", "return 1;", out, sizeof out);
+    assert(!strncmp(out, "error: path outside the workspace", 33));
+    patch("src/main.c", "return 0;", "return 3;", out, sizeof out);
+    assert(!strncmp(out, "patched ", 8));
+    assert(strstr(read_file(), "return 3;"));
+
     puts("PASS: ide_apply_patch grows the buffer instead of overrunning it");
     return 0;
 }

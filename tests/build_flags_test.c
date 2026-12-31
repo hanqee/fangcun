@@ -239,6 +239,18 @@ int main(int argc, char **argv) {
         assert(read_args(log, lines) > 0);
     }
 
+    /* ---- 0117（批次 D1）：扩展名大小写不敏感归位。机房 Windows 常见
+       大写 .C/.CPP 混存；.C 不走 gcc 的“大写即 C++”变体传统，全部按
+       对应语言归位；无扩展与未知扩展仍归 FC_TEXT。 ---- */
+    assert(fc_lang_of("dir/t.c") == FC_C && fc_lang_of("dir/t.C") == FC_C);
+    assert(fc_lang_of("dir/t.CPP") == FC_CPP && fc_lang_of("dir/t.Cc") == FC_CPP);
+    assert(fc_lang_of("dir/t.Cxx") == FC_CPP);
+    assert(fc_lang_of("dir/t.H") == FC_HEADER && fc_lang_of("dir/t.Hpp") == FC_HEADER);
+    assert(fc_lang_of("dir/t.Md") == FC_MD && fc_lang_of("dir/t.MARKDOWN") == FC_MD);
+    assert(fc_lang_of("dir/noext") == FC_TEXT);
+    assert(fc_lang_of("dir/t.swift") == FC_TEXT);
+    assert(fc_lang_of("dir/.C") == FC_C && "dotfile .C still maps by extension");
+
     printf("build_flags_test: all assertions passed\n");
     return 0;
 }
