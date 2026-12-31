@@ -468,7 +468,9 @@ static editor_tab *current(app_state *a) {
 static bool join_workspace_path(char *out, size_t cap, const char *ws, const char *rel) {
     if (!rel[0] || rel[0] == '/' || rel[0] == '\\' || rel[1] == ':') return false;
     for (const char *p = rel; *p; ) {
-        const char *slash = strchr(p, '/');
+        /* 0117（批次 D8）：两种分隔符都算段界——旧实现只切 '/'，
+           "a\..\..\evil" 反斜杠形式在 Windows 下绕过 ".." 检查逃逸工作区。 */
+        const char *slash = strpbrk(p, "/\\");
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
         if (len == 2 && p[0] == '.' && p[1] == '.') return false;
         p = slash ? slash + 1 : p + len;
@@ -783,9 +785,17 @@ static bool save_file(app_state *a) {
     if (tab->doc.has_path) {
         snprintf(path, sizeof path, "%s", tab->doc.path);
     } else if (!fc_file_dialog(&(cui_file_dialog_opts){
-            .kind = CUI_FILE_SAVE, .title = T(a, UI_SAVE_SOURCE_TITLE),
-            .filter_name = T(a, UI_SOURCE_FILTER), .filter = "c;cpp",
-            .default_name = tab->doc.language == FC_C ? "main.c" : "main.cpp"
+            .kind = CUI_FILE_SAVE, .title = T(a, tab->doc.language == FC_MD ?
+                UI_SAVE_MD_TITLE : UI_SAVE_SOURCE_TITLE),
+            .filter_name = T(a, tab->doc.language == FC_MD ?
+                UI_MD_FILTER : UI_SOURCE_FILTER),
+            /* 0117（批次 D2）：Markdown 标签保存不再套 C/C++ 过滤器；
+               文本类维持现状（c;cpp），HEADER 归 C/C++ 面板。 */
+            .filter = tab->doc.language == FC_MD ? "md;markdown" : "c;cpp",
+            .default_name = tab->doc.language == FC_C ? "main.c" :
+                tab->doc.language == FC_CPP ? "main.cpp" :
+                tab->doc.language == FC_HEADER ? "header.h" :
+                tab->doc.language == FC_MD ? "note.md" : "untitled.txt"
         }, path, sizeof path)) return false;
     fc_result result = fc_save(&tab->doc, path);
     if (result == FC_CONFLICT && tab->doc.has_path) {
@@ -5240,10 +5250,18 @@ static void draw_editor_tab_bar(cui_ctx *ui) {
                         dt[i].tooltip = tab->doc.has_path ? tab->doc.path : T(&state, UI_UNSAVED_FILE);
                         dt[i].dirty = tab->doc.dirty != 0;
                     }
+                    int before_active = state.session.active;  /* 0117（批次 D3）：对比快照 */
                     cui_doc_tabs_result tr = cui_doc_tabs(ui, "doc-tabs", dt, state.session.count,
                                                           &state.session.active,
                                                           .square_corners = true,
                                                           .flush_top = true);
+                    if (state.session.active != before_active) {
+                        /* 标签条直写 active 无清消息钩子；残留的结果消息
+                           （如上一标签的运行结果）会误导新标签的用户。 */
+                        state.session.message[0] = 0;
+                        state.session.has_result_message = false;
+                        state.session.last_message_key = UI_TEXT_COUNT;
+                    }
                     if (tr.move_from >= 0 && tr.move_to >= 0) {
                         int from = tr.move_from, to = tr.move_to;
                         editor_tab *m = state.session.tabs[from];
