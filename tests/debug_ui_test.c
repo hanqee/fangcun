@@ -21,6 +21,7 @@ static const char *FAKE_GDB =
     "  case \"$cmd\" in\n"
     "    \"-gdb-exit\") printf '%s^done\\n' \"$tok\"; exit 0 ;;\n"
     "    \"-break-insert \"*)\n"
+    "      echo \"$cmd\" >>\"$0.log\"\n"
     "      printf '=breakpoint-created,bkpt={number=\"1\",type=\"breakpoint\","
     "disp=\"keep\",enabled=\"y\",file=\"t.c\",line=\"7\",func=\"main\"}\\n'\n"
     "      printf '%s^done,bkpt={number=\"1\",file=\"t.c\",line=\"7\"}\\n(gdb) "
@@ -266,6 +267,20 @@ static fc_dbgui_view v;
         }                                                                  \
     } while (0)
 
+/* 0115 切③：统计假 gdb 收到的 -break-insert 条数（$0.log 由脚本自记）。 */
+static int bp_log_count(const char *dir) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s/fake-gdb-ui.sh.log", dir);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    int n = 0;
+    char ln[512];
+    while (fgets(ln, sizeof ln, f))
+        if (strstr(ln, "-break-insert ")) n++;
+    fclose(f);
+    return n;
+}
+
 static int find_node(const char *label) {
     for (int i = 0; i < v.node_count; i++)
         if (!strcmp(v.nodes[i].label, label)) return i;
@@ -290,23 +305,23 @@ int main(int argc, char **argv) {
     fclose(f);
     assert(chmod(script, 0755) == 0);
 
-    /* 1. 未启动：断点只入预置表；运行命令一律 FC_INVALID */
+    /* 1. 未启动：断点只入预置表；运行命令一律 FC_INVALID（0115 切②：登记带工作区） */
     assert(fc_dbgui_alive() == 0);
     assert(fc_dbgui_run() == FC_INVALID);
     assert(fc_dbgui_continue() == FC_INVALID);
     assert(fc_dbgui_step_over() == FC_INVALID);
     assert(fc_dbgui_step_into() == FC_INVALID);
-    assert(fc_dbgui_toggle_breakpoint(tpath, 7) == FC_OK);
+    assert(fc_dbgui_toggle_breakpoint(dir, tpath, 7) == FC_OK);
     int bl[16];
-    assert(fc_dbgui_bkpt_lines(tpath, bl, 16) == 1 && bl[0] == 7);
-    assert(fc_dbgui_bkpt_lines("/other/zz.c", bl, 16) == 0);
+    assert(fc_dbgui_bkpt_lines(dir, tpath, bl, 16) == 1 && bl[0] == 7);
+    assert(fc_dbgui_bkpt_lines(dir, "/other/zz.c", bl, 16) == 0);
 
     /* 2. 启动→READY：预置断点自动下推；与预置表合并去重仍为 1 条。
        会话在途时再次启动 FC_CONFLICT。 */
-    assert(fc_dbgui_start(script, exe, dir) == FC_OK);
-    assert(fc_dbgui_start(script, exe, dir) == FC_CONFLICT);
+    assert(fc_dbgui_start(script, exe, dir, dir) == FC_OK);
+    assert(fc_dbgui_start(script, exe, dir, dir) == FC_CONFLICT);
     WAITV(v.phase == FC_DBG_READY);
-    assert(fc_dbgui_bkpt_lines(tpath, bl, 16) == 1 && bl[0] == 7);
+    assert(fc_dbgui_bkpt_lines(dir, tpath, bl, 16) == 1 && bl[0] == 7);
 
     /* 3. 运行→停在断点：调用栈入表、局部根重建（v 容器可展开、i 直显值） */
     assert(fc_dbgui_run() == FC_OK);
@@ -407,16 +422,41 @@ int main(int argc, char **argv) {
 
     /* 6. 切帧与断点切换（在会话上删预置断点，两侧同步移除） */
     assert(fc_dbgui_select_frame(0) == FC_OK);
-    assert(fc_dbgui_toggle_breakpoint(tpath, 7) == FC_OK);
-    WAITV(fc_dbgui_bkpt_lines(tpath, bl, 16) == 0);
+    assert(fc_dbgui_toggle_breakpoint(dir, tpath, 7) == FC_OK);
+    WAITV(fc_dbgui_bkpt_lines(dir, tpath, bl, 16) == 0);
 
     /* 7. 停止：worker 收尾线程退出；此后命令失效、预置表保留 */
     fc_dbgui_stop();
     WAITV(!v.alive);
     assert(fc_dbgui_alive() == 0);
     assert(fc_dbgui_run() == FC_INVALID);
-    assert(fc_dbgui_toggle_breakpoint(tpath, 9) == FC_OK);
-    assert(fc_dbgui_bkpt_lines(tpath, bl, 16) == 1 && bl[0] == 9);
+    assert(fc_dbgui_toggle_breakpoint(dir, tpath, 9) == FC_OK);
+    assert(fc_dbgui_bkpt_lines(dir, tpath, bl, 16) == 1 && bl[0] == 9);
+
+    /* 8. 0115 切②③：跨工作区过滤与批量下推不丢。他工作区（/other/ws）
+       与未归属（空 ws）各登记一条，本工作区（dir）同名 t.c 只见自己的；
+       24 条 v.c 批量登记后一次 READY 波 ≤64 全部送达。 */
+    char vpath[1024], f3[1024];
+    int bl2[80];
+    snprintf(vpath, sizeof vpath, "%s/v.c", dir);
+    snprintf(f3, sizeof f3, "%s/lone.c", dir);
+    assert(fc_dbgui_toggle_breakpoint("/other/ws", tpath, 5) == FC_OK);
+    assert(fc_dbgui_toggle_breakpoint(NULL, f3, 3) == FC_OK);
+    assert(fc_dbgui_bkpt_lines("/other/ws", tpath, bl2, 80) == 1 && bl2[0] == 5);
+    assert(fc_dbgui_bkpt_lines(dir, tpath, bl2, 80) == 1 && bl2[0] == 9);
+    assert(fc_dbgui_bkpt_lines("/third/ws", tpath, bl2, 80) == 0);
+    assert(fc_dbgui_bkpt_lines(dir, f3, bl2, 80) == 1 && bl2[0] == 3);
+    assert(fc_dbgui_bkpt_lines("/third/ws", f3, bl2, 80) == 1);
+    for (int i = 1; i <= 24; i++) assert(fc_dbgui_toggle_breakpoint(dir, vpath, i) == FC_OK);
+    int sent_before = bp_log_count(dir);
+    assert(fc_dbgui_start(script, exe, dir, dir) == FC_OK);
+    WAITV(v.phase == FC_DBG_READY);
+    /* 波内可见：t.c@9 ＋ lone.c@3（未归属全局可见）＋ v.c×24 ＝ 26；
+       他工作区 t.c@5 不下发。worker 20ms/拍逐条发，等日志到位。 */
+    WAITV(bp_log_count(dir) == sent_before + 26);
+    assert(bp_log_count(dir) == sent_before + 26);
+    fc_dbgui_stop();
+    WAITV(!v.alive);
 
     printf("debug_ui_test: all assertions passed\n");
     return 0;

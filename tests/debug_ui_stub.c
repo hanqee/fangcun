@@ -5,8 +5,9 @@
 #include "../src/debug_ui.h"
 #include <string.h>
 
-fc_result fc_dbgui_start(const char *gdb, const char *exe, const char *cwd) {
-    (void)gdb; (void)exe; (void)cwd;
+fc_result fc_dbgui_start(const char *gdb, const char *exe, const char *cwd,
+                         const char *ws) {
+    (void)gdb; (void)exe; (void)cwd; (void)ws;
     return FC_OK;
 }
 void fc_dbgui_stop(void) {}
@@ -16,12 +17,12 @@ fc_result fc_dbgui_continue(void) { return FC_INVALID; }
 fc_result fc_dbgui_step_over(void) { return FC_INVALID; }
 fc_result fc_dbgui_step_into(void) { return FC_INVALID; }
 fc_result fc_dbgui_select_frame(int level) { (void)level; return FC_INVALID; }
-fc_result fc_dbgui_toggle_breakpoint(const char *file, int line) {
-    (void)file; (void)line;
+fc_result fc_dbgui_toggle_breakpoint(const char *ws, const char *file, int line) {
+    (void)ws; (void)file; (void)line;
     return FC_OK;
 }
-int fc_dbgui_bkpt_lines(const char *file, int *out, int cap) {
-    (void)file; (void)out; (void)cap;
+int fc_dbgui_bkpt_lines(const char *ws, const char *file, int *out, int cap) {
+    (void)ws; (void)file; (void)out; (void)cap;
     return 0;
 }
 fc_result fc_dbgui_toggle_expand(int key) { (void)key; return FC_INVALID; }
