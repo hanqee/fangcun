@@ -3,14 +3,15 @@
 
 用法
 ----
-1. 解压到任意目录（路径可含中文与空格）。
-2. 双击 fangcun.exe 运行。首次启动会自动创建 config/ 目录存放设置。
+1. 解压到任意目录（路径可含中文与空格），得到一个 fangcun 目录。
+2. 双击其中的 fangcun.exe 运行。首次启动会自动创建 config/ 目录存放设置。
 
 目录约定
 --------
+以下均位于解压出的 fangcun 目录内：
 fangcun.exe          程序本体（静态链接，无需安装）
 assets/fonts/       内置等宽字体 Sarasa Fixed SC（OFL 许可，副本见同目录 txt）
-config/             设置与用户数据（首次运行自动生成，主文件 ui-settings.json；旧版 ui-settings.txt 首次启动自动升级并改名 .bak 保留；大模型 API key 以明文存于此，仅本机可见）
+config/             设置与用户数据（首次运行自动生成，主文件 ui-settings.json；旧版 ui-settings.txt 首次启动自动升级并改名 .bak 保留；大模型 API key 经 Windows DPAPI 加密存于此，仅本机当前用户可见）
 
 注意
 ----

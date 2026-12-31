@@ -213,4 +213,5 @@ package-win:
 	cp packaging/win/README.txt $(PKG_DIR)/README.txt
 	sed 's/- 本包为 x86-64 构建，/- 本包为 $(WINARCH_LABEL) 构建，/' $(PKG_DIR)/README.txt > $(PKG_DIR)/README.txt.tmp && mv $(PKG_DIR)/README.txt.tmp $(PKG_DIR)/README.txt
 	printf '\n构建信息\n--------\n版本：%s\n构建日期：%s\n提交：%s\n' "$(FC_VERSION)" "$$(date '+%Y-%m-%d %H:%M')" "$$(git describe --always --dirty)" >> $(PKG_DIR)/README.txt
-	cd $(PKG_DIR) && zip -r -q -X ../../../$(DIST_ZIP) fangcun.exe README.txt assets config
+	rm -f $(DIST_ZIP)
+	cd build/pkg && zip -r -q -X ../../$(DIST_ZIP) fangcun
