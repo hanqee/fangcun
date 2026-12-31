@@ -51,6 +51,15 @@
 
 - 无。
 
+## 提交记录
+
+| 笔 | 哈希 | 内容 |
+| --- | --- | --- |
+| 1 | 50c9f98 | chore(package)：轻量包 zip 统一 fangcun 顶层目录并顺正包内 README（0121） |
+| 2 | 891bb16 | docs(tasks)：0121 打包层级任务收口 |
+
+三远端推送（2026-12-31）：origin / gitee / gitcode 均 `git push <remote> main` 自 `c00bd47` 快进至 `fd5adc5`（gitcode 钩子检查 PASSED）；`git ls-remote` 三端 main 指针核对一致 `fd5adc5`。同批还捎带 0122 发行说明（fd5adc5 本笔）。
+
 ## 外部参考（如适用）
 
 - 无。
