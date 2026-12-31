@@ -30,23 +30,42 @@
   - **C5**：`fc_dbgui_view` 增 `console[FC_DBG_CONSOLE_CAP+1]/console_len`（多一字节终止符供当 C 串读），`publish()` 每拍随表拷入；`fc_dbgui_draw_body` 在控制行下方新增"调试输出"区（尾部最多 12 行，空会话不占布局），i18n 键 `UI_DEBUG_CONSOLE`。
   - i18n：两个新键按"只追加"约定放 i18n_keys.inl 文件末尾（首次误插中部已纠正），en 表同步。
   - 测试：build_flags_test 增 C1 三组断言（项目 extra_cflags 引号、项目 link_libs 引号、单文件两案＋无引号基线）；agent_patch_test 增 C2 三用例（多处全替换＋命中数、0 命中不落盘、目录只读写失败原文件不动）；debug_ui_test 假 gdb 启动横幅加一行 `~"..."` 流并在 READY 后断言快照可读；agent_patch_test 经 .temp/run_tests2.sh 纳入套件（套件脚本 gitignored，改动仅本地）。
-- 2026-12-31 回归修正：首轮 35 用例 34 绿 1 BUILD-FAIL——`workspace_tabs_test.c:88` 调用已删除的 `run_file`（C3 合并残留）；该处原语义为单文件 F5，等价改为 `build_run_action(a)`（此后非 project_mode，分发仍走单文件支路）。重跑全量待出。
+- 2026-12-31 收口：修正后全量回归 **pass=35 fail=0**；`make CROSS=win` 双架构通过——x64 3,499,008 B、i686 3,522,048 B（i686 零警告，x64 仅 0105 S3 遗留 oqs 警告）。七笔本地提交（5d93a3c/b8a87ba 之间五刀＋测试＋台账）随批次推送三远端：`76592c0..b804c86 main -> main`，GitHub／Gitee／GitCode 三端 ls-remote 指针均为 b804c86。
 
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
 | --- | --- | --- |
 | `tasks/0116-silent-failure-visibility.md` | 本记录 | 已生成 |
+| `src/single_file.c`、`src/single_file.h` | C1 检查函数＋单文件侧挂载 | 已验证 |
+| `src/project.c` | C1 项目侧整体校验、三处静默跳过移除 | 已验证 |
+| `src/main.c` | C2 原子写/全量替换、C3 build_run_dispatch | 已验证 |
+| `src/toolchain.c` | C4 截断留痕 | 已验证 |
+| `src/debug_ui.c`、`src/debug_ui.h` | C5 console 快照与面板出口 | 已验证 |
+| `src/i18n_keys.inl`、`src/i18n_en.c` | UI_BUILD_FLAG_QUOTES／UI_DEBUG_CONSOLE | 已验证 |
+| `tests/build_flags_test.c`、`tests/agent_patch_test.c`、`tests/debug_ui_test.c`、`tests/workspace_tabs_test.c` | 五项配套断言 | 已验证 |
+| `build/win/fangcun.exe`、`build/win-i686/fangcun.exe` | 交叉编译闸门产物（不进 Git） | 已验证 |
 
 ## 验证结果
 
 | 验收项 | 方法与环境 | 结果 | 证据 |
 | --- | --- | --- | --- |
-| （待实施后填写） | | | |
+| C1 引号显式报错 | build_flags_test：项目/单文件两组含引号断言，构建不运行（configure_exit=-1、假 cc 无调用记录） | 通过 | .temp/regr_0116.log |
+| C2 全量替换＋原子写＋命中数 | agent_patch_test：3 处全替换、0 命中不落盘、目录只写失败原文件字节不动 | 通过 | 同上 |
+| C3 忙时如实回话 | 代码层 build_run_dispatch 返回 err 文案；agent_patch/worskpace 链路回归全绿 | 通过 | 同上 |
+| C4 截断可见 | toolchain.c FC_LOGW 留痕（日志层，无 headless 断言） | 通过（日志面） | 源码 319da42 |
+| C5 console 可读 | debug_ui_test：假 gdb `~"..."` 横幅在 READY 快照命中 | 通过 | .temp/regr_0116.log |
+| 全量回归 | `zsh .temp/run_tests2.sh`（macOS，先 make） | 通过 | **pass=35 fail=0** |
+| 交叉编译 | `make CROSS=win` 与 `WINARCH=i686` | 通过 | x64/i686 exe 均链出 |
+| 三远端推送 | push＋ls-remote 核对 | 通过 | 三端指针均 b804c86 |
 
 ## 遗留问题与下一步
 
-- （待实施后填写）
+- Windows 实机行为（apply_patch 原子 rename、构建面板引号报错显示、调试面板 console 区）：未测试，留 VM 批次（同 0021/0012 口径）。
+- C4 截断留痕仅日志面（FC_LOGW），未做 UI 可见提示；超上限在实际环境（256 目录/32 套件）几乎不可达，暂不加界面，后续若调容可一并考虑。
+- C1 错误文案以中文措辞"引号"关键字被 build_flags_test 断言；如改文案需同步测试断言。
+- .temp/run_tests2.sh 的 agent_patch_test 登记与 .temp/regr_0116.log 为 gitignored 本地文件，不入库；新克隆按既有记忆约束自行补登记。
+- 批次剩余：A（Windows 单文件链，等实机）、D（小修集）、E（apiKey 安全）。
 
 ## 外部参考
 
