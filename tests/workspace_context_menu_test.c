@@ -583,11 +583,27 @@ int main(int argc, char **argv) {
         assert(!strcmp(state.session.tabs[0]->doc.text, alpha_unsaved));
         assert(state.session.count == 4);
         assert(!strcmp(state.dlg.git_diff_path, "alpha renamed.c"));
+        /* 0115 切③：换扩展名改名后 doc.language 跟随新路径，且保存不再因
+           旧语言不一致报错（旧缺陷：main.cpp→main.c 需重开才能保存）。 */
+        assert(state.session.tabs[0]->doc.language == FC_C);
+        assert(fc_save(&state.session.tabs[0]->doc, state.session.tabs[0]->doc.path) == FC_OK);
+        assert(state.session.tabs[0]->doc.dirty == 0);
+        /* 再改成 .cpp：语言必须跟着变成 FC_CPP（旧行为是停留 FC_C，
+           fc_save_impl 一致性检查报 FC_INVALID）。 */
+        right_click_rect(tree_rect("alpha renamed.c"));
+        choose_menu(T(&state, UI_WS_CTX_RENAME));
+        assert(state.dlg.open[FC_DIALOG_WS_RENAME]);
+        replace_text("alpha renamed.cpp");
+        press_key(CUI_KEY_ENTER, 0);
+        assert(!state.dlg.open[FC_DIALOG_WS_RENAME]);
+        assert(state.session.tabs[0]->doc.language == FC_CPP);
+        assert(fc_save(&state.session.tabs[0]->doc, state.session.tabs[0]->doc.path) == FC_OK);
+        assert(!strcmp(state.dlg.git_diff_path, "alpha renamed.cpp"));
         assert(fc_ws_load(ws, &probe));
         bool old_alpha_tab = false, new_alpha_tab = false;
         for (int i = 0; i < probe.tab_count; i++) {
             if (!strcmp(probe.tabs[i].path, "alpha.c")) old_alpha_tab = true;
-            if (!strcmp(probe.tabs[i].path, "alpha renamed.c")) new_alpha_tab = true;
+            if (!strcmp(probe.tabs[i].path, "alpha renamed.cpp")) new_alpha_tab = true;
         }
         assert(!old_alpha_tab && new_alpha_tab);
 
@@ -689,7 +705,7 @@ int main(int argc, char **argv) {
         assert(!deleted_folder_state);
         assert(fc_ws_load(ws, &probe));
         assert(probe.tab_count == 3);
-        assert(!strcmp(probe.tabs[0].path, "alpha renamed.c"));
+        assert(!strcmp(probe.tabs[0].path, "alpha renamed.cpp"));
         assert(!strcmp(probe.tabs[1].path, "a renamed/util.c"));
         assert(!strcmp(probe.tabs[2].path, "b/fresh.c"));
         bool saved_deleted_folder = false;
