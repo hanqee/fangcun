@@ -80,7 +80,10 @@
 | 3 | 8e9d120 | feat(i18n) 两键（i18n_keys.inl＋i18n_en.c） |
 | 4 | f819112 | fix(debugger) D6 |
 | 5 | 3d7fd53 | fix(git) D9（git.c＋git.h） |
-| 6 | （待提交） | test 组＋本台账 |
+| 6 | 35c7b62 | test 组（build_flags/agent_patch 扩展＋tmp_cleanup/git_symlink 新建） |
+| 7 | 3a32a2d | docs(tasks) 本收口记录 |
+
+推送：9 笔区间 3acb249..3a32a2d（批次 D 七笔＋本补记），origin／gitee／gitcode 三端 `ls-remote refs/heads/main` 核对均指 3a32a2db4689367be4cf021b19a6fe23b694fcec，三端一致，2026-12-31 完成。
 
 ## 遗留问题与下一步
 
