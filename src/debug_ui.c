@@ -1047,6 +1047,11 @@ static void publish(void) {
         default: break;
     }
     snprintf(pub.status, sizeof pub.status, "%s", msg ? msg : "");
+    /* 0116（批次 C5）：console 快照随表发布，多写终止符方便当 C 串处理。 */
+    pub.console_len = sess.st.console_len > FC_DBG_CONSOLE_CAP ? FC_DBG_CONSOLE_CAP
+                                                               : sess.st.console_len;
+    memcpy(pub.console, sess.st.console, (size_t)pub.console_len);
+    pub.console[pub.console_len] = 0;
 }
 
 /* ---------- worker 线程 ---------- */
@@ -1362,6 +1367,33 @@ void fc_dbgui_draw_body(cui_ctx *ui) {
             cui_text_ex(ui, fc_text(UI_DEBUG_NO_SYMBOLS),
                         &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_WARNING,
                                           .width = CUI_FILL });
+        /* 0116（批次 C5）：~/@ 流（gdb 告警）可见出口；环形缓冲丢最旧，
+           面板只画尾部 12 行。空会话不占布局。 */
+        if (v.console_len > 0) {
+            cui_text_ex(ui, fc_text(UI_DEBUG_CONSOLE),
+                        &(cui_text_opts){ .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED });
+            const char *base = v.console, *end = v.console + v.console_len;
+            int total = 0;
+            for (const char *q = base; q < end; q++)
+                if (*q == '\n') total++;
+            int skip = total > 12 ? total - 12 : 0;
+            const char *p = base;
+            while (skip > 0 && p < end) {
+                if (*p == '\n') skip--;
+                p++;
+            }
+            while (p < end) {
+                const char *nl = memchr(p, '\n', (size_t)(end - p));
+                size_t linelen = nl ? (size_t)(nl - p) : (size_t)(end - p);
+                char line[256];
+                if (linelen > sizeof line - 1) linelen = sizeof line - 1;
+                memcpy(line, p, linelen);
+                line[linelen] = 0;
+                cui_text_ex(ui, line, &(cui_text_opts){
+                    .size = 12.0f, .color = CUI_COLOR_WARNING, .width = CUI_FILL });
+                p = nl ? nl + 1 : end;
+            }
+        }
         cui_separator(ui);
 
         cui_split_begin(ui, "debug-h", &split_ratio,

@@ -37,6 +37,10 @@ typedef struct {
     fc_dbgui_node nodes[FC_DBGUI_MAX_NODES];
     int node_count;
     cui_tree_node tn[FC_DBGUI_MAX_NODES];
+    /* 0116（批次 C5）：~/@ 控制台流快照（gdb 警告文本），worker 每拍拷入。
+       终止符多划 1 字节，UI 可直接当 C 串读。 */
+    char console[FC_DBG_CONSOLE_CAP + 1];
+    int console_len;
 } fc_dbgui_view;
 
 /* 启动会话并拉起 worker。gdb/exe/cwd 由调用方（main.c）解析好；
