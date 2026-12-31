@@ -409,6 +409,14 @@ fc_result fc_project_build_live(const char *dir, const char *cmake, const char *
     out->debug = cfg && cfg->debug;
     if (!dir || !*dir || strlen(dir) >= FC_PATH_CAP - 32) return FC_INVALID;
     if (!cmake || !*cmake) return FC_INVALID;
+    /* 0116（批次 C1）：引号 flags／链接库显式拒绝（旧代码整条静默跳过，
+       CMake 端假成功）。文案写进 configure 输出，构建面板可见。 */
+    const char *qmsg = fc_flag_quote_check(cfg);
+    if (qmsg) {
+        snprintf(out->output, sizeof out->output, "%s\n", qmsg);
+        out->result = FC_INVALID;
+        return FC_INVALID;
+    }
 
     char build_dir[FC_PATH_CAP];
     if (!join_path(build_dir, sizeof build_dir, dir, "build")) return FC_TOO_LARGE;
@@ -429,19 +437,19 @@ fc_result fc_project_build_live(const char *dir, const char *cmake, const char *
         snprintf(cxx_flag, sizeof cxx_flag, "-DCMAKE_CXX_COMPILER=%s", cxx);
         configure_argv[argc++] = cxx_flag;
     }
-    /* User flags reach CMake as cache variables; quotes inside the value would
-       break the cache syntax, so such entries are skipped rather than mangled. */
+    /* User flags reach CMake as cache variables. 引号条目已在入口整体拒绝
+       （0116 批次 C1），这里不再逐条排查。 */
     char cflags_flag[FC_RUN_FLAGS_CAP + 64], cxxflags_flag[FC_RUN_FLAGS_CAP + 64];
     char ldflags_flag[FC_RUN_FLAGS_CAP + 64];
-    if (cfg && cfg->extra_cflags && *cfg->extra_cflags && !strchr(cfg->extra_cflags, '"')) {
+    if (cfg && cfg->extra_cflags && *cfg->extra_cflags) {
         snprintf(cflags_flag, sizeof cflags_flag, "-DCMAKE_C_FLAGS=\"%s\"", cfg->extra_cflags);
         configure_argv[argc++] = cflags_flag;
     }
-    if (cfg && cfg->extra_cxxflags && *cfg->extra_cxxflags && !strchr(cfg->extra_cxxflags, '"')) {
+    if (cfg && cfg->extra_cxxflags && *cfg->extra_cxxflags) {
         snprintf(cxxflags_flag, sizeof cxxflags_flag, "-DCMAKE_CXX_FLAGS=\"%s\"", cfg->extra_cxxflags);
         configure_argv[argc++] = cxxflags_flag;
     }
-    if (cfg && cfg->link_libs && *cfg->link_libs && !strchr(cfg->link_libs, '"')) {
+    if (cfg && cfg->link_libs && *cfg->link_libs) {
         snprintf(ldflags_flag, sizeof ldflags_flag, "-DCMAKE_EXE_LINKER_FLAGS=\"%s\"", cfg->link_libs);
         configure_argv[argc++] = ldflags_flag;
     }
