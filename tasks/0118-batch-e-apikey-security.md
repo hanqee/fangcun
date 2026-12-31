@@ -54,7 +54,11 @@
 
 | 笔 | 哈希 | 内容 |
 | --- | --- | --- |
-| （待提交后填） | | |
+| 1 | db44eac | feat(ui_settings)：加解密边界＋raw_key_seen＋顺修 include＋crypt32 |
+| 2 | 7a2412c | test：apikey_store_test POSIX 断言 |
+| 3 | 4fe692c | docs(tasks)：本台账 |
+
+推送：批次 E 三笔区间 cf60855..4fe692c；补记区间随后另笔。三端 ls-remote 核对一致后完成。
 
 ## 遗留问题与下一步
 
