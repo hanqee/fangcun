@@ -40,7 +40,13 @@
 
 ## 提交记录
 
-- （待用户确认后补记）
+| 笔 | 哈希 | 内容 |
+| --- | --- | --- |
+| 1 | 279444e | docs(tasks)：补记 0119 发行包重打记录（先行入库） |
+| 2 | 6d35608 | docs(readme)：README 与项目现状重新对齐并补任务记录（0120）——README.md＋本记录 |
+| 3 | （本笔） | docs(tasks)：补记 0120 提交哈希与推送区间 |
+
+三远端推送（2026-12-31）：origin / gitee / gitcode 均 `git push <remote> main` 自 `931f4b4` 快进至 `6d35608`（gitcode 钩子检查 PASSED）；`git ls-remote` 三端 main 指针核对一致 `6d35608`。本笔补记随后同法推送。
 
 ## 外部参考（如适用）
 
