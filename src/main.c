@@ -5626,7 +5626,9 @@ static void options_commit(app_state *a, cui_ctx *ui, bool close_after) {
     if (logcfg_changed) log_apply(a);   /* 0105 S1：高级页开发者模式/日志级别即时生效 */
     if (font_changed) fc_editor_font_apply(ui, p->font_family);
     if (wrap_changed) a->ui.wrap_view = -1;   /* 设置重新压过视图开关 */
-    if (kit_changed) rescan_toolchains(a);
+    /* 0115 切④：预览（重新检测）扫过的目录虽改回保存值，运行时表仍是
+       预览产物，确定时须重扫；否则污染表留存到重启。 */
+    if (kit_changed || a->dlg.draft_preview_rescan) rescan_toolchains(a);
     a->dlg.draft_preview_rescan = false;
     if (models_changed) {
         fc_agent_destroy(a->agent.agent);
