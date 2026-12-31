@@ -5779,43 +5779,55 @@ static const ui_text_key opt_page_keys[7] = {
 /* 0105 S2：选项窗 IDEA 化配色与度量——帧入口覆写主题、帧尾还原
    （welcome_palette 同款手法，零 CUI 改动）。色值按用户 IDEA 截图目视
    标定（深浅各一张表，暗色 ACTIVE 为用户拍板 #4C5052）；导航行高随
-   字号倍率联动。 */
-static const int fc_opt_tokens[8] = {
-    CUI_TOKEN_SURFACE_RAISED, CUI_TOKEN_BORDER, CUI_TOKEN_FOREGROUND,
-    CUI_TOKEN_TEXT_SECONDARY, CUI_TOKEN_TEXT_MUTED, CUI_TOKEN_ACTIVE,
-    CUI_TOKEN_HOVER, CUI_TOKEN_ACCENT
+   字号倍率联动。
+   2026-12-31 用户裁定：深色底不再用 IDEA 中灰——选项窗整窗底统一取主
+   窗口背景色（即主题 CUI_TOKEN_BACKGROUND，深色窗口清屏色）。为此把
+   SURFACE/SURFACE_MUTED/SURFACE_RAISED 三面在帧内平铺为同值：面板底与
+   well 井（cui__well_bg＝SURFACE±SURFACE_MUTED 混合）、嵌入面等 mix 派生
+   色全部自然落到同一底色，窗内不再出现第二种黑；描边、选中块与文字层级
+   维持原 IDEA 观感。亮色分支不引入视觉变化：SURFACE 覆写为纯白（与主题
+   原生值相同），SURFACE_MUTED 直取主题原生值，保持 no-op。 */
+static const int fc_opt_tokens[10] = {
+    CUI_TOKEN_SURFACE, CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_SURFACE_RAISED,
+    CUI_TOKEN_BORDER, CUI_TOKEN_FOREGROUND, CUI_TOKEN_TEXT_SECONDARY,
+    CUI_TOKEN_TEXT_MUTED, CUI_TOKEN_ACTIVE, CUI_TOKEN_HOVER, CUI_TOKEN_ACCENT
 };
 
 static void options_palette(cui_ctx *ui, cui_color *save, float *size_save) {
     cui_theme *th = cui_theme_get(ui);
     float s = th->font_scale;
-    cui_color cols[8];
+    cui_color cols[10];
     if (cui_get_theme_mode(ui) == CUI_THEME_DARK) {
-        cols[0] = CUI_RGB(0x45494A);              /* 对话框面板底 */
-        cols[1] = CUI_RGB(0x5C5F60);              /* 对话框描边/控件边框 */
-        cols[2] = CUI_RGB(0xDFE1E5);              /* 正文 */
-        cols[3] = CUI_RGB(0xA9ACB0);              /* 未选中导航文字/图标 */
-        cols[4] = CUI_RGB(0x86888B);              /* 节题灰/说明 */
-        cols[5] = CUI_RGB(0x4C5052);              /* 导航选中块 */
-        cols[6] = cui_alpha(cols[2], 0.05f);      /* 悬停随新前景重算 */
-        cols[7] = th->colors[CUI_TOKEN_ACCENT];   /* 暗色强调色不动 */
+        cui_color bg = th->colors[CUI_TOKEN_BACKGROUND];  /* 主窗口背景＝窗口清屏色 */
+        cols[0] = bg;                             /* SURFACE：随面板平铺 */
+        cols[1] = bg;                             /* SURFACE_MUTED：well 井同底 */
+        cols[2] = bg;                             /* SURFACE_RAISED：对话框面板底 */
+        cols[3] = CUI_RGB(0x5C5F60);              /* 对话框描边/控件边框 */
+        cols[4] = CUI_RGB(0xDFE1E5);              /* 正文 */
+        cols[5] = CUI_RGB(0xA9ACB0);              /* 未选中导航文字/图标 */
+        cols[6] = CUI_RGB(0x86888B);              /* 节题灰/说明 */
+        cols[7] = CUI_RGB(0x4C5052);              /* 导航选中块 */
+        cols[8] = cui_alpha(cols[4], 0.05f);      /* 悬停随新前景重算 */
+        cols[9] = th->colors[CUI_TOKEN_ACCENT];   /* 暗色强调色不动 */
     } else {
-        cols[0] = CUI_RGB(0xFFFFFF);              /* 对话框面板底 */
-        cols[1] = CUI_RGB(0xD3D5D9);              /* 控件边框 */
-        cols[2] = th->colors[CUI_TOKEN_FOREGROUND]; /* 亮色正文不动 */
-        cols[3] = CUI_RGB(0x565A5F);              /* 未选中导航 */
-        cols[4] = CUI_RGB(0x6E7176);              /* 节题灰/说明 */
-        cols[5] = CUI_RGB(0xDAE3F3);              /* IDEA 淡蓝选中 */
-        cols[6] = th->colors[CUI_TOKEN_HOVER];    /* 悬停不动 */
-        cols[7] = CUI_RGB(0x4276E8);              /* JetBrains 蓝，与欢迎页同源 */
+        cols[0] = CUI_RGB(0xFFFFFF);                /* SURFACE：主题原生即纯白，no-op */
+        cols[1] = th->colors[CUI_TOKEN_SURFACE_MUTED]; /* SURFACE_MUTED：直取原生，no-op */
+        cols[2] = CUI_RGB(0xFFFFFF);              /* 对话框面板底 */
+        cols[3] = CUI_RGB(0xD3D5D9);              /* 控件边框 */
+        cols[4] = th->colors[CUI_TOKEN_FOREGROUND]; /* 亮色正文不动 */
+        cols[5] = CUI_RGB(0x565A5F);              /* 未选中导航 */
+        cols[6] = CUI_RGB(0x6E7176);              /* 节题灰/说明 */
+        cols[7] = CUI_RGB(0xDAE3F3);              /* IDEA 淡蓝选中 */
+        cols[8] = th->colors[CUI_TOKEN_HOVER];    /* 悬停不动 */
+        cols[9] = CUI_RGB(0x4276E8);              /* JetBrains 蓝，与欢迎页同源 */
     }
-    for (int i = 0; i < 8; i++) { save[i] = th->colors[fc_opt_tokens[i]]; th->colors[fc_opt_tokens[i]] = cols[i]; }
+    for (int i = 0; i < 10; i++) { save[i] = th->colors[fc_opt_tokens[i]]; th->colors[fc_opt_tokens[i]] = cols[i]; }
     size_save[0] = th->nav_h;  th->nav_h = 28.0f * s;   /* IDEA 设置树行高（子行缩进＝nav_pad+18 不变） */
 }
 
 static void options_palette_restore(cui_ctx *ui, const cui_color *save, const float *size_save) {
     cui_theme *th = cui_theme_get(ui);
-    for (int i = 0; i < 8; i++) th->colors[fc_opt_tokens[i]] = save[i];
+    for (int i = 0; i < 10; i++) th->colors[fc_opt_tokens[i]] = save[i];
     th->nav_h = size_save[0];
 }
 
@@ -5859,7 +5871,7 @@ static void draw_options_dialog(cui_ctx *ui) {
             opt_th->radius_panel = (float)state.dlg.draft.radius_panel;
             opt_th->radius_surface = (float)state.dlg.draft.radius_surface;
             /* 0105 S2：IDEA 配色表与导航行高覆写，帧尾还原 */
-            cui_color opt_pal_save[8];
+            cui_color opt_pal_save[10];
             float opt_size_save[1];
             options_palette(ui, opt_pal_save, opt_size_save);
             cui_dialog(ui, T(&state, UI_OPTIONS), &state.dlg.open[FC_DIALOG_OPTIONS],
@@ -5881,7 +5893,6 @@ static void draw_options_dialog(cui_ctx *ui) {
                     cui_column(ui, .gap = 2, .width = CUI_PX(240)) {
                         /* 0105 S3：树顶搜索框——页面级过滤，命中即显；空查询全树 */
                         const char *oq = state.dlg.opt_search;
-                        bool oqs = oq[0] != 0;
                         cui_input(ui, "opt-search", state.dlg.opt_search,
                                   sizeof state.dlg.opt_search, .size = 13.0f,
                                   .width = CUI_FILL, .placeholder = T(&state, UI_OPT_SEARCH));
