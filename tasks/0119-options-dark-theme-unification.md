@@ -35,6 +35,22 @@
 - 三端推送：`git push origin/gitee/gitcode main`，均自 `64e1069` 快进至 `56776c2`，返回成功；`git ls-remote` 核对三端 main 指针均为 `56776c2` 与本地一致（gitcode 钩子检查 PASSED）。
 - 每端一次推送成功，无补推与重试。
 
+## 发行包重打（2026-12-31 20:12）
+
+- 动因：dist/ 四包为 11:08–11:10 旧产物（不含 0119 修复），用户要求重新打包。
+- 命令序列：`make package-win` → `make package-win WINARCH=i686` → `bash tools/package_win_full.sh`（载荷取 `~/fangcun-payload/out` 12-28 trim 包，sha256 同 0112 记录口径重建）。
+- 产物（dist/，全部含 931f4b4 构建、构建日期 2026-12-31 20:12，交叉编译零告警）：
+  - `fangcun-win-x64-light-v0.1.1-alpha.zip`（13.6 MB，7 文件，无 edition.json——轻量退化门禁保持）
+  - `fangcun-win-x86-light-v0.1.1-alpha.zip`（13.7 MB）
+  - `fangcun-win-x64-full-v0.1.1-alpha.zip`（161 MB，payload.sha256 8577 行、edition.json kernel_min=931f4b4、THIRD-PARTY-NOTICES 在位）
+  - `fangcun-win-x86-full-v0.1.1-alpha.zip`（160 MB，payload.sha256 8112 行）
+- SHA-256：
+  - x64-full `bc0a19f15eb3ce25bcbe5b7bc50ed2420fe66c33845c7adc893444f82ebc90b2`
+  - x64-light `17cab532ae91535c1c6fea9fcb90777c690a7b52807a928f566e0b82c761bffb`
+  - x86-full `ca24ae2587532098b0590ee96ed7031376a739c165565ef4854ced420f0ccec2`
+  - x86-light `b88ccbb3b90f978c71521ff97f654609f3f7022008edfd884f5e7c5b36978501`
+- Windows 实机运行验证未执行（与批次 VM 验证同留）；本记录待随下轮提交入库。
+
 ## 产物清单
 
 - `src/main.c`：`options_palette`/`fc_opt_tokens` 扩展与深色底色统一（唯一代码变更）。
