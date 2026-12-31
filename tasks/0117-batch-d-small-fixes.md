@@ -83,7 +83,7 @@
 | 6 | 35c7b62 | test 组（build_flags/agent_patch 扩展＋tmp_cleanup/git_symlink 新建） |
 | 7 | 3a32a2d | docs(tasks) 本收口记录 |
 
-推送：9 笔区间 3acb249..3a32a2d（批次 D 七笔＋本补记），origin／gitee／gitcode 三端 `ls-remote refs/heads/main` 核对均指 3a32a2db4689367be4cf021b19a6fe23b694fcec，三端一致，2026-12-31 完成。
+推送：批次 D 七笔区间 3acb249..3a32a2d；台账补记区间 3a32a2d..0ef8d87、指针修正另笔。origin／gitee／gitcode 三端 `ls-remote refs/heads/main` 核对一致后完成，2026-12-31。
 
 ## 遗留问题与下一步
 
