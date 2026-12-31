@@ -48,7 +48,9 @@ enum {
     XS_DEQ_WAIT       /* 等 slot 求值回执 */
 };
 
-#define TASKQ 16
+/* 0115 切②：任务队列一拍放得下预置波（BK_PRE＝64）再留少量余量给
+   在途 UI 请求，READY 批量下推不再溢出静默丢。 */
+#define TASKQ 80
 #define BK_PRE 64
 #define DEADLINE_TICKS 300      /* 约 6s：单任务超时即弃，回落原值 */
 #define RB_DEADLINE_MULT 3      /* 走树（红黑树/哈希/分段）命令多，放宽到 3× */
@@ -116,10 +118,12 @@ static int eagerq[FC_DBGUI_MAX_NODES];
 static int eqh, eqn;
 
 static struct {
+    char ws[FC_PATH_CAP];        /* 0115 切②：登记时所属工作区；空＝未归属（跨工作区可见） */
     char file[FC_DBG_FILE_CAP];
     int line;
 } pre[BK_PRE];
 static int pre_count;
+static char sess_ws[FC_PATH_CAP]; /* 0115 切②：当前会话归属工作区（dbgui_start 记录） */
 
 static int pub_sel_frame;
 static fc_dbgui_view pub;      /* worker 每拍重建，UI 加锁读 */
@@ -141,6 +145,15 @@ static int file_matches(const char *a, const char *b) {
     if (!strcmp(a, b)) return 1;
     const char *ba = path_base(a), *bb = path_base(b);
     return ba[0] && bb[0] && !strcmp(ba, bb);
+}
+
+/* 0115 切②：预置断点的工作区过滤。未归属条目（登记时无工作区打开，
+   如散文件）保持跨工作区可见沿用旧语义；有归属的仅对同工作区可见，
+   否则切到另一工作区后同名 main.c 会互相串显并随新会话下发。 */
+static int ws_visible(const char *ws, const char *cur) {
+    if (!ws || !ws[0]) return 1;
+    if (!cur) cur = "";
+    return !strcmp(ws, cur);
 }
 
 /* pool 内按 key 找下标。 */
@@ -1094,6 +1107,9 @@ static void *dbg_thread(void *arg) {
         if (sess.st.phase != prev) {
             if (sess.st.phase == FC_DBG_READY && prev == FC_DBG_STARTING) {
                 for (int i = 0; i < pre_count; i++) {
+                    /* 0115 切②：他工作区条目不下发；队满缓一拍下拍续推（20ms 一拍）。 */
+                    if (!ws_visible(pre[i].ws, sess_ws)) continue;
+                    if (tqn + 2 > TASKQ) break;
                     dbg_task t = { .kind = TASK_BK_ADD };
                     snprintf(t.file, sizeof t.file, "%s", pre[i].file);
                     t.line = pre[i].line;
@@ -1131,7 +1147,7 @@ static void *dbg_thread(void *arg) {
 /* ---------- 公共入口 ---------- */
 
 fc_result fc_dbgui_start(const char *gdb_path, const char *exe_path,
-                         const char *cwd) {
+                         const char *cwd, const char *ws_path) {
     if (!gdb_path || !gdb_path[0]) return FC_INVALID;
     pthread_mutex_lock(&dbglk);
     if (stop_req) {
@@ -1147,6 +1163,7 @@ fc_result fc_dbgui_start(const char *gdb_path, const char *exe_path,
     if (th_alive) fc_debug_close(&sess); /* 终态会话就地重开 */
     fc_result r = fc_debug_start(&sess, gdb_path, exe_path, cwd);
     /* 启动失败也（继续用/拉起）线程，把 FAILED 状态发布出去 */
+    snprintf(sess_ws, sizeof sess_ws, "%s", ws_path ? ws_path : "");
     pool_count = 0; eqh = eqn = 0;
     tqh = tqn = 0; cur_active = 0;
     pub_sel_frame = 0;
@@ -1210,12 +1227,13 @@ fc_result fc_dbgui_select_frame(int level) {
     return r;
 }
 
-fc_result fc_dbgui_toggle_breakpoint(const char *file, int line) {
+fc_result fc_dbgui_toggle_breakpoint(const char *ws_path, const char *file, int line) {
     if (!file || !file[0] || line <= 0) return FC_INVALID;
     pthread_mutex_lock(&dbglk);
     int at = -1;
     for (int i = 0; i < pre_count; i++)
-        if (pre[i].line == line && file_matches(pre[i].file, file)) { at = i; break; }
+        if (pre[i].line == line && ws_visible(pre[i].ws, ws_path) &&
+            file_matches(pre[i].file, file)) { at = i; break; }
     fc_result r = FC_OK;
     int alive = th_alive;
     if (at >= 0) { /* 移除：预置表退登记，会话内一并下发删除 */
@@ -1229,6 +1247,7 @@ fc_result fc_dbgui_toggle_breakpoint(const char *file, int line) {
         }
     } else { /* 新增：先落预置表（跨会话保留），会话在途则同步下发 */
         if (pre_count >= BK_PRE) { r = FC_CONFLICT; goto done; }
+        snprintf(pre[pre_count].ws, FC_PATH_CAP, "%s", ws_path ? ws_path : "");
         snprintf(pre[pre_count].file, FC_DBG_FILE_CAP, "%s", file);
         pre[pre_count].line = line;
         pre_count++;
@@ -1243,12 +1262,12 @@ done:
     return r;
 }
 
-int fc_dbgui_bkpt_lines(const char *file, int *out, int cap) {
+int fc_dbgui_bkpt_lines(const char *ws_path, const char *file, int *out, int cap) {
     if (!file || !out || cap <= 0) return 0;
     int n = 0;
     pthread_mutex_lock(&dbglk);
     for (int i = 0; i < pre_count; i++) {
-        if (!file_matches(pre[i].file, file)) continue;
+        if (!ws_visible(pre[i].ws, ws_path) || !file_matches(pre[i].file, file)) continue;
         int dup = 0;
         for (int k = 0; k < n; k++) if (out[k] == pre[i].line) { dup = 1; break; }
         if (!dup && n < cap) out[n++] = pre[i].line;

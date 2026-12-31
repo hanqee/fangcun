@@ -40,10 +40,12 @@ typedef struct {
 } fc_dbgui_view;
 
 /* 启动会话并拉起 worker。gdb/exe/cwd 由调用方（main.c）解析好；
+   ws_path＝调试对象所属的工作区（可为空：无工作区打开的散文件），
+   会话内预置断点的下发与过滤都以它为归属基准。
    已有线程存活时返回 FC_CONFLICT（先 fc_dbgui_stop）。启动前登记的
    断点（fc_dbgui_toggle_breakpoint 在未存活时）会在 READY 后自动下推。 */
 fc_result fc_dbgui_start(const char *gdb_path, const char *exe_path,
-                         const char *cwd);
+                         const char *cwd, const char *ws_path);
 
 /* 幂等：请求终止。worker 负责收尾（terminate→close→线程退出）。 */
 void fc_dbgui_stop(void);
@@ -57,12 +59,13 @@ fc_result fc_dbgui_step_over(void);  /* -exec-next */
 fc_result fc_dbgui_step_into(void);  /* -exec-step */
 fc_result fc_dbgui_select_frame(int level); /* 切帧并刷新该帧局部表 */
 
-/* 断点切换（按 file:line 主键）。未存活时只动模块内的预置断点表，
-   编辑器线号槽标记即刻更新；存活时同时下发 -break-insert/-break-delete。 */
-fc_result fc_dbgui_toggle_breakpoint(const char *file, int line);
-/* 该文件的断点行（1-based，升序、去重）：预置表与会话表合并，
-   文件比对容忍基名／全路径差异。返回条数。 */
-int fc_dbgui_bkpt_lines(const char *file, int *out, int cap);
+/* 断点切换（按 ws＋file:line 主键）。ws＝登记时所属工作区（可为空）；
+   未存活时只动预置断点表，编辑器线号槽标记即刻更新；存活时同时下发
+   -break-insert/-break-delete。 */
+fc_result fc_dbgui_toggle_breakpoint(const char *ws_path, const char *file, int line);
+/* 该文件的断点行（1-based，升序、去重）：预置表（限同工作区或未归属
+   条目）与会话表合并，文件比对容忍基名／全路径差异。返回条数。 */
+int fc_dbgui_bkpt_lines(const char *ws_path, const char *file, int *out, int cap);
 
 /* 树节点展开／折叠切换（key 取自快照）。折叠只改 UI 侧开合态；
    展开在未加载时排一次后台展开任务（容器走 stl_render 渲染链）。 */

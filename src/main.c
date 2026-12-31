@@ -2810,7 +2810,7 @@ static int debug_launch_product(app_state *a) {
         );
         job_doc_dir(tab->doc.path, cwd, sizeof cwd);
     }
-    fc_result r = fc_dbgui_start(kit->gdb, exe, cwd);
+    fc_result r = fc_dbgui_start(kit->gdb, exe, cwd, a->session.workspace);
     if (r == FC_OK) show_bottom(a, 2);
     else message_text(a, r == FC_CONFLICT ? UI_DEBUG_BUSY : UI_DEBUG_STATE_FAILED);
     return r == FC_OK;
@@ -3006,7 +3006,7 @@ static void editor_context_menu(cui_ctx *ui, app_state *a,
     if (find_req) cui_code_editor_find(ui, "source", "");
     if (wrap_toggle) a->ui.wrap_view = wrap_active(a) ? 0 : 1;
     if (bkpt_req && bkpt_tab && bkpt_tab->doc.has_path)
-        fc_dbgui_toggle_breakpoint(bkpt_tab->doc.path, edit->line);
+        fc_dbgui_toggle_breakpoint(a->session.workspace, bkpt_tab->doc.path, edit->line);
 }
 
 /* The editor pane shared by the plain editor and the Markdown split. */
@@ -3020,7 +3020,7 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
     /* 0103 第三批：线号槽断点标记（预置表与会话表合并，见 debug_ui）。 */
     int bkl[FC_DBG_MAX_BKPTS];
     int nbk = tab->doc.has_path
-        ? fc_dbgui_bkpt_lines(tab->doc.path, bkl, FC_DBG_MAX_BKPTS) : 0;
+        ? fc_dbgui_bkpt_lines(a->session.workspace, tab->doc.path, bkl, FC_DBG_MAX_BKPTS) : 0;
     cui_code_editor_result edit = cui_code_editor(ui, "source",
         tab->doc.text, sizeof tab->doc.text,
         .lang = fc_editor_lang(tab->doc.language), .height = -1,
@@ -3032,9 +3032,10 @@ static void draw_editor(cui_ctx *ui, app_state *a, editor_tab *tab) {
         .diags = ndiag ? diags : NULL, .diag_count = ndiag,
         .bkpts = nbk ? bkl : NULL, .bkpt_count = nbk,
         .square_corners = true, .join_tabs = true);
-    /* 线号槽点击＝切换该断点（红点增删即刻反映在下帧标记里）。 */
+    /* 线号槽点击＝切换该断点（红点增删即刻反映在下帧标记里）。0115 切②：
+       登记携带当前工作区归属。 */
     if (edit.gutter_click && tab->doc.has_path)
-        fc_dbgui_toggle_breakpoint(tab->doc.path, edit.gutter_line);
+        fc_dbgui_toggle_breakpoint(a->session.workspace, tab->doc.path, edit.gutter_line);
     /* 5.3：诊断行点击后的待跳转在本编辑器 id 作用域内消费一次。 */
     if (a->ui.jump_tab_id && a->ui.jump_tab_id == (int)tab->id) {
         cui_code_editor_goto(ui, "source", a->ui.jump_line, a->ui.jump_col);
