@@ -4,6 +4,7 @@
 #include "process.h"
 #include "log.h"
 #include "path_utils.h"
+#include "i18n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -310,6 +311,18 @@ int fc_flags_have_opt(const char *flags) {
     return 0;
 }
 
+const char *fc_flag_quote_check(const fc_build_config *cfg) {
+    if (!cfg) return NULL;
+    const char *fields[3];
+    fields[0] = cfg->extra_cflags;
+    fields[1] = cfg->extra_cxxflags;
+    fields[2] = cfg->link_libs;
+    for (int i = 0; i < 3; i++)
+        if (fields[i] && strchr(fields[i], '"'))
+            return fc_text(UI_BUILD_FLAG_QUOTES);
+    return NULL;
+}
+
 static fc_result build_run_internal(fc_document *doc, const char *cc, const char *cxx,
                                      const fc_build_config *cfg, fc_execution *out, int do_run,
                                      const volatile int *cancel,
@@ -321,6 +334,14 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     if (!doc->has_path || doc->dirty) return out->result = FC_INVALID;
     if (fc_lang_of(doc->path) != doc->language || !fc_lang_buildable(doc->language))
         return out->result = FC_UNSUPPORTED;
+    /* 0116（批次 C1）：引号 flags／链接库显式拒绝并落进构建输出，
+       不再让无空格引号串进入后面的空白切分。 */
+    const char *qmsg = fc_flag_quote_check(cfg);
+    if (qmsg) {
+        snprintf(out->build_output, sizeof out->build_output, "%s\n", qmsg);
+        if (on_chunk) on_chunk(qmsg, strlen(qmsg), user);
+        return out->result = FC_INVALID;
+    }
     char *disk = malloc(FC_TEXT_CAP);
     if (!disk) return out->result = FC_IO;
     uint64_t current = 0;

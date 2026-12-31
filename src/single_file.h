@@ -57,6 +57,10 @@ typedef struct {
 /* True when the whitespace-separated flag string contains any -O optimization
    switch — the debug profile only appends -O0 when the user picked none. */
 int fc_flags_have_opt(const char *flags);
+/* 0116（批次 C1）：额外 flags／链接库三个用户串含双引号即拒绝构建，
+   返回界面文案；无问题返回 NULL。引号在项目侧会破坏 CMake 缓存值、
+   在单文件侧被空白切分拆烂，统一显式失败而非静默跳过。 */
+const char *fc_flag_quote_check(const fc_build_config *cfg);
 
 const char *fc_template_text(fc_language language);
 /* Editor language key for cui_code_editor: "c", "cpp" or "text". */
