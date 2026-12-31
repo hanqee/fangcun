@@ -689,6 +689,7 @@ static void set_md_preview(app_state *a, editor_tab *tab, bool on);
 static void remove_tab(app_state *a, int index);
 static int dirty_tabs(const app_state *a);
 static const char *git_tool(const app_state *a);
+static void job_stop(app_state *a);
 
 static void ws_reset_dialogs(app_state *a) {
     a->dlg.open[FC_DIALOG_WS_NAME_FILE] = a->dlg.open[FC_DIALOG_WS_NAME_FOLDER] = a->dlg.open[FC_DIALOG_WS_RENAME] = false;
@@ -704,6 +705,10 @@ static void ws_reset_dialogs(app_state *a) {
 static void apply_workspace(app_state *a, const char *path) {
     /* 换工作区先收尾调试会话，避免 worker 拿着旧路径的命令。 */
     fc_dbgui_stop();
+    /* 0115 切①：换工作区同时在途构建/运行作业置停（旧口径仅停调试
+       会话，job 继续跑在已关闭的工作区且输出无处投递）；
+       job_stop 只置 cancel 标志，worker 在编译流/运行循环轮询退出。 */
+    job_stop(a);
     /* 先为旧项目落盘（此时 ws_restoring 尚未置位），再进入恢复态。 */
     if (a->session.workspace[0] && strcmp(a->session.workspace, path)) ws_persist(a);
     a->ws.ws_restoring = true;
@@ -910,6 +915,8 @@ static void request_close_all(app_state *a) {
    (with a save prompt when dirty). */
 static void close_folder(app_state *a) {
     fc_dbgui_stop();
+    /* 0115 切①：关闭文件夹同上，停掉在途构建/运行作业再回欢迎页。 */
+    job_stop(a);
     ws_persist(a);
     a->ws.ws_ignore_ask = false;
     a->ws.ws_ignore_asked = false;
