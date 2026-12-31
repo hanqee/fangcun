@@ -1,6 +1,7 @@
 /* 0103（0005 §十）：GDB/MI 会话状态机。见 debugger.h 约定说明。
    无 malloc；每 tick 一次 pump 推进；命令按令牌串行发送。 */
 #include "debugger.h"
+#include "log.h"
 #include <ctype.h>
 #include <string.h>
 #include <stdio.h>
@@ -368,7 +369,11 @@ void fc_debug_pump(fc_debug_session *s) {
         memcpy(s->stream + s->stream_len, tmp, n);
         s->stream_len += n;
     } else if (n > 0) {
-        s->stream_len = 0; /* 罕见：整段丢弃防粘连超限 */
+        /* 罕见：整段丢弃防粘连超限。0117（批次 D6）：留痕可见——
+           丢段无痕时表现为"断点不响应且回执缺失"，无从诊断。 */
+        FC_LOGW("dbg", "stream chunk dropped: %zu bytes pending %zu",
+                n, s->stream_len);
+        s->stream_len = 0;
     }
 
     for (;;) {
@@ -379,7 +384,10 @@ void fc_debug_pump(fc_debug_session *s) {
         if (f == FC_MI_OVERFLOW ||
             (f == FC_MI_NEED_MORE && consumed == s->stream_len &&
              s->stream_len > FC_MI_MAX_LINE)) {
-            s->stream_len = 0; /* 单行超限：整段重来 */
+            /* 单行超限：整段重来。0117（批次 D6）：同前留痕。 */
+            FC_LOGW("dbg", "mi line over %d bytes dropped: %zu buffered",
+                    FC_MI_MAX_LINE, s->stream_len);
+            s->stream_len = 0;
             break;
         }
         if (consumed > 0) {
