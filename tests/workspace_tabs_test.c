@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     open_path(a, path);
     assert(a->session.count == 3 && a->session.active == 2 && a->session.tabs[2]->doc.language == FC_C);
     assert(!a->ui.bottom_visible);
-    run_file(a);
+    build_run_action(a); /* 单文件 F5：0116 批次 C3 起 run_file 并入统一入口 */
     wait_job(a);
     assert(a->ui.bottom_visible && a->ui.bottom_tab == 1);
     assert(a->session.tabs[2]->execution.compile_exit == 0 && a->session.tabs[2]->execution.run_exit == 0);

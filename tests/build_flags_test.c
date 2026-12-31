@@ -193,6 +193,52 @@ int main(int argc, char **argv) {
     assert(idx_of(lines, n, "-DCMAKE_C_FLAGS=\"-Wall\"") > 0);
     assert(idx_of(lines, n, "-DCMAKE_BUILD_TYPE=Debug") < 0);
 
+    /* ---- 0116（批次 C1）：引号 flags／链接库显式拒绝，不再静默跳过 ---- */
+    pcfg.extra_cflags = "-DFOO=\"bar\"";
+    assert(fc_project_build(proj, fake_cmake, NULL, NULL, NULL, NULL, &pcfg,
+                            &pe, 10000) == FC_INVALID);
+    assert(pe.result == FC_INVALID);
+    assert(pe.configure_exit == -1); /* configure 从未运行 */
+    assert(strstr(pe.output, "引号") != NULL);
+    pcfg.extra_cflags = NULL;
+    pcfg.link_libs = "-lm \"weird\"";
+    assert(fc_project_build(proj, fake_cmake, NULL, NULL, NULL, NULL, &pcfg,
+                            &pe, 10000) == FC_INVALID);
+    assert(strstr(pe.output, "引号") != NULL);
+    assert(pe.configure_exit == -1);
+    pcfg.link_libs = NULL;
+
+    /* 单文件侧：C 文档的 extra_cflags／link_libs 各测一次；消息落 build_output，
+       编译器（假 cc 日志）不应出现新调用。 */
+    {
+        fc_document qd;
+        fc_execution qe;
+        fc_new(&qd, FC_C);
+        char qsrc[FC_PATH_CAP];
+        snprintf(qsrc, sizeof qsrc, "%s/quote.c", dir);
+        assert(fc_save(&qd, qsrc) == FC_OK);
+        fc_build_config qc = {0};
+        /* extra_cflags 含引号：拒绝且说明落 build_output */
+        qc.extra_cflags = "-DFOO=\"bar\"";
+        unlink(log);
+        assert(fc_compile(&qd, fake_cc, fake_cc, &qc, &qe) == FC_INVALID);
+        assert(strstr(qe.build_output, "引号") != NULL);
+        assert(qe.compile_exit == -1);
+        assert(read_args(log, lines) == 0); /* 假 cc 从未被调用 */
+        /* extra_cflags 干净但 link_libs 含引号：同样拒绝 */
+        qc.extra_cflags = "-Wall";
+        qc.link_libs = "-lm \"x\"";
+        unlink(log);
+        assert(fc_compile(&qd, fake_cc, fake_cc, &qc, &qe) == FC_INVALID);
+        assert(strstr(qe.build_output, "引号") != NULL);
+        assert(read_args(log, lines) == 0);
+        /* 无引号照常放行（基线仍在） */
+        qc.link_libs = NULL;
+        unlink(log);
+        assert(fc_compile(&qd, fake_cc, fake_cc, &qc, &qe) == FC_OK);
+        assert(read_args(log, lines) > 0);
+    }
+
     printf("build_flags_test: all assertions passed\n");
     return 0;
 }

@@ -16,6 +16,7 @@
 static const char *FAKE_GDB =
     "#!/bin/sh\n"
     "printf '(gdb) \\n'\n"
+    "printf '~\"faKe warning: console sink test\"\\n'\n"
     "while IFS= read -r line; do\n"
     "  tok=\"${line%% *}\"; cmd=\"${line#* }\"\n"
     "  case \"$cmd\" in\n"
@@ -322,6 +323,9 @@ int main(int argc, char **argv) {
     assert(fc_dbgui_start(script, exe, dir, dir) == FC_CONFLICT);
     WAITV(v.phase == FC_DBG_READY);
     assert(fc_dbgui_bkpt_lines(dir, tpath, bl, 16) == 1 && bl[0] == 7);
+    /* 0116（批次 C5）：启动横幅里那条 ~console 流进快照，UI 可读。 */
+    assert(v.console_len > 0);
+    assert(strstr(v.console, "faKe warning: console sink test") != NULL);
 
     /* 3. 运行→停在断点：调用栈入表、局部根重建（v 容器可展开、i 直显值） */
     assert(fc_dbgui_run() == FC_OK);

@@ -28,6 +28,7 @@ cui_ctx *cui_app_ui(cui_app *a) { (void)a; return NULL; }
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static char ws[FC_PATH_CAP], file[FC_PATH_CAP];
 
@@ -99,6 +100,31 @@ int main(int argc, char **argv) {
     patch("src/new.c", "", "// created\n", out, sizeof out);
     assert(!strncmp(out, "created ", 8));
     assert(!strcmp(read_file(), "// created\n"));
+
+    /* 用例 4（0116 C2）：同串多处全部替换，响应带真实命中数。 */
+    snprintf(file, sizeof file, "%s/src/main.c", ws);
+    write_file("int main(){call(1);call(2);call(3);}\n");
+    patch("src/main.c", "call(", "work(", out, sizeof out);
+    assert(!strncmp(out, "patched ", 8));
+    assert(strstr(out, "(3 occurrences replaced)"));
+    assert(!strcmp(read_file(), "int main(){work(1);work(2);work(3);}\n"));
+
+    /* 用例 5：0 命中不落盘，报错点名文件。 */
+    write_file("int main(){return 0;}\n");
+    patch("src/main.c", "call(", "work(", out, sizeof out);
+    assert(!strncmp(out, "error: old text not found", 25));
+    assert(!strcmp(read_file(), "int main(){return 0;}\n"));
+
+    /* 用例 6：目录只读导致写失败时原文件字节不动——旧实现 fopen(full,"wb")
+       会先把原文件截断破坏，随后 fwrite 才失败。 */
+    write_file("int main(){return 0;}\n");
+    char srcdir[FC_PATH_CAP];
+    snprintf(srcdir, sizeof srcdir, "%s/src", ws);
+    assert(chmod(srcdir, 0500) == 0);
+    patch("src/main.c", "return 0;", "return 1;", out, sizeof out);
+    assert(chmod(srcdir, 0700) == 0);
+    assert(!strncmp(out, "error: cannot write", 19));
+    assert(!strcmp(read_file(), "int main(){return 0;}\n"));
 
     puts("PASS: ide_apply_patch grows the buffer instead of overrunning it");
     return 0;
