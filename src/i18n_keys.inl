@@ -509,3 +509,7 @@ X(UI_GIT_OP_CLOSE, "关闭")
 /* 0116（批次 C）：静默失败可见化。 */
 X(UI_BUILD_FLAG_QUOTES, "构建未开始：额外 flags 或链接库包含引号；此项不支持引号（请去掉引号，含空格的参数拆开填写）")
 X(UI_DEBUG_CONSOLE, "调试输出")
+
+/* 0117（批次 D2）：Markdown 保存专属文案。 */
+X(UI_MD_FILTER, "Markdown 文档")
+X(UI_SAVE_MD_TITLE, "保存 Markdown 文档")

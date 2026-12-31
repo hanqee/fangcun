@@ -502,4 +502,6 @@ const char *const fc_i18n_en[UI_TEXT_COUNT] = {
     /* 0116（批次 C）：静默失败可见化。 */
     [UI_BUILD_FLAG_QUOTES] = "The build was not started: the extra flags or link libraries contain quotes, which are not supported here (remove the quotes and split spaced arguments instead)",
     [UI_DEBUG_CONSOLE] = "Debugger output",
+    [UI_MD_FILTER] = "Markdown documents",
+    [UI_SAVE_MD_TITLE] = "Save Markdown document",
 };
