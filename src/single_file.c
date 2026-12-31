@@ -21,7 +21,19 @@ static uint64_t hash_bytes(const char *s, size_t n) {
     return h;
 }
 
-static int language_ext_eq(const char *dot, const char *ext) { return !strcmp(dot, ext); }
+/* 0117（批次 D1）：扩展名按大小写不敏感比对。机房 Windows 常见 .C/.CPP
+   大写混存；gcc 把大写 .C 当 C++ 的变体传统对初学者不可解释，不采纳。 */
+static int language_ext_eq(const char *dot, const char *ext) {
+    size_t n = strlen(ext);
+    if (strlen(dot) != n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char a = (unsigned char)dot[i], b = (unsigned char)ext[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
 
 fc_language fc_lang_of(const char *path) {
     const char *dot = strrchr(path, '.');
@@ -283,6 +295,35 @@ fc_result fc_save_over(fc_document *doc, const char *path) {
 /* Process execution lives in process.c. */
 #endif
 
+/* 0117（批次 D5）：构建产物临时目录收尾。调用方约定：编译失败／工具缺失、
+   以及 F5 全链运行收尾后删除；F9 只编译（do_run=0）成功时保留（0111 的
+   调试调试档重建链依赖产物在场）。目录内恒只有 program 一个产物；
+   删除失败仅留痕，绝不改写已算好的 out->result。 */
+static void discard_build_dir(const char *dir) {
+    if (!dir || !dir[0]) return;
+    char exe[FC_PATH_CAP];
+#ifdef _WIN32
+    if (snprintf(exe, sizeof exe, "%s%cprogram.exe", dir, fc_path_sep()) >= (int)sizeof exe)
+        return;
+#else
+    if (snprintf(exe, sizeof exe, "%s%cprogram", dir, fc_path_sep()) >= (int)sizeof exe)
+        return;
+#endif
+#ifdef _WIN32
+    wchar_t *wx = fc_wide(exe), *wd = fc_wide(dir);
+    if (wx) { DeleteFileW(wx); free(wx); }
+    if (wd) {
+        if (!RemoveDirectoryW(wd))
+            FC_LOGW("build", "temp build dir not removed: %.128s", dir);
+        free(wd);
+    }
+#else
+    unlink(exe);
+    if (rmdir(dir) != 0)
+        FC_LOGW("build", "temp build dir not removed: %.128s", dir);
+#endif
+}
+
 /* Copies s into buf and splits it on whitespace; out[i] point into buf and stay
    valid until buf is out of scope. Returns the token count (0 when empty). */
 static int split_into(char *buf, const char *s, char **out, int cap) {
@@ -396,9 +437,9 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     int tool_missing = 0;
     fc_result r = fc_process_run_live(compiler, args, NULL, NULL, out->build_output, sizeof out->build_output,
                                  10000, &out->compile_exit, &tool_missing, cancel, on_chunk, user);
-    if (r != FC_OK) return out->result = r;
-    if (tool_missing) return out->result = FC_TOOL_MISSING;
-    if (out->compile_exit) return out->result = FC_COMPILE_FAILED;
+    if (r != FC_OK) { discard_build_dir(out->build_dir); return out->result = r; }
+    if (tool_missing) { discard_build_dir(out->build_dir); return out->result = FC_TOOL_MISSING; }
+    if (out->compile_exit) { discard_build_dir(out->build_dir); return out->result = FC_COMPILE_FAILED; }
     if (!do_run) return out->result = FC_OK;
     char captured[FC_OUTPUT_CAP];
     char args_buf[FC_RUN_FLAGS_CAP];
@@ -419,6 +460,7 @@ static fc_result build_run_internal(fc_document *doc, const char *cc, const char
     r = fc_process_run(binary, runargs, cwd, cfg ? cfg->run_env : NULL, captured, sizeof captured,
                        10000, &out->run_exit, &tool_missing);
     strcpy(out->run_output, captured);
+    discard_build_dir(out->build_dir); /* 运行收尾即清理（0117 D5） */
     if (r != FC_OK) return out->result = r;
     return out->result = out->run_exit ? FC_RUN_FAILED : FC_OK;
 #endif

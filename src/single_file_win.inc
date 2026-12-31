@@ -140,9 +140,10 @@ static fc_result win_build_run(const fc_document *doc, const char *compiler,
     int tool_missing = 0;
     fc_result r = fc_process_run(compiler, compile_args, NULL, NULL, out->build_output,
                                 sizeof out->build_output, 10000, &out->compile_exit, &tool_missing);
-    if (r != FC_OK) return r;
-    if (tool_missing) return FC_TOOL_MISSING;
-    if (out->compile_exit) return FC_COMPILE_FAILED;
+    /* 0117（批次 D5）：失败清理，成功且 F9 保留；见 single_file.c 同名注释。 */
+    if (r != FC_OK) { discard_build_dir(out->build_dir); return r; }
+    if (tool_missing) { discard_build_dir(out->build_dir); return FC_TOOL_MISSING; }
+    if (out->compile_exit) { discard_build_dir(out->build_dir); return FC_COMPILE_FAILED; }
     if (!do_run) return FC_OK;
     char cwd[FC_PATH_CAP];
     if (cfg && cfg->run_cwd && *cfg->run_cwd) snprintf(cwd, sizeof cwd, "%s", cfg->run_cwd);
@@ -166,6 +167,7 @@ static fc_result win_build_run(const fc_document *doc, const char *compiler,
     run_args[1 + nargs] = NULL;
     r = fc_process_run(exe, run_args, cwd, cfg ? cfg->run_env : NULL, out->run_output,
                       sizeof out->run_output, 10000, &out->run_exit, &tool_missing);
+    discard_build_dir(out->build_dir); /* 运行收尾即清理（0117 D5） */
     if (r != FC_OK) return r;
     return out->run_exit ? FC_RUN_FAILED : FC_OK;
 }
