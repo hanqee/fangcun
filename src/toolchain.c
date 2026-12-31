@@ -97,7 +97,14 @@ static int absolute_dir(const char *dir) {
 }
 
 static void add_dir(fc_dir dirs[], int *count, const char *dir, size_t len, fc_kit_origin origin) {
-    if (!len || len >= FC_PATH_CAP || *count >= FC_DIRS_MAX) return;
+    if (!len || len >= FC_PATH_CAP) return;
+    /* 0116（批次 C4）：容量满的静默丢弃改为留痕，否则目录多到越界时
+       用户只看到"检测不到工具链"。 */
+    if (*count >= FC_DIRS_MAX) {
+        FC_LOGW("toolchain", "search dir limit reached (%d); ignoring %.128s",
+                FC_DIRS_MAX, dir);
+        return;
+    }
     /* Skip the trailing separator so identical directories compare equal. */
     while (len && (dir[len - 1] == '/' || dir[len - 1] == '\\')) len--;
     if (!len) len = 1;
@@ -535,9 +542,15 @@ void fc_toolchain_scan(fc_toolchains *out, const fc_scan_root *roots, int root_c
     for (int i = 0; i < root_count && dir_count < FC_DIRS_MAX; i++)
         if (roots[i].root && roots[i].root[0]) add_root_dirs(dirs, &dir_count, roots[i].root, roots[i].origin);
     collect_dirs(dirs, &dir_count);
-    for (int d = 0; d < dir_count && out->count < FC_SUITES_MAX; d++)
+    int d;
+    for (d = 0; d < dir_count && out->count < FC_SUITES_MAX; d++)
         scan_dir(dirs[d].dir, dirs[d].origin, out);
-    for (int d = 0; d < dir_count; d++) {
+    /* 0116（批次 C4）：套件表撞上限时，剩余目录静默跳过改为留痕。 */
+    if (out->count >= FC_SUITES_MAX && d < dir_count)
+        FC_LOGW("toolchain",
+                "kit limit reached (%d); %d later dirs skipped",
+                FC_SUITES_MAX, dir_count - d);
+    for (d = 0; d < dir_count; d++) {
         char cmake[FC_PATH_CAP];
         if (!join_tool_path(cmake, sizeof cmake, dirs[d].dir, "cmake") || !tool_exists(cmake)) continue;
         if (probe_version(cmake, out->cmake_version, sizeof out->cmake_version, NULL, 0)) {
