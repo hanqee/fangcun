@@ -2303,14 +2303,19 @@ static bool ws_clear_git_selection_under(app_state *a, const char *path) {
     return true;
 }
 
-/* 重命名后同步标签页、展开目录与 Git 差异选择；返回差异选择是否被改写。 */
+/* 重命名后同步标签页、展开目录与 Git 差异选择；返回差异选择是否被改写。
+   0115 切③：改写 doc.path 的同时按新路径重算 doc.language——否则
+   main.cpp 改名 main.c 后保存仍按旧语言走 fc_save_impl 一致性检查报
+   FC_INVALID，须重开文件才恢复可保存。 */
 static bool ws_sync_rename_state(app_state *a, const char *old_path, const char *new_path) {
     for (int i = 0; i < a->session.count; i++) {
         editor_tab *tab = a->session.tabs[i];
         if (!tab->doc.has_path) continue;
         char updated[FC_PATH_CAP];
-        if (ws_rewrite_prefix(tab->doc.path, old_path, new_path, updated, sizeof updated))
+        if (ws_rewrite_prefix(tab->doc.path, old_path, new_path, updated, sizeof updated)) {
             snprintf(tab->doc.path, sizeof tab->doc.path, "%s", updated);
+            tab->doc.language = fc_lang_of(updated);
+        }
     }
     for (int i = 0; i < a->session.folder_count; i++) {
         char updated[FC_PATH_CAP];
