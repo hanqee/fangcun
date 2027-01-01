@@ -64,3 +64,11 @@
 ## 外部参考（如适用）
 
 - libvterm（neovim/libvterm，v0.3.3，MIT）：拟 vendoring 复用；winpty（rprichard/winpty，MIT）：仅作路线参考不搬运；st/wayst/xterm/VTE：仅作行为参考。详见决策文档与本记录引用。
+
+## 提交与推送记账（2027-01-01）
+
+- 提交三笔：`f8347d1` feat(terminal)（vendor libvterm＋terminal.c/h＋Makefile＋main.c/shortcuts/i18n 接线）、
+  `bc18b7e` test(terminal)（terminal_test 新增＋panel_close_id_test 页序断言迁移）、
+  `0deb1b8` docs(terminal)（决策 0008＋THIRD-PARTY-NOTICES §一.4＋README＋本记录）。
+- 推送区间 `9602590..0deb1b8` 至 origin（GitHub）、gitee、gitcode 三端，均快进成功；
+  `git ls-remote refs/heads/main` 逐端核对 tip 一致为 `0deb1b8`。
