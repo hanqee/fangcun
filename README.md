@@ -2,7 +2,7 @@
 
 方寸C 是一款开发中的本地 C/C++ IDE，以 C 语言实现、[CUI](https://github.com/yappologistic/CUI) 作为桌面界面库，面向学习、刷题（信奥/机房场景）与轻量工程开发。产品原则、平台优先级（Windows 7 优先，顺带 Win10/11，兼跨其他平台）与验证要求见 [AGENTS.md](AGENTS.md)。
 
-**当前状态**：`v0.1.1-alpha`。核心链路（编辑 → 编译/构建 → 运行）与 Git、Agent 面板已在 macOS 上日常使用；调试器（GDB/MI）的 IDE 侧四层（解析/会话/渲染/UI）已全部实现并由无头测试覆盖，但**尚未接入真实 gdb 联调**（macOS 无 gdb），自编零 Python gdb 已双架构构建、尚未并入发行载荷。Windows 构建为 macOS 交叉编译产物（msvcrt 直链，导入表零 UCRT 依赖），**尚未在 Windows 7/10/11 实机验证**，不能据此宣称兼容。集成终端尚未实现。
+**当前状态**：`v0.1.1-alpha`。核心链路（编辑 → 编译/构建 → 运行）与 Git、Agent 面板已在 macOS 上日常使用；调试器（GDB/MI）的 IDE 侧四层（解析/会话/渲染/UI）已全部实现并由无头测试覆盖，但**尚未接入真实 gdb 联调**（macOS 无 gdb），自编零 Python gdb 已双架构构建、尚未并入发行载荷。Windows 构建为 macOS 交叉编译产物（msvcrt 直链，导入表零 UCRT 依赖），**尚未在 Windows 7/10/11 实机验证**，不能据此宣称兼容。集成终端 v1（libvterm 仿真＋真 PTY）已在 macOS 实现并通过无头测试，Windows 为管道行模式、运行时未测（见决策 0008）。
 
 ## 当前功能
 
@@ -106,7 +106,7 @@ assets/        字体与第三方许可说明（字体二进制在 SarasaFixedSC
 ## 尚未实现 / 已知限制
 
 - 调试：真实 gdb 会话未联调；自编零 Python gdb 15.2 已完成双架构构建，但尚未并入发行载荷——当前完整版 `edition.json` 如实标注 gdb 缺位，调试入口会提示需配置 gdb。
-- 集成终端、「在终端窗口运行」模式。
+- 集成终端 v1：macOS/Linux 真 PTY 可交互；Windows 为匿名管道行模式，**不保证 vim/top 等全屏 TUI**，运行时行为待实机验证（隐藏控制台/ConPTY 升级路线见决策 0008）。「在终端窗口运行」模式未实现。
 - Windows 全链路实机验证（Win7 兼容、msvcrt 产物启动、标题栏与菜单栏合并、macOS 全局菜单；载荷启动校验、Git 异步作业、子菜单键盘导航、DPAPI、Win7 调试等统一挂 VM 批次）。Win11 双击闪退已定位为栈溢出并修复、Windows 项目运行的双管道竞态已修复，均待实机复测。
 - 已保存文件无「另存为」（仅原路径保存；无路径标签首次保存时弹对话框选位置）。
 - 应用退出时不等待运行中的任务：Windows 由 Job Object 兜底杀子进程，POSIX 子进程可能短暂存活。

@@ -51,6 +51,19 @@ CUI 自身内嵌以下第三方资源，许可随 CUI 生效（详见
 - 位置：`third_party/adam/`；引入范围、编译开关与本地补丁记账见
   `third_party/adam/UPSTREAM.md`
 
+### 4. libvterm（终端仿真核心）
+
+- 项目：libvterm（<https://www.leonerd.org.uk/code/libvterm/>，镜像
+  <https://github.com/neovim/libvterm>）
+- 版本：tag `v0.3.3`，sha256
+  `0babe3ab42c354925dadede90d352f054aa9c4ae6842ea803a20c9741e172e56`
+- 许可：MIT（全文见 `third_party/libvterm/LICENSE`；上游版权
+  Copyright (c) 2008 Paul Evans）
+- 位置：`third_party/libvterm/`（vendor 源码，随仓构建；仅取核心仿真源文件，
+  拷贝范围与预生成表记账见 `third_party/libvterm/UPSTREAM.md`）
+- 用途：内嵌终端的 VT100/xterm 仿真（字节流 → 屏幕网格），见
+  `docs/decisions/0008-integrated-terminal.md`
+
 ---
 
 ## 二、界面字体
