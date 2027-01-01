@@ -46,7 +46,7 @@ int main(void) {
     state.ui.project_panel_visible = false; /* the Git commit panel holds the left slot */
     state.ui.git_panel_visible = true;
     state.ui.bottom_visible = true;
-    state.ui.bottom_tab = 3;
+    state.ui.bottom_tab = 4;  /* 0123：页序调整后提交记录在第 5 槽 */
     state.git.git_state.is_repo = true;
     state.git.git_state.git_available = true;
     snprintf(state.git.git_state.branch, sizeof state.git.git_state.branch, "main");
@@ -136,7 +136,7 @@ int main(void) {
     state.ui.project_panel_visible = true;
     state.ui.git_panel_visible = false;
     state.ui.bottom_visible = true;
-    state.ui.bottom_tab = 3;
+    state.ui.bottom_tab = 4;  /* 0123：页序调整后提交记录在第 5 槽 */
     state.git.git_state.is_repo = true;
     state.git.git_state.git_available = true;
     state.git.git_state.file_count = 0;
