@@ -6,6 +6,7 @@
 #include "font_support.h"
 #include "shortcuts.h"
 #include "debug_ui.h"
+#include "terminal.h"
 #include "toolchain.h"
 #include "edition.h"
 #include "git.h"
@@ -104,7 +105,7 @@ typedef struct {
     /* 底部工具窗口：构建输出／运行输出／提交记录共用同一块空间，
        提交记录标签仅在工作区是 Git 仓库时可选。 */
     bool bottom_visible;
-    int bottom_tab;      /* 0=构建输出, 1=运行输出, 2=调试, 3=提交记录 */
+    int bottom_tab;      /* 0=构建输出, 1=运行输出, 2=调试, 3=提交记录, 4=终端 */
     char run_input[1024];   /* 输出面板 stdin 输入栏草稿（0081） */
     int jump_tab_id;        /* 5.3：诊断跳转目标标签 id（0＝无待跳转） */
     int jump_line, jump_col;/* 5.3：跳转坐标（1 起） */
@@ -707,6 +708,8 @@ static void ws_reset_dialogs(app_state *a) {
 static void apply_workspace(app_state *a, const char *path) {
     /* 换工作区先收尾调试会话，避免 worker 拿着旧路径的命令。 */
     fc_dbgui_stop();
+    /* 0123：终端会话同理由本模块收尾，不留游离 shell。 */
+    fc_term_stop();
     /* 0115 切①：换工作区同时在途构建/运行作业置停（旧口径仅停调试
        会话，job 继续跑在已关闭的工作区且输出无处投递）；
        job_stop 只置 cancel 标志，worker 在编译流/运行循环轮询退出。 */
@@ -916,6 +919,7 @@ static void request_close_all(app_state *a) {
    (with a save prompt when dirty). */
 static void close_folder(app_state *a) {
     fc_dbgui_stop();
+    fc_term_stop();  /* 0123：同 apply_workspace，回欢迎页前收终端会话 */
     /* 0115 切①：关闭文件夹同上，停掉在途构建/运行作业再回欢迎页。 */
     job_stop(a);
     ws_persist(a);
@@ -933,7 +937,7 @@ static void close_folder(app_state *a) {
     reset_project_exec(a);
     a->git.git_state.is_repo = false;
     a->ui.git_panel_visible = false;
-    if (a->ui.bottom_tab == 3) a->ui.bottom_tab = 0;
+    if (a->ui.bottom_tab == 4) a->ui.bottom_tab = 0;
     a->dlg.git_commit_msg[0] = 0;
     a->dlg.git_diff_path[0] = 0;
     a->dlg.git_diff_loaded = false;
@@ -2903,6 +2907,40 @@ static void debug_start_action(app_state *a) {
     a->dlg.open[FC_DIALOG_DEBUG_REBUILD] = true;
 }
 
+/* 0123：内嵌终端标签开关。开时若无会话则起一个（项目模式取工作区目录，
+   单文件模式取当前文件目录，都没有则继承 IDE 当前目录）；关时收掉会话，
+   不留游离 shell。worker 线程与网格快照细节全部封装在 terminal.c。 */
+static void toggle_terminal(app_state *a) {
+    if (a->ui.bottom_visible && a->ui.bottom_tab == 3) {
+        a->ui.bottom_visible = false;
+        fc_term_stop();
+        return;
+    }
+    if (!fc_term_alive()) {
+        char cwd[FC_PATH_CAP];
+        cwd[0] = 0;
+        if (a->session.workspace[0])
+            snprintf(cwd, sizeof cwd, "%s", a->session.workspace);
+        else {
+            editor_tab *t = current(a);
+            if (t && t->doc.path[0]) {
+                snprintf(cwd, sizeof cwd, "%s", t->doc.path);
+                char *sep = strrchr(cwd, '/');
+#ifdef _WIN32
+                char *sep2 = strrchr(cwd, '\\');
+                if (sep2 && (!sep || sep2 > sep)) sep = sep2;
+#endif
+                if (sep && sep != cwd) *sep = 0; else cwd[0] = 0;
+            }
+        }
+        if (fc_term_start(cwd[0] ? cwd : NULL, 80, 12) != FC_OK) {
+            message_text(a, UI_TERM_START_FAIL);
+            return;
+        }
+    }
+    show_bottom(a, 3);
+}
+
 static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    switch (action) {
     case FC_ACTION_NEW_C: open_new_page(a, 0); break;
     case FC_ACTION_NEW_CPP: open_new_page(a, 1); break;
@@ -2970,6 +3008,7 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_EDIT_SELECT_ALL: if (current(a)) a->ui.edit_cmd = CUI_EDITOR_SELECT_ALL; break;
     case FC_ACTION_EDIT_FIND: if (current(a)) a->ui.edit_find = true; break;
     case FC_ACTION_TOGGLE_AGENT: toggle_agent_panel(a); break;
+    case FC_ACTION_TERM: toggle_terminal(a); break;
     case FC_ACTION_NONE: break;
     }
 }
@@ -3181,8 +3220,8 @@ static void toggle_git_panel(app_state *a) {
 /* 底部工具窗口的提交记录标签开关：已在该标签时收起整个窗口。 */
 static void toggle_git_log(app_state *a) {
     if (!a->git.git_state.is_repo) return;
-    if (a->ui.bottom_visible && a->ui.bottom_tab == 3) a->ui.bottom_visible = false;
-    else show_bottom(a, 3);
+    if (a->ui.bottom_visible && a->ui.bottom_tab == 4) a->ui.bottom_visible = false;
+    else show_bottom(a, 4);
 }
 
 /* The narrow tool stripe: folder + branch icons at top, history icon pinned to bottom. */
@@ -3207,7 +3246,7 @@ static void draw_project_entry(cui_ctx *ui, app_state *a) {
         if (a->git.git_state.is_repo) {
             if (cui_icon_button(ui, CUI_ICON_HISTORY,
                                 .tooltip = T(a, UI_GIT_LOG_PANEL),
-                                .selected = a->ui.bottom_visible && a->ui.bottom_tab == 3))
+                                .selected = a->ui.bottom_visible && a->ui.bottom_tab == 4))
                 perform_action(a, ui, FC_ACTION_GIT_LOG);
         }
         if (cui_icon_button(ui, CUI_ICON_SPARKLES,
@@ -4755,28 +4794,37 @@ static void draw_git_log_body(cui_ctx *ui, app_state *a) {
    非 Git 仓库时提交记录标签不可选。 */
 static void draw_bottom_panel(cui_ctx *ui, app_state *a, editor_tab *tab) {
     bool has_log = a->git.git_state.is_repo;
-    if (!has_log && a->ui.bottom_tab == 3) a->ui.bottom_tab = 0;
-    const char *items[4] = { T(a, UI_BUILD_TAB), T(a, UI_RUN_TAB),
-                             T(a, UI_DEBUG_TAB), T(a, UI_GIT_LOG_PANEL) };
+    if (!has_log && a->ui.bottom_tab == 4) a->ui.bottom_tab = 0;
+    /* 0123：终端固定为第 4 槽（索引 3），提交记录让到索引 4，
+       与持久化的 bottom_tab 数值同步迁移（旧档 3=提交记录，越界回 0）。 */
+    const char *items[5] = { T(a, UI_BUILD_TAB), T(a, UI_RUN_TAB),
+                             T(a, UI_DEBUG_TAB), T(a, UI_TERM_TAB), T(a, UI_GIT_LOG_PANEL) };
     cui_column(ui, .id = "bottom-panel", .pad = 8, .gap = 4,
                .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
-            cui_tabs(ui, "bottom-tabs", items, has_log ? 4 : 3, &a->ui.bottom_tab,
+            cui_tabs(ui, "bottom-tabs", items, has_log ? 5 : 4, &a->ui.bottom_tab,
                      .variant = CUI_TABS_UNDERLINE);
             cui_spacer(ui);
-            if (a->ui.bottom_tab == 3 &&
+            if (a->ui.bottom_tab == 4 &&
                 cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = T(a, UI_REFRESH_LOG)))
                 refresh_git(a);
             if (cui_icon_button(ui, CUI_ICON_X,
-                                .tooltip = T(a, a->ui.bottom_tab == 3 ? UI_HIDE_LOG_PANEL
+                                .tooltip = T(a, a->ui.bottom_tab == 4 ? UI_HIDE_LOG_PANEL
                                                                       : UI_HIDE_OUTPUT)))
                 a->ui.bottom_visible = false;
         }
         cui_separator(ui);
-        if (a->ui.bottom_tab == 3) {
+        if (a->ui.bottom_tab == 4) {
             draw_git_log_body(ui, a);
         } else if (a->ui.bottom_tab == 2) {
             fc_dbgui_draw_body(ui);
+        } else if (a->ui.bottom_tab == 3) {
+            if (fc_term_alive())
+                fc_term_draw_body(ui, T(a, UI_TERM_HINT), T(a, UI_TERM_SEND),
+                                  T(a, UI_TERM_INTR), T(a, UI_TERM_CLEAR),
+                                  T(a, UI_TERM_AUTOSCROLL), T(a, UI_TERM_EXITED),
+                                  T(a, UI_TERM_RESTART));
+            else cui_muted(ui, T(a, UI_TERM_IDLE));
         } else {
             /* 项目输出归属工作区，单文件输出归属当前标签（决策 0002）。 */
             const char *build_text = NULL, *run_text = NULL;
@@ -5138,13 +5186,18 @@ static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
                                   .shortcut = h->hint_output,
                                   .checked = state.ui.bottom_visible))
                     perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
+                cui_menu_separator(ui);
+                /* 0123：内嵌终端。勾选态即标签可见态。 */
+                if (cui_menu_item(ui, T(&state, UI_TERM_TAB), .shortcut = "Alt+T",
+                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 3))
+                    perform_action(&state, ui, FC_ACTION_TERM);
             }
             cui_menu_bar_menu(ui, T(&state, UI_GIT_MENU)) {
                 /* 0083 S3：Git 项自"工具"菜单平移为顶层，禁用条件不变。 */
                 if (cui_menu_item(ui, T(&state, UI_GIT_PANEL), .disabled = !state.git.git_state.is_repo))
                     perform_action(&state, ui, FC_ACTION_GIT_PANEL);
                 if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git.git_state.is_repo,
-                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 3))
+                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 4))
                     perform_action(&state, ui, FC_ACTION_GIT_LOG);
                 cui_menu_separator(ui);
                 if (cui_menu_item(ui, T(&state, UI_GIT_INIT_REPO), .disabled = state.git.git_state.is_repo))
@@ -7184,6 +7237,7 @@ static int fangcun_main(void) {
         app = NULL;
     }
     ws_persist(&state);
+    fc_term_stop();  /* 0123：退出前收终端会话与 worker 线程 */
     for (int i = 0; i < state.session.count; i++) free(state.session.tabs[i]);
     fc_agent_destroy(state.agent.agent);
     state.agent.agent = NULL;

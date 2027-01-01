@@ -20,6 +20,10 @@ CC = clang
 CFLAGS = -std=c99 -O2 -Wall -Wextra -DFC_VERSION_STRING=\"$(FC_VERSION)\"
 CUI = third_party/cui
 ADAM = third_party/adam
+# libvterm vendor（0123 内嵌终端；记账见 third_party/libvterm/UPSTREAM.md）
+LV = third_party/libvterm
+LV_SRCS = vterm parser state screen pen keyboard mouse unicode encoding
+LV_OBJS = $(LV_SRCS:%=$(BUILD)/libvterm/%.o)
 
 # Adam vendor 源集与开关（与门禁① Spike 验证集一致；仅 AGENT_BACKEND=adam 使用）
 ADAM_CORE = arena adam adam_json adam_http adam_stream adam_voice adam_audio \
@@ -97,7 +101,7 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/i18n.h src/i18n_keys.inl src/project.h src/font_support.h src/shortcuts.h src/debug_ui.h src/debugger.h src/stl_render.h src/toolchain.h src/toolkit.h src/edition.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/i18n.h src/i18n_keys.inl src/project.h src/font_support.h src/shortcuts.h src/debug_ui.h src/terminal.h src/debugger.h src/stl_render.h src/toolchain.h src/toolkit.h src/edition.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
 $(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
@@ -148,6 +152,13 @@ $(BUILD)/stl_render.o: src/stl_render.c src/stl_render.h src/single_file.h | $(B
 $(BUILD)/debug_ui.o: src/debug_ui.c src/debug_ui.h src/debugger.h src/stl_render.h src/i18n.h src/single_file.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -pthread -c src/debug_ui.c -o $@
 
+$(BUILD)/libvterm/%.o: $(LV)/src/%.c | $(BUILD)
+	mkdir -p $(BUILD)/libvterm
+	$(CC) -std=c99 -O2 -w -I$(LV)/include -I$(LV)/src -c $< -o $@
+
+$(BUILD)/terminal.o: src/terminal.c src/terminal.h $(LV)/include/vterm.h src/single_file.h src/process.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(CUI) -I$(LV)/include -pthread -c src/terminal.c -o $@
+
 $(BUILD)/edition.o: src/edition.c src/edition.h src/toolkit.h src/single_file.h src/sha256.h third_party/cjson/cJSON.h | $(BUILD)
 	$(CC) $(CFLAGS) -Ithird_party/cjson -c src/edition.c -o $@
 
@@ -193,7 +204,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:

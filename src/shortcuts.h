@@ -26,7 +26,9 @@ typedef enum {
     /* 0083 S3：编辑菜单动作（命令延后回投编辑器作用域）与 Agent 面板开关。 */
     FC_ACTION_EDIT_UNDO, FC_ACTION_EDIT_REDO, FC_ACTION_EDIT_CUT, FC_ACTION_EDIT_COPY,
     FC_ACTION_EDIT_PASTE, FC_ACTION_EDIT_PASTE_PLAIN, FC_ACTION_EDIT_SELECT_ALL,
-    FC_ACTION_EDIT_FIND, FC_ACTION_TOGGLE_AGENT
+    FC_ACTION_EDIT_FIND, FC_ACTION_TOGGLE_AGENT,
+    /* 0123：内嵌终端标签开关（Alt+T；避开 Cmd/Ctrl+T 的既有习惯）。 */
+    FC_ACTION_TERM
 } fc_action;
 
 typedef struct {
