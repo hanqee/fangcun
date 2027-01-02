@@ -230,19 +230,6 @@ void fc_chrome_macos_rebuild(void) {
     if (g_menus) fc_mac_rebuild_all();
 }
 
-/* 0130（0010 阶段2b）：macOS 自绘标题条。fullSizeContentView 下内容区
- * 延伸到标题栏下，32px 带由本函数绘制（流式首元素）；红绿灯保持原生，
- * 拖动（手动平移 frameOrigin）与双击缩放由 CUI cocoa 补丁的带区路由。
- * 带高上报由宿主在调用后执行（避免无头测试直链本对象时缺符号）。 */
-void fc_chrome_macos_draw_title_bar(cui_ctx *ui, void *app_v, const char *title) {
-    (void)app_v;
-    float H = 32.0f;
-    /* 流式首元素：cui_row 高度 32 推进流光标，下方 draw_toolbar 从 y=32 开始。
-       .bg 给标题条底色（深色主题下 SURFACE 色），不干扰流式布局。 */
-    cui_row(ui, .id = "fc-caption", .width = CUI_FILL, .height = CUI_PX(H),
-            .pad_left = 80, .bg = CUI_COLOR_SURFACE) {   /* 红绿灯占左端约 70px，标题让位 */
-        if (title && title[0])
-            cui_text_ex(ui, title, &(cui_text_opts){ .color = CUI_COLOR_TEXT_SECONDARY,
-                                                      .size = 13.0f, .nowrap = true });
-    }
-}
+/* 0130（0010 阶段2b）：macOS 顶栏为 IDEA 式单行（红绿灯让位＋工具条＋标题右端），
+ * 布局直接内联在 main.c draw_frame 的 macOS 分支（工具条绘制函数在其编译单元内）；
+ * 带区拖动/点击分流由 CUI cocoa 补丁完成，带高由宿主每帧 cui_app_set_caption_band 上报。 */

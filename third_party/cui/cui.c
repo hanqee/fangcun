@@ -81565,6 +81565,12 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
         NSPoint win = [e locationInWindow];
         CGFloat top = self.bounds.size.height - win.y;
         if (top < p.capH) {
+            /* Fangcun patch 0130 (IDEA-style row): controls may live inside the
+             * band (the merged toolbar row). Deliver the position first; if the
+             * previous frame's hit pass marks an interactive id there, this is a
+             * click on the control, not a window drag. */
+            [self mouseAt:e];
+            if (self.app->ui->hot) { cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, true); return; }
             NSTimeInterval now = [NSDate date].timeIntervalSinceReferenceDate;
             if (p.capTapTime > 0 && now - p.capTapTime < 0.4 &&
                 fabs(win.x - p.capTapPoint.x) < 6 && fabs(top - p.capTapPoint.y) < 6) {
@@ -81585,11 +81591,9 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 - (void)mouseUp:(NSEvent *)e {
     if (!self.app) return;
     CUIPlat *p = (__bridge CUIPlat *)self.app->plat;
-    if (p && p.capH > 0) {
-        NSPoint win = [e locationInWindow];
-        CGFloat top = self.bounds.size.height - win.y;
-        if (top < p.capH) { p.capDragging = NO; return; }   /* the band's tap ended the drag */
-    }
+    /* Fangcun patch 0130: a press that began a band drag is consumed by the
+     * drag wherever the release lands; band clicks (hot control) fall through. */
+    if (p && p.capDragging) { p.capDragging = NO; return; }
     [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, false);
 }
 - (void)mouseDragged:(NSEvent *)e {

@@ -7578,6 +7578,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
+        bool toolbar_in_row = false;   /* macOS 单行顶栏已在行内画过工具条 */
 #if defined(_WIN32)
         /* 0130（0010 阶段2a）：Win 自绘标题条替代窗内菜单栏（≡ 折叠菜单）。
            模态重入（user 为 NULL）不重画标题条。 */
@@ -7590,19 +7591,27 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                           FC_MENU_COUNT(fc_menus), cap_title);
         }
 #elif defined(__APPLE__) && !defined(CUI_NO_APP)
-        /* 0130（0010 阶段2b）：macOS 自绘标题条（菜单已在系统菜单栏） */
+        /* 0130（0010 阶段2b，IDEA 式单行）：不再单占 32px 标题行——红绿灯在左
+           让位 80px，工具条按钮同行续排，标题文案同行右端；带高 36 由 CUI
+           cocoa 补丁分流：带内命中交互件走点击，空白处拖动/双击缩放。 */
         if (app) {
             char cap_title[128];
             const char *ws = state.session.workspace;
             if (ws && ws[0]) snprintf(cap_title, sizeof cap_title, "%s · %s", fc_brand_title(), ws);
             else snprintf(cap_title, sizeof cap_title, "%s", fc_brand_title());
-            fc_chrome_macos_draw_title_bar(ui, app, cap_title);
-            cui_app_set_caption_band(app, 32);
+            cui_row(ui, .id = "fc-mac-topbar", .width = CUI_FILL,
+                    .pad_left = 80, .pad_right = 12, .gap = 12) {
+                draw_toolbar(ui, &hints);
+                cui_text_ex(ui, cap_title, &(cui_text_opts){ .color = CUI_COLOR_TEXT_SECONDARY,
+                                                             .size = 13.0f, .nowrap = true });
+            }
+            toolbar_in_row = true;
+            cui_app_set_caption_band(app, 36);
         }
 #else
         if (!g_native_menubar) draw_menubar(ui, &hints); /* 0129：菜单已上移系统菜单栏 */
 #endif
-        draw_toolbar(ui, &hints);
+        if (!toolbar_in_row) draw_toolbar(ui, &hints);
         draw_main_layout(ui);
         draw_status_bar(ui);
         draw_shared_dialogs(ui);

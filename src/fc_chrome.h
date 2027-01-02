@@ -83,9 +83,8 @@ void fc_chrome_macos_rebuild(void);
 /* 按活动语言设置 app 菜单显示名（中文"方寸"/英文"Fangcun"）：
    覆写 CFBundleName 与进程名，若菜单栏已存在（CUI 或桥接所建）则同步首项标题。 */
 void fc_chrome_macos_preflight(void);
-/* 0130（0010 阶段2b）：macOS 自绘标题条（流式首元素，draw_frame 首调）；
-   红绿灯原生，拖动/双击缩放由 CUI 带区路由。 */
-void fc_chrome_macos_draw_title_bar(cui_ctx *ui, void *app, const char *title);
+/* 0130（0010 阶段2b）：macOS 顶栏为 IDEA 式单行（红绿灯让位＋工具条＋标题右端），
+   布局内联在 main.c draw_frame 的 macOS 分支，无独立绘制入口。 */
 #endif /* __APPLE__ */
 
 #ifdef _WIN32
