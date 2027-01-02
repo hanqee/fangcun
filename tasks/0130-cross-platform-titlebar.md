@@ -31,6 +31,7 @@
   - CUI cocoa 补丁（记账 0130）：`self_caption` 时窗口样式加 `NSWindowStyleMaskFullSizeContentView`、`titleVisibility = NSWindowTitleHidden`、`titlebarAppearsTransparent = YES`；`CUIPlat.capH` 带高（init 时按 desc 置 32）。`mouseDown` 带区路由：带内按下→记录起点并进入拖动态（AppKit 无公开 performDrag，手动 `setFrameOrigin` 按 `[NSEvent mouseLocation]` 平移，mouseDragged 续拖）；0.4s 内同点二次按下→`zoom:nil` 双击缩放；`mouseUp` 结束拖动态。带外行为不变。红绿灯原生命中不受影响（NSWindow 自带）。
   - `fc_chrome_macos_draw_title_bar`（fc_chrome_macos.m）：32px SURFACE 底色矩形＋左端 80px 让位（红绿灯）＋标题文案"方寸C · 工作区名"，每帧 `cui_app_set_caption_band` 上报带高。
   - main.c：`self_caption` macOS 主窗同样置真（`__APPLE__ && !CUI_NO_APP`）；draw_frame 分发加 macOS 分支；**坑：模态对话框重入路径（run_workspace_phase:7323）以 NULL user 直调 draw_frame，user==NULL 时跳过标题条绘制（否则 `(__bridge CUIPlat *)NULL->plat` 崩溃，实测 rc=139 已修）**。
+  - **重叠事故与根因（2b 后续，用户实机截图两次驳回）**：上述“NULL user 跳过标题条”守卫方向即错——主工作区循环每帧都传 NULL（并非仅模态重入），`if (app)` 取的是被 `cui_app *app = user` 遮蔽的形参，标题条在主窗恒不绘制、工具条顶到原生红绿灯下；`fc_chrome_macos.m` 侧换 `cui_row` 推进流光标的两版修复（含 49c9bc1）都因此无效。定案改法：`draw_frame` 不再用 user 形参取 app，直接用文件级全局 `app`（2830 行，工作区阶段内恒存活，窗口重建时同步替换），Win/macOS 两分支同修。教训：**验证“是否绘制”必须以真机或至少真主循环路径的帧缓冲为准，冒烟读数误读一次直接把无效修复记成通过**。
   - 教训：改 cui.c 后跑回归前必须 make 重建——回归链预编译 cui.o，两轮并行跑都链到旧产物假红（run0130b 19/20、run0130c 21/18 均为此因）。
   - **无头链接坑（实测三轮才定位）**：测试直include cui.c（CUI_NO_APP 桩掉 app 层，cocoa 后端整段编译出去），而 fc_chrome_macos.o 引用真实符号 `cui_app_set_caption_band` → 链接报 undefined。修法：带高上报从 .m 移到 main.c 调用点（已有 `!defined(CUI_NO_APP)` 守卫），平台后端对象不引用 app 层符号。fc_chrome_win32.o 无此问题（WIN_BRIDGE 仅 CROSS=win 链接，不进本机测试链）。
 
@@ -53,8 +54,8 @@
 | --- | --- | --- | --- |
 | macOS 本机构建 | `make -j8` | 通过 | 零告警零错误（CUI 既有 4 告警不涉 Win 补丁） |
 | Windows 交叉编译 | `make CROSS=win -j8` | 通过 | 零新告警；`build/win/fangcun.exe` 3.5MB 产物生成 |
-| macOS 冒烟（2b） | `CUI_SCREENSHOT`＋`FC_SMOKE_WORKSPACE` 直落工作区 | 通过 | rc=0；截图顶部 32px 带 SURFACE 底色，带内检测到标题文字像素；rc=139 崩溃（模态重入 NULL user）已修 |
-| macOS 标题栏重叠修复 | `CUI_SCREENSHOT` 像素分析 | 通过 | 移除 `cui_draw_rect`（绝对坐标不推进流光标），改用 `cui_row .height=CUI_PX(32)` 作流式首元素；工具条背景从 device y=72（window y=36）开始，在 32px 标题栏下方，红绿灯不再覆盖工具条按钮 |
+| macOS 冒烟（2b） | `CUI_SCREENSHOT`＋`FC_SMOKE_WORKSPACE` 直落工作区 | 通过 | rc=0；截图顶部 32px 带 SURFACE 底色，带内检测到标题文字像素；rc=139 崩溃（模态重入 NULL user）已修（后证实该守卫路线本身有误，见下行） |
+| macOS 标题栏红绿灯与工具条重叠 | 根因排查＋`CUI_SCREENSHOT` 像素分析 | 通过 | **首修（49c9bc1）无效**：真因是 `draw_frame` 首行 `cui_app *app = user;` 遮蔽全局 app，而主循环 `run_workspace_phase` 每帧以 `user=NULL` 直调 `draw_frame`（main.c:7323），`if (app)` 恒假——主窗从未绘制标题条行、工具条始终顶在 y=0 红绿灯下；此前冒烟"工具条从 y=36 起"系像素误读。改法：`draw_frame` 弃用 user 形参、直接用全局 `app`（工作区阶段内恒存活，模态重入亦可安全取用）。复验：冒烟帧缓冲 x=1900 列背景于 device y=64（window 32）由标题条 SURFACE(24,24,24) 切至工具条底(18,18,18)，标题文字仅现于 x≥160（左缘 80px 让位），工具条图标 device y=87–111（window 43+），完全落在 32px 带下方 |
 | 全量回归无新增失败 | `run_tests2.sh`（重建后） | 通过 | `pass=38 fail=1`（仅 terminal_test 已知负载抖动），串行复跑 PASS；有效合计 39/39 与基线一致 |
 
 ## 遗留问题及受影响场景
@@ -67,4 +68,5 @@
 
 ## 交付记录
 
-- 提交四笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（阶段 2a：CUI win32 五处补丁、fc_chrome_win32.c、Makefile）、`4c07c89` feat(chrome)（阶段 2b：CUI cocoa 自绘补丁、fc_chrome_macos_draw_title_bar、main.c 接线）、`49c9bc1` fix(chrome)（macOS 标题栏移除 cui_draw_rect 改用 cui_row 推进流光标，修复工具条与红绿灯重叠）；全量回归 39/39、macOS 冒烟通过，未推送远端。
+- 提交四笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（阶段 2a：CUI win32 五处补丁、fc_chrome_win32.c、Makefile）、`4c07c89` feat(chrome)（阶段 2b：CUI cocoa 自绘补丁、fc_chrome_macos_draw_title_bar、main.c 接线）、`49c9bc1` fix(chrome)（macOS 标题栏移除 cui_draw_rect 改用 cui_row 推进流光标——后被证实未触及真因，形态改动保留）；全量回归 39/39、macOS 冒烟通过，未推送远端。
+- 追加一笔：`5bf6a45` fix(chrome)（draw_frame 弃用 user 形参改用全局 app，修复主窗标题条恒不绘制、工具条被原生红绿灯遮挡；用户实机截图两次驳回后定位的真因）。本记录同批修订验证表与实施坑位。回归有效 39/39（terminal_test 抖动串行复跑 OK）、`make CROSS=win` 通过、冒烟帧缓冲像素复核标题条带 32px 生效；未推送远端。
