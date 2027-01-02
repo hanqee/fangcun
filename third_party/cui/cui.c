@@ -81996,6 +81996,21 @@ void cui__plat_wait(cui_app *app, double timeout) {
             e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
         }
         [NSApp updateWindows];
+        /* Fangcun patch 0130: with a self-drawn top row taller than the native
+         * 28px titlebar the lights sit above the row's centre line. AppKit
+         * re-lays the titlebar view back every layout pass, so shift it down by
+         * half the surplus each frame after updateWindows (idempotent). The
+         * buttons' hit areas follow the view, verified by probe. */
+        CUIPlat *pl = cui__p(app);
+        if (pl.capH > 28 && !(pl.window.styleMask & NSWindowStyleMaskFullScreen)) {
+            NSView *tv = [pl.window standardWindowButton:NSWindowCloseButton].superview;
+            CGFloat want = -((CGFloat)pl.capH - 28.0) / 2.0;
+            if (tv && fabs(tv.frame.origin.y - want) > 0.25) {
+                NSRect f = tv.frame;
+                f.origin.y = want;
+                tv.frame = f;
+            }
+        }
         if (app->desc.follow_system_theme) {
             int dark = cui__plat_system_dark();
             if (dark >= 0) cui_set_theme(app->ui, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
