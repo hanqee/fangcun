@@ -5890,6 +5890,12 @@ CUI_API bool cui_app_is_software(cui_app *app);
 /* HWND, NSWindow*, X11 Window (cast to uintptr_t), SDL_Window* or GLFWwindow*. */
 CUI_API void *cui_app_native_window(cui_app *app);
 
+#ifdef __APPLE__
+/* Fangcun patch 0130 (0010): height of the self-drawn caption band on macOS
+ * (fullSizeContentView); the band drags the window and double-click zooms. */
+CUI_API void cui_app_set_caption_band(cui_app *app, int height);
+#endif
+
 #ifdef _WIN32
 /* Fangcun patch 0130 (0010): hit regions of a self-drawn caption band, reported
  * every frame while cui_app_desc.self_caption is on. height is the band in client

@@ -81421,6 +81421,14 @@ void cui_app_set_caption_regions(cui_app *app, const cui_caption_regions *r) {
 @property (nonatomic, assign) BOOL holdNormal;    /* zooming: the frames on the way are not normal */
 @property (nonatomic, assign) BOOL wasZoomed;     /* the state before a miniaturize */
 @property (nonatomic, strong) id keyMonitor;      /* Fangcun patch: local keyDown monitor, removed at shutdown */
+/* Fangcun patch 0130: self-drawn caption band height (0 = native title bar);
+ * the last band tap for double-click zoom. */
+@property (nonatomic, assign) int capH;
+@property (nonatomic, assign) NSTimeInterval capTapTime;
+@property (nonatomic, assign) NSPoint capTapPoint;
+@property (nonatomic, assign) BOOL capDragging;    /* 0130: a band drag in progress */
+@property (nonatomic, assign) NSPoint capDragStart; /* screen point the drag started from */
+@property (nonatomic, assign) NSPoint capDragOrigin; /* window origin when the drag started */
 - (void)noteNormal;
 @end
 
@@ -81545,13 +81553,57 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
     cui_input_file_drop(self.app->ui, paths, n, (float)p.x, (float)p.y);
     return n > 0;
 }
-- (void)mouseDragged:(NSEvent *)e { [self mouseAt:e]; }
-- (void)rightMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
-- (void)otherMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
 - (void)mouseEntered:(NSEvent *)e { [self mouseAt:e]; }
 - (void)mouseExited:(NSEvent *)e { (void)e; if (self.app && !cui_mouse_down(self.app->ui, CUI_MOUSE_LEFT)) cui_input_mouse_leave(self.app->ui); }
-- (void)mouseDown:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, true); }
-- (void)mouseUp:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, false); }
+- (void)mouseDown:(NSEvent *)e {
+    if (!self.app) return;
+    /* Fangcun patch 0130: the self-drawn caption band drags the window (AppKit
+     * exposes no public performDrag); a double tap zooms. The traffic lights
+     * keep their native hit testing. */
+    CUIPlat *p = (__bridge CUIPlat *)self.app->plat;
+    if (p && p.capH > 0) {
+        NSPoint win = [e locationInWindow];
+        CGFloat top = self.bounds.size.height - win.y;
+        if (top < p.capH) {
+            NSTimeInterval now = [NSDate date].timeIntervalSinceReferenceDate;
+            if (p.capTapTime > 0 && now - p.capTapTime < 0.4 &&
+                fabs(win.x - p.capTapPoint.x) < 6 && fabs(top - p.capTapPoint.y) < 6) {
+                p.capTapTime = 0;
+                [p.window zoom:nil];
+            } else {
+                p.capTapTime = now;
+                p.capTapPoint = win;
+                p.capDragging = YES;
+                p.capDragStart = [NSEvent mouseLocation];
+                p.capDragOrigin = p.window.frame.origin;
+            }
+            return;
+        }
+    }
+    [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, true);
+}
+- (void)mouseUp:(NSEvent *)e {
+    if (!self.app) return;
+    CUIPlat *p = (__bridge CUIPlat *)self.app->plat;
+    if (p && p.capH > 0) {
+        NSPoint win = [e locationInWindow];
+        CGFloat top = self.bounds.size.height - win.y;
+        if (top < p.capH) { p.capDragging = NO; return; }   /* the band's tap ended the drag */
+    }
+    [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, false);
+}
+- (void)mouseDragged:(NSEvent *)e {
+    CUIPlat *p = self.app ? (__bridge CUIPlat *)self.app->plat : nil;
+    if (p && p.capDragging) {   /* 0130: band drag moves the window */
+        NSPoint loc = [NSEvent mouseLocation];
+        [p.window setFrameOrigin:NSMakePoint(p.capDragOrigin.x + loc.x - p.capDragStart.x,
+                                            p.capDragOrigin.y + loc.y - p.capDragStart.y)];
+        return;
+    }
+    [self mouseAt:e];
+}
+- (void)rightMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
+- (void)otherMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
 - (void)rightMouseDown:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_RIGHT, true); }
 - (void)rightMouseUp:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_RIGHT, false); }
 - (void)otherMouseDown:(NSEvent *)e { if (!self.app) return; [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_MIDDLE, true); }
@@ -81755,10 +81807,17 @@ bool cui__plat_init(cui_app *app) {
         p.cursor = CUI_CURSOR_ARROW;
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
         if (!app->desc.fixed_size) style |= NSWindowStyleMaskResizable;
+        /* Fangcun patch 0130 (0010): a self-drawn caption extends the content under
+         * the title bar; the title text is hidden, the lights stay native. */
+        if (app->desc.self_caption) style |= NSWindowStyleMaskFullSizeContentView;
         NSRect frame = NSMakeRect(0, 0, app->desc.width, app->desc.height);
         NSWindow *w = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
         w.releasedWhenClosed = NO;
         w.title = [NSString stringWithUTF8String:app->title];
+        if (app->desc.self_caption) {
+            w.titleVisibility = NSWindowTitleHidden;
+            w.titlebarAppearsTransparent = YES;
+        }
         w.contentMinSize = NSMakeSize(app->desc.min_width, app->desc.min_height);
         w.acceptsMouseMovedEvents = YES;
         w.delegate = p;
@@ -81788,6 +81847,7 @@ bool cui__plat_init(cui_app *app) {
         p.window = w;
         p.view = v;
         p.normal = [w contentRectForFrameRect:w.frame];
+        p.capH = app->desc.self_caption ? 32 : 0;   /* Fangcun patch 0130 */
         app->plat = (__bridge_retained void *)p;
         cui_platform_iface pi;
         memset(&pi, 0, sizeof pi);
@@ -81917,6 +81977,11 @@ void cui__plat_set_size(cui_app *app, int w, int h) {
 }
 
 void *cui__plat_native(cui_app *app) { return (__bridge void *)cui__p(app).window; }
+
+/* Fangcun patch 0130 (0010): the app reports the self-drawn caption band height. */
+void cui_app_set_caption_band(cui_app *app, int height) {
+    if (height > 0) cui__p(app).capH = height;
+}
 
 void cui__plat_wait(cui_app *app, double timeout) {
     @autoreleasepool {

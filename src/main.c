@@ -7254,6 +7254,8 @@ static cui_app *create_app_window(app_state *a, const cui_window_placement *plac
 #if defined(_WIN32)
     /* 0130（0010）：主窗自绘标题条；欢迎窗保持系统标题栏（0009 口径） */
     bool self_caption = main_window;
+#elif defined(__APPLE__) && !defined(CUI_NO_APP)
+    bool self_caption = main_window;   /* 0130：macOS 主窗自绘标题条 */
 #else
     bool self_caption = false;
 #endif
@@ -7575,14 +7577,25 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
 #if defined(_WIN32)
-        /* 0130（0010 阶段2a）：Win 自绘标题条替代窗内菜单栏（≡ 折叠菜单） */
-        {
+        /* 0130（0010 阶段2a）：Win 自绘标题条替代窗内菜单栏（≡ 折叠菜单）。
+           模态重入（user 为 NULL）不重画标题条。 */
+        if (app) {
             char cap_title[128];
             const char *ws = state.session.workspace;
             if (ws && ws[0]) snprintf(cap_title, sizeof cap_title, "%s · %s", fc_brand_title(), ws);
             else snprintf(cap_title, sizeof cap_title, "%s", fc_brand_title());
             fc_chrome_win32_draw_title_bar(ui, app, &g_menu_host, fc_menus,
                                           FC_MENU_COUNT(fc_menus), cap_title);
+        }
+#elif defined(__APPLE__) && !defined(CUI_NO_APP)
+        /* 0130（0010 阶段2b）：macOS 自绘标题条（菜单已在系统菜单栏） */
+        if (app) {
+            char cap_title[128];
+            const char *ws = state.session.workspace;
+            if (ws && ws[0]) snprintf(cap_title, sizeof cap_title, "%s · %s", fc_brand_title(), ws);
+            else snprintf(cap_title, sizeof cap_title, "%s", fc_brand_title());
+            fc_chrome_macos_draw_title_bar(ui, app, cap_title);
+            cui_app_set_caption_band(app, 32);
         }
 #else
         if (!g_native_menubar) draw_menubar(ui, &hints); /* 0129：菜单已上移系统菜单栏 */

@@ -21,12 +21,18 @@
 ## 实施记录
 
 - 2027-01-02：开任务。决策文档 `docs/decisions/0010-cross-platform-self-drawn-titlebar.md` 已立（修订 0009 的 macOS 原生标题行与 Linux 暂缓两处定案）。前置事实：CUI v1.5.0 win32 建窗样式硬编码 `WS_OVERLAPPEDWINDOW`，窗口过程闭合在库内（0009 现状节）；0110 补丁已示范 patch 记账先例。
-- 2027-01-02（阶段 2a 落码）：
+- 2027-01-02（阶段 2a 落码，Windows）：
   - CUI 五处补丁（记账"0130"）：`WM_NCCALCSIZE`（自绘开关开时返回 0，最大化按 `IsZoomed` 收缩到显示器工作区防盖任务栏）；`WM_NCHITTEST`（≡ 钮与窗口控制条→HTCLIENT 走输入管线，标题条其余区→HTCAPTION 可拖动/双击缩放，未最大化时边缘 6×scale px 逐区判定 resize）；`WM_GETMINMAXINFO`（自绘时最小尺寸不加回框）；`cui__win32_frame`（自绘时返回零矩形，placement 存取数学两侧一致不漂移）；建窗/`set_size` 换算跳过 `AdjustWindowRectEx`；`cui__win32_dark_titlebar` 三处调用点（建窗/`cui__plat_theme_native`/`WM_SETTINGCHANGE`）自绘时跳过。命中区每帧上报 API `cui_app_set_caption_regions`（cui.h `_WIN32` 内声明，cui_rect 坐标客户区像素）。
-  - `cui_app_desc` 增 `self_caption` 开关（main.c 主窗 Win 置真、欢迎窗保持系统标题栏）。
+  - `cui_app_desc` 增 `self_caption` 开关（main.c 主窗 Win/macOS 置真、欢迎窗保持系统标题栏）。
   - 新增 `src/fc_chrome_win32.c`：标题条 32px 流式首元素（main.c 布局零改动，下方工具条/主布局/状态栏自然顺延）；≡＝`cui_menu_begin` 弹层锚点，展开后七菜单合并浮层（分组标题＋逐项禁用/勾选/特殊项回调）；标题文案"方寸C · 工作区名"；右侧三钮（—/□/✕）经 `PostMessageW(WM_SYSCOMMAND)` 走既有过渡动画路径；命中区每帧上报。
   - main.c：帧回调 user 改传 app（自绘标题条取原生句柄）；`draw_frame` Win 分支首调标题条替代窗内菜单栏。
   - Makefile：`WIN_BRIDGE` 规则（坑：初版误置于 Darwin 分支内，CROSS=win 时为空，链接缺符号；已移入 win 分支）。
+- 2027-01-02（阶段 2b 落码，macOS）：
+  - CUI cocoa 补丁（记账 0130）：`self_caption` 时窗口样式加 `NSWindowStyleMaskFullSizeContentView`、`titleVisibility = NSWindowTitleHidden`、`titlebarAppearsTransparent = YES`；`CUIPlat.capH` 带高（init 时按 desc 置 32）。`mouseDown` 带区路由：带内按下→记录起点并进入拖动态（AppKit 无公开 performDrag，手动 `setFrameOrigin` 按 `[NSEvent mouseLocation]` 平移，mouseDragged 续拖）；0.4s 内同点二次按下→`zoom:nil` 双击缩放；`mouseUp` 结束拖动态。带外行为不变。红绿灯原生命中不受影响（NSWindow 自带）。
+  - `fc_chrome_macos_draw_title_bar`（fc_chrome_macos.m）：32px SURFACE 底色矩形＋左端 80px 让位（红绿灯）＋标题文案"方寸C · 工作区名"，每帧 `cui_app_set_caption_band` 上报带高。
+  - main.c：`self_caption` macOS 主窗同样置真（`__APPLE__ && !CUI_NO_APP`）；draw_frame 分发加 macOS 分支；**坑：模态对话框重入路径（run_workspace_phase:7323）以 NULL user 直调 draw_frame，user==NULL 时跳过标题条绘制（否则 `(__bridge CUIPlat *)NULL->plat` 崩溃，实测 rc=139 已修）**。
+  - 教训：改 cui.c 后跑回归前必须 make 重建——回归链预编译 cui.o，两轮并行跑都链到旧产物假红（run0130b 19/20、run0130c 21/18 均为此因）。
+  - **无头链接坑（实测三轮才定位）**：测试直include cui.c（CUI_NO_APP 桩掉 app 层，cocoa 后端整段编译出去），而 fc_chrome_macos.o 引用真实符号 `cui_app_set_caption_band` → 链接报 undefined。修法：带高上报从 .m 移到 main.c 调用点（已有 `!defined(CUI_NO_APP)` 守卫），平台后端对象不引用 app 层符号。fc_chrome_win32.o 无此问题（WIN_BRIDGE 仅 CROSS=win 链接，不进本机测试链）。
 
 ## 产物清单
 
@@ -34,11 +40,11 @@
 | --- | --- | --- |
 | `docs/decisions/0010-cross-platform-self-drawn-titlebar.md` | 四端自绘决策 | 已生成 |
 | `tasks/0130-cross-platform-titlebar.md` | 本记录 | 已生成 |
-| `docs/decisions/0010-cross-platform-self-drawn-titlebar.md` | 四端自绘决策 | 已生成 |
-| `third_party/cui/cui.c`／`cui.h` | 五处 win32 补丁＋命中区上报 API＋desc 开关 | 已修改 |
-| `src/fc_chrome_win32.c` | 自绘标题条＋≡ 合并折叠菜单 | 已生成 |
-| `src/fc_chrome.h` | win32 绘制声明 | 已修改 |
-| `src/main.c` | desc 开关、帧回调 user、draw_frame 分发 | 已修改 |
+| `third_party/cui/cui.c`／`cui.h` | win32 五处补丁＋cocoa 自绘补丁＋两平台上报 API＋desc 开关 | 已修改 |
+| `src/fc_chrome_win32.c` | Win 自绘标题条＋≡ 合并折叠菜单 | 已生成 |
+| `src/fc_chrome_macos.m` | macOS 自绘标题条 | 已修改 |
+| `src/fc_chrome.h` | win32/macos 绘制声明 | 已修改 |
+| `src/main.c` | desc 开关、帧回调 user、draw_frame 分发、模态重入守卫 | 已修改 |
 | `Makefile` | WIN_BRIDGE 规则与链接 | 已修改 |
 
 ## 验证结果
@@ -47,11 +53,13 @@
 | --- | --- | --- | --- |
 | macOS 本机构建 | `make -j8` | 通过 | 零告警零错误（CUI 既有 4 告警不涉 Win 补丁） |
 | Windows 交叉编译 | `make CROSS=win -j8` | 通过 | 零新告警；`build/win/fangcun.exe` 3.5MB 产物生成 |
-| 全量回归无新增失败 | `run_tests2.sh` | 通过 | `pass=38 fail=1`（仅 terminal_test 已知负载抖动），串行复跑 PASS；有效合计 39/39 与基线一致 |
+| macOS 冒烟（2b） | `CUI_SCREENSHOT`＋`FC_SMOKE_WORKSPACE` 直落工作区 | 通过 | rc=0；截图顶部 32px 带 SURFACE 底色（19,19,19）vs 内容区（18,18,18），带内检测到标题文字像素；rc=139 崩溃（模态重入 NULL user）已修 |
+| 全量回归无新增失败 | `run_tests2.sh`（重建后） | 通过 | `pass=38 fail=1`（仅 terminal_test 已知负载抖动），串行复跑 PASS；有效合计 39/39 与基线一致 |
 
 ## 遗留问题及受影响场景
 
 - Win 实机验收（拖动/双击缩放/贴边 Snap/最大化/命中区/DPI/Win7 Aero 两态）未在本机执行——无 Windows 环境，按 AGENTS.md 标"未测试"，待验证步骤已列入 0010 决策验收门槛。
+- macOS 拖动/双击缩放/红绿灯命中为代码路径＋冒烟截图验证，未实机鼠标操作实测；深浅主题切换后标题条底色跟随（绘制侧每帧重画，预期即时）未实机切换实测。
 - 折叠菜单焦点处理（Esc 收起、键盘导航）未实机按键实测；`cui_menu_begin` 弹层自带 Esc 收起逻辑（cui.c:1199 范式），预期可用。
 - 标题条与系统工具栏的视觉细节（按钮尺寸 36px、标题字号 13）未经实机目测微调。
 

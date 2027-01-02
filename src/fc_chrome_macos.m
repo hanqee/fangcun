@@ -229,3 +229,21 @@ bool fc_chrome_macos_install(const fc_menu_def *menus, int count,
 void fc_chrome_macos_rebuild(void) {
     if (g_menus) fc_mac_rebuild_all();
 }
+
+/* 0130（0010 阶段2b）：macOS 自绘标题条。fullSizeContentView 下内容区
+ * 延伸到标题栏下，32px 带由本函数绘制（流式首元素）；红绿灯保持原生，
+ * 拖动（手动平移 frameOrigin）与双击缩放由 CUI cocoa 补丁的带区路由。
+ * 带高上报由宿主在调用后执行（避免无头测试直链本对象时缺符号）。 */
+void fc_chrome_macos_draw_title_bar(cui_ctx *ui, void *app_v, const char *title) {
+    (void)app_v;
+    float H = 32.0f;
+    cui_draw_rect(ui, (cui_rect){ 0, 0, cui_viewport_size(ui).x, H },
+                  (cui_corners){ 0, 0, 0, 0 }, CUI_COLOR_SURFACE);
+    if (title && title[0]) {
+        cui_row(ui, .id = "fc-caption", .width = CUI_FILL, .height = CUI_PX(H),
+                .pad_left = 80) {   /* 红绿灯占左端约 70px，标题让位 */
+            cui_text_ex(ui, title, &(cui_text_opts){ .color = CUI_COLOR_TEXT_SECONDARY,
+                                                      .size = 13.0f, .nowrap = true });
+        }
+    }
+}
