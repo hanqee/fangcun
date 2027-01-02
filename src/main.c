@@ -7632,10 +7632,18 @@ static void draw_frame(cui_ctx *ui, void *user) {
         /* 0130（0010 阶段2a）：Win 自绘标题条替代窗内菜单栏（≡ 折叠菜单）。
            app 取文件级全局（5bf6a45 修复后不再经 user 形参）。 */
         if (app) {
+            /* 0133：品牌文字移入标题条左端品牌区，此串只传工作区目录名；
+               原"品牌 · 路径"前缀会与品牌区重复。路径以分隔符结尾时回退全串。 */
             char cap_title[128];
             const char *ws = state.session.workspace;
-            if (ws && ws[0]) snprintf(cap_title, sizeof cap_title, "%s · %s", fc_brand_title(), ws);
-            else snprintf(cap_title, sizeof cap_title, "%s", fc_brand_title());
+            cap_title[0] = 0;
+            if (ws && ws[0]) {
+                const char *base = ws;
+                for (const char *p = ws; *p; p++)
+                    if (*p == '/' || *p == '\\') base = p + 1;
+                if (!*base) base = ws;
+                snprintf(cap_title, sizeof cap_title, "%s", base);
+            }
             fc_chrome_win32_draw_title_bar(ui, app, &g_menu_host, fc_menus,
                                           FC_MENU_COUNT(fc_menus), cap_title);
         }

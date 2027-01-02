@@ -29,6 +29,14 @@ void fc_chrome_win32_draw_title_bar(cui_ctx *ui, void *app_v,
 
     cui_row(ui, .id = "fc-caption", .width = CUI_FILL, .height = CUI_PX(FC_CAPTION_H),
             .align = CUI_ALIGN_CENTER) {
+        /* 0133：左端品牌区——LOGO 占位（主题强调色图标，正式 LOGO 资源接入后仅替换
+           这一处绘制）＋品牌文字（中文"方寸C/C++"／英文"Fangcun C/C++"，随语言即时切换）。
+           两者不可点击，落在标题拖动带内。 */
+        cui_icon(ui, CUI_ICON_CODE, 16.0f, CUI_COLOR_ACCENT);
+        cui_gap(ui, 6);
+        cui_text_ex(ui, fc_brand_title(), &(cui_text_opts){ .font = CUI_FONT_MEDIUM,
+            .size = 13.0f, .color = CUI_COLOR_TEXT_SECONDARY });
+        cui_gap(ui, 8);
         /* ≡ 折叠菜单：按钮即弹层锚点；展开后在弹层内渲染七菜单合并内容 */
         cui_menu_opts mo = { .icon = CUI_ICON_MENU, .icon_only = true };
         bool folded = cui_menu_begin(ui, "fc-folded", &mo);
