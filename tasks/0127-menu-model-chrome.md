@@ -56,3 +56,4 @@
 ## 交付记录
 
 - 提交一笔：`8072382` feat(chrome)（fc_chrome.[ch]＋main.c 菜单表化＋shortcuts.h 六动作＋Makefile＋本记录），未推送远端。
+- 推送区间 `074302d..5875a64` 至 origin（GitHub）、gitee、gitcode 三端，均快进成功；`git ls-remote refs/heads/main` 逐端核对 tip 一致为 `5875a64`（gitee 首次报瞬时 Auth error，重试即成）。
