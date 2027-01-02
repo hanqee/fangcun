@@ -44,6 +44,7 @@
 - 2027-01-02（居中复验与拖动改造）：用户再次驳回（新截图灯中心仍 ≈14）并报告自绘带拖动卡顿有虚影。
   - 居中定位：临时环境开关插桩真 app 的 `cui__plat_wait`，实测帧模型 `NSTitlebarView` 落位 −4（want −4）、灯 top=10 center=18；`cacheDisplayInRect` 渲染色扫描与最终 `screencapture -l` 实拍窗口两轮复核一致——灯红圈 device y 24–47（中心 35.5@2x，window 17.75），六个工具图标字形中心 35.0–35.5，**同轴**。结论：现编译产物居中已生效，用户截图特征（灯中心 13.75/14.25、窗口顶 device 8）与 a0be3f8 之前的旧二进制完全吻合，判为旧包实测。插桩已移除。
   - 拖动虚影根因与改法：旧实现手动 `setFrameOrigin` 逐事件平移窗口，非系统合成，产生滞后与幻影。改用 `performWindowDragWithEvent:`（macOS 10.11+，系统拖窗会话）承接按下事件；双击缩放弃手动 0.4s 计时改判 `e.clickCount >= 2` → `zoom:nil`；随之删除 `capDragging/capTapTime/capTapPoint/capDragStart/capDragOrigin` 状态。`mouseUp` 改为无按压态时只更新位置不注入释放（拖窗会话结束后可能投递的空释放防假按下）；`mouseDragged` 回归纯位置注入。
+- 2027-01-02（切语言/主题后红绿灯回弹上移的根因与修法）：用户报告初开正常、切一次语言或主题后灯上移。独立探针（/tmp/fc0130b/probe5.m）复现：`setTitle:` 触发 AppKit 把灯按钮**按容器（而非已下移的 NSTitlebarView）重摆**回原生位（中心 14），而 `NSTitlebarView.origin.y` 保持 −4 不变——每帧修正只比对视图原点，守卫失明、永不回补；resize 之所以能顺带修复，是因它同时把视图 origin 归零触发了重判。appearance 单切在探针中不复现（按钮位不动），真 app 的主题路径触发同族重布局时由同一按中心纠偏兜底。修法（cui__plat_wait）：保留视图下移，另按三盏灯**相对窗口的实际中心**与 capH/2 比对（0.25 容差），偏差即在各自父视图内平移按钮 frame（flip 感知）。probe6.m 验证 setTitle、titleVisibility 往返、resize 三种扰动均次帧恢复 18.0 并保持；灯在纠偏位仍可命中（hitTest 随按钮 frame）。真 app 实拍复核稳态灯/图标中心 device 35.5 同轴不变。
 
 ## 产物清单
 
@@ -70,6 +71,7 @@
 | macOS IDEA 式单行顶栏 | `CUI_SCREENSHOT` 像素分析（单行改造后） | 通过 | 冒烟帧缓冲：工具条图标仅现于 device y=0–72（window 0–36 单行）且 x≥160（左缘 80px 红绿灯让位区无内容）；标题文案同行右端（x1500+）；y=72 起无第二行图标；行底分隔线 device y=70–71。带内按钮点击/空白拖动为代码路径验证，实机鼠标操作未测 |
 | macOS 红绿灯垂直居中 | 独立探针＋真 app 插桩＋`screencapture -l` 实拍窗口 | 通过 | 探针：修正后灯中心 window y=18.0、`hitTest` 命中 `_NSThemeCloseWidget` 随视图移动、resize/miniaturize 往返不回弹；accessory 撑高备选路线实测无效已弃。真 app 实拍（最终构建）：灯红圈 device y 24–47（中心 35.5@2x≈window 17.75），工具图标字形中心 35.0–35.5，同轴。用户两轮驳回截图（灯中心 ≈14）经比对为 a0be3f8 之前旧二进制特征，须以最新构建复核实机观感 |
 | macOS 顶栏拖动平滑性 | 代码路径改造（手动 `setFrameOrigin` → `performWindowDragWithEvent:`）＋冒烟/回归 | 未实测 | 系统合成拖窗为 AppKit 公开 API（10.11+），机制上消除手动平移的虚影与滞后；拖动流畅度、双击缩放（`clickCount`）与带内按钮点击须实机操作确认 |
+| macOS 切语言/主题后灯回弹 | 独立探针复现＋修复复测（/tmp/fc0130b/probe5、probe6）＋真 app 实拍 | 通过（探针级） | 复现：`setTitle:` 后灯中心回 14 而视图 origin 不变（旧守卫失明）；修复后 setTitle、titleVisibility 往返、resize 三扰动均次帧恢复 18.0 并保持；真 app 稳态实拍灯/图标同轴 device 35.5。真 app 内实际点选项窗切语言/主题的端到端操作未测（本机无法注入 UI 事件），须实机确认 |
 
 ## 遗留问题及受影响场景
 

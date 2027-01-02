@@ -81980,15 +81980,37 @@ void cui__plat_wait(cui_app *app, double timeout) {
          * 28px titlebar the lights sit above the row's centre line. AppKit
          * re-lays the titlebar view back every layout pass, so shift it down by
          * half the surplus each frame after updateWindows (idempotent). The
-         * buttons' hit areas follow the view, verified by probe. */
+         * buttons' hit areas follow the view, verified by probe.
+         * Re-lays triggered by a title change reposition the buttons against
+         * the container and leave this view's origin untouched, so the view
+         * frame alone cannot detect the shift-back: also compare each button's
+         * window-relative centre and nudge it down when off (probe: recovers
+         * one frame after setTitle / titleVisibility / resize). */
         CUIPlat *pl = cui__p(app);
         if (pl.capH > 28 && !(pl.window.styleMask & NSWindowStyleMaskFullScreen)) {
-            NSView *tv = [pl.window standardWindowButton:NSWindowCloseButton].superview;
+            NSButton *lights[3] = { [pl.window standardWindowButton:NSWindowCloseButton],
+                                    [pl.window standardWindowButton:NSWindowMiniaturizeButton],
+                                    [pl.window standardWindowButton:NSWindowZoomButton] };
+            NSView *tv = lights[0].superview;
             CGFloat want = -((CGFloat)pl.capH - 28.0) / 2.0;
             if (tv && fabs(tv.frame.origin.y - want) > 0.25) {
                 NSRect f = tv.frame;
                 f.origin.y = want;
                 tv.frame = f;
+            }
+            CGFloat H = pl.window.frame.size.height;
+            for (int i = 0; i < 3; i++) {
+                NSButton *b = lights[i];
+                if (!b) continue;
+                NSRect f = [b convertRect:b.bounds toView:nil];   /* window coords, bottom-left */
+                CGFloat cy = H - (f.origin.y + f.size.height / 2.0);   /* centre from the top */
+                CGFloat target = (CGFloat)pl.capH / 2.0;
+                if (fabs(cy - target) > 0.25) {
+                    CGFloat dy = target - cy;             /* >0: nudge down */
+                    NSRect bf = b.frame;
+                    bf.origin.y += b.superview.isFlipped ? dy : -dy;
+                    b.frame = bf;
+                }
             }
         }
         if (app->desc.follow_system_theme) {
