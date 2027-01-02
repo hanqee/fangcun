@@ -5823,6 +5823,10 @@ typedef struct cui_app_desc {
      * not maximized. Copied when the window is created.
      * Default: none, the system picks the place. */
     const cui_window_placement *placement;
+    /* Fangcun patch 0130 (0010): the app draws the caption band itself; the client
+     * area fills the whole window and the OS title bar is gone. Windows only;
+     * the app reports the caption hit regions every frame while it is on. */
+    bool self_caption;
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
@@ -5885,6 +5889,20 @@ CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
 CUI_API bool cui_app_is_software(cui_app *app);
 /* HWND, NSWindow*, X11 Window (cast to uintptr_t), SDL_Window* or GLFWwindow*. */
 CUI_API void *cui_app_native_window(cui_app *app);
+
+#ifdef _WIN32
+/* Fangcun patch 0130 (0010): hit regions of a self-drawn caption band, reported
+ * every frame while cui_app_desc.self_caption is on. height is the band in client
+ * pixels; menu_btn and sys_buttons are the app-drawn button areas (they answer
+ * clicks), the rest of the band is draggable. All rectangles are in client
+ * pixels, relative to the window's top-left corner. */
+typedef struct cui_caption_regions {
+    int height;
+    cui_rect menu_btn;      /* the folded-menu button */
+    cui_rect sys_buttons;   /* minimize / maximize / close strip */
+} cui_caption_regions;
+CUI_API void cui_app_set_caption_regions(cui_app *app, const cui_caption_regions *r);
+#endif
 /* Name of the active backend: "win32", "cocoa", "x11", "sdl2", "glfw". */
 CUI_API const char *cui_app_backend(cui_app *app);
 

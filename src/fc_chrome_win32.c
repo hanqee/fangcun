@@ -1,0 +1,74 @@
+/* 0130（0010 阶段2a）：Windows 自绘标题条。
+ * 流式首元素：draw_frame 首调绘制，下方工具条/主布局/状态栏自然顺延，
+ * main.c 布局零改动。命中区每帧上报给 CUI（WM_NCHITTEST 判 HTCLIENT/HTCAPTION）。
+ * 折叠菜单为 IDEA 式单一合并浮层（cui_menu_begin 弹层内按顶层菜单分组）。 */
+#include "fc_chrome.h"
+#include <windows.h>
+
+#define FC_CAPTION_H  32.0f   /* 标题条高度（客户区像素） */
+#define FC_BTN        28.0f   /* ≡ 钮边长 */
+#define FC_SYS_W      36.0f   /* 窗口控制钮宽 */
+
+static void fc_sys_button(cui_ctx *ui, cui_app *app, const char *glyph, UINT syscmd,
+                          bool toggle_max, cui_rect *out) {
+    bool clicked = cui_button_ex(ui, glyph, &(cui_button_opts){
+        .variant = CUI_BUTTON_SECONDARY, .size = CUI_SIZE_SM });
+    if (out) *out = cui_last_rect(ui);
+    if (!clicked) return;
+    HWND hwnd = (HWND)cui_app_native_window(app);
+    if (!hwnd) return;
+    if (toggle_max && syscmd == SC_MAXIMIZE && IsZoomed(hwnd)) syscmd = SC_RESTORE;
+    PostMessageW(hwnd, WM_SYSCOMMAND, (WPARAM)syscmd, 0);
+}
+
+void fc_chrome_win32_draw_title_bar(cui_ctx *ui, void *app_v,
+                                    const fc_chrome_host *host,
+                                    const fc_menu_def *menus, int count,
+                                    const char *title) {
+    cui_app *app = app_v;
+
+    cui_row(ui, .id = "fc-caption", .width = CUI_FILL, .height = CUI_PX(FC_CAPTION_H),
+            .align = CUI_ALIGN_CENTER) {
+        /* ≡ 折叠菜单：按钮即弹层锚点；展开后在弹层内渲染七菜单合并内容 */
+        cui_menu_opts mo = { .icon = CUI_ICON_MENU, .icon_only = true };
+        bool folded = cui_menu_begin(ui, "fc-folded", &mo);
+        cui_rect menu_r = cui_last_rect(ui);
+        if (folded) {
+            for (int m = 0; m < count; m++) {
+                cui_menu_label(ui, fc_text(menus[m].title_key));
+                for (int i = 0; i < menus[m].count; i++) {
+                    const fc_menu_item_def *it = &menus[m].items[i];
+                    if (it->visible && !it->visible(host->app)) continue;
+                    if (it->separator_before) cui_menu_separator(ui);
+                    if (it->kind == FC_MENU_SPECIAL) { host->special(ui, host->app, it); continue; }
+                    const char *label = fc_text(it->label_key);
+                    if (it->label_key_alt && it->alt_pred && it->alt_pred(host->app))
+                        label = fc_text(it->label_key_alt);
+                    if (cui_menu_item_ex(ui, label, &(cui_menu_item_opts){
+                        .shortcut = it->shortcut,
+                        .disabled = it->disabled && it->disabled(host->app),
+                        .checked = it->checked && it->checked(host->app) }))
+                        host->activate(ui, host->app, it->action);
+                }
+            }
+            cui_menu_end(ui);
+        }
+        if (title && title[0])
+            cui_text_ex(ui, title, &(cui_text_opts){ .color = CUI_COLOR_TEXT_SECONDARY,
+                                                      .size = 13.0f, .align = CUI_TEXT_LEFT });
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FILL,
+                .justify = CUI_JUSTIFY_END) {
+            fc_sys_button(ui, app, "\xe2\x80\x94", SC_MINIMIZE, false, NULL);        /* — */
+            fc_sys_button(ui, app, "\xe2\x96\xa1", SC_MAXIMIZE, true, NULL);        /* □ */
+            cui_rect close_r;
+            fc_sys_button(ui, app, "\xe2\x9d\xaf", SC_CLOSE, false, &close_r);       /* ✕ */
+            /* 上报命中区：≡ 钮与右侧控制条（三钮相邻，并集即整条） */
+            cui_caption_regions cap = {
+                .height = (int)FC_CAPTION_H,
+                .menu_btn = menu_r,
+                .sys_buttons = (cui_rect){ close_r.x - 2 * FC_SYS_W, 0,
+                                          close_r.x + FC_SYS_W, FC_CAPTION_H } };
+            cui_app_set_caption_regions(app, &cap);
+        }
+    }
+}

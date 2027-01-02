@@ -85,4 +85,14 @@ void fc_chrome_macos_rebuild(void);
 void fc_chrome_macos_preflight(void);
 #endif /* __APPLE__ */
 
+#ifdef _WIN32
+/* 0130（0010 阶段2a）：Windows 自绘标题条。draw_frame 首调绘制（流式首元素，
+ * 下方工具条/主布局/状态栏自然顺延）；命中区每帧上报给 CUI。标题文案由宿主
+ * 每帧传入（如"方寸C · 工作区名"）。折叠菜单为 IDEA 式单一合并浮层。 */
+void fc_chrome_win32_draw_title_bar(cui_ctx *ui, void *app,
+                                    const fc_chrome_host *host,
+                                    const fc_menu_def *menus, int count,
+                                    const char *title);
+#endif /* _WIN32 */
+
 #endif /* FC_CHROME_H */

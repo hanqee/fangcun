@@ -7251,8 +7251,15 @@ static void compute_window_geometry(cui_window_placement *pl,
 /* 0083 S2：两阶段共用的建窗配方——摆放、主题、字体、文本缩放与帧回调。
    快捷键挂载只属于主窗口；欢迎态的接线由页内点击直接驱动。 */
 static cui_app *create_app_window(app_state *a, const cui_window_placement *placement, bool main_window) {
+#if defined(_WIN32)
+    /* 0130（0010）：主窗自绘标题条；欢迎窗保持系统标题栏（0009 口径） */
+    bool self_caption = main_window;
+#else
+    bool self_caption = false;
+#endif
     cui_app *w = cui_app_create(&(cui_app_desc){
         .title = fc_brand_title(),
+        .self_caption = self_caption,
         .placement = placement,
         .follow_system_theme = a->prefs.preferences.theme == UI_THEME_SYSTEM,
         .theme = a->prefs.preferences.theme == UI_THEME_DARK ? CUI_THEME_DARK : CUI_THEME_LIGHT });
@@ -7266,7 +7273,8 @@ static cui_app *create_app_window(app_state *a, const cui_window_placement *plac
     apply_radius(cui_app_ui(w), &a->prefs.preferences);
     fc_editor_font_apply(cui_app_ui(w), a->prefs.preferences.font_family);
     if (main_window) fc_shortcut_attach(cui_app_ui(w), &a->session.shortcuts);
-    cui_app_set_frame_callback(w, main_window ? draw_frame : draw_welcome_frame, NULL);
+    /* 0130：帧回调以 app 为 user，供自绘标题条取原生句柄 */
+    cui_app_set_frame_callback(w, main_window ? draw_frame : draw_welcome_frame, w);
     return w;
 }
 
@@ -7544,7 +7552,8 @@ static void draw_welcome_frame(cui_ctx *ui, void *user) {
 }
 
 static void draw_frame(cui_ctx *ui, void *user) {
-    (void)user;
+    cui_app *app = user;   /* 0130：自绘标题条取原生句柄 */
+    (void)app;
         /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
         job_pump(&state);
         payload_pump(&state);   /* 0112：载荷校验终态消费（开一次性失败提示） */
@@ -7565,7 +7574,19 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
+#if defined(_WIN32)
+        /* 0130（0010 阶段2a）：Win 自绘标题条替代窗内菜单栏（≡ 折叠菜单） */
+        {
+            char cap_title[128];
+            const char *ws = state.session.workspace;
+            if (ws && ws[0]) snprintf(cap_title, sizeof cap_title, "%s · %s", fc_brand_title(), ws);
+            else snprintf(cap_title, sizeof cap_title, "%s", fc_brand_title());
+            fc_chrome_win32_draw_title_bar(ui, app, &g_menu_host, fc_menus,
+                                          FC_MENU_COUNT(fc_menus), cap_title);
+        }
+#else
         if (!g_native_menubar) draw_menubar(ui, &hints); /* 0129：菜单已上移系统菜单栏 */
+#endif
         draw_toolbar(ui, &hints);
         draw_main_layout(ui);
         draw_status_bar(ui);

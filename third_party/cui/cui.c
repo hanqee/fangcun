@@ -80583,6 +80583,11 @@ typedef struct {
     PFN_wglSwapIntervalEXT set_swap_interval;
     BITMAPINFO bmi;
     HANDLE timer;          /* timed waits: high resolution where Windows has it (10 1803 and later) */
+    /* Fangcun patch 0130 (0010): self-drawn caption. The client area fills the whole
+     * window; cap_* are the app-reported hit regions in client pixels. */
+    bool self_caption;
+    int cap_h;
+    RECT cap_menu, cap_sys;
 } cui__win32;
 
 static HMODULE cui__opengl32;
@@ -80657,7 +80662,7 @@ static void cui__win32_dark_titlebar(HWND hwnd, bool dark) {
 /* Fangcun patch: runtime theme switch reaches the OS titlebar, not just creation. */
 void cui__plat_theme_native(cui_app *app) {
     cui__win32 *w = cui__w(app);
-    if (w->hwnd) cui__win32_dark_titlebar(w->hwnd, app->desc.theme == CUI_THEME_DARK);
+    if (w->hwnd && !w->self_caption) cui__win32_dark_titlebar(w->hwnd, app->desc.theme == CUI_THEME_DARK);   /* 0130: 自绘标题条无系统标题栏可染 */
 }
 
 static int cui__win32_mods(void) {
@@ -80870,11 +80875,58 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         cui_request_redraw(ui);
         return 0;
     }
+    case WM_NCCALCSIZE: {
+        /* Fangcun patch 0130 (0010): a self-drawn caption lets the client area fill
+         * the whole window; maximized, shrink to the monitor's work area so the
+         * taskbar stays uncovered. */
+        if (w && w->self_caption && wp == TRUE) {
+            if (IsZoomed(hwnd)) {
+                RECT *r = (RECT *)lp;
+                HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi;
+                mi.cbSize = sizeof mi;
+                if (GetMonitorInfoW(mon, &mi)) *r = mi.rcWork;
+            }
+            return 0;
+        }
+        break;
+    }
+    case WM_NCHITTEST: {
+        /* Fangcun patch 0130 (0010): the app-drawn buttons answer clicks (HTCLIENT
+         * goes through the input pipeline), the rest of the band drags, the edges resize. */
+        if (w && w->self_caption && w->cap_h > 0) {
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            ScreenToClient(hwnd, &pt);
+            if (pt.y < w->cap_h) {
+                if (PtInRect(&w->cap_menu, pt) || PtInRect(&w->cap_sys, pt)) return HTCLIENT;
+                return HTCAPTION;
+            }
+            if (IsZoomed(hwnd)) return HTCLIENT;
+            float bw = 6.0f * s;   /* resize edges */
+            RECT wr;
+            GetWindowRect(hwnd, &wr);
+            bool l = (float)(pt.x - wr.left) < bw, rgt = (float)(wr.right - pt.x) < bw;
+            bool t = (float)(pt.y - wr.top) < bw, b = (float)(wr.bottom - pt.y) < bw;
+            if (l && t) return HTTOPLEFT;
+            if (rgt && t) return HTTOPRIGHT;
+            if (l && b) return HTBOTTOMLEFT;
+            if (rgt && b) return HTBOTTOMRIGHT;
+            if (l) return HTLEFT;
+            if (rgt) return HTRIGHT;
+            if (t) return HTTOP;
+            if (b) return HTBOTTOM;
+            return HTCLIENT;
+        }
+        break;
+    }
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mm = (MINMAXINFO *)lp;
         float sc = w ? w->scale : cui__win32_window_scale(hwnd);
         RECT r = { 0, 0, (LONG)(app->desc.min_width * sc), (LONG)(app->desc.min_height * sc) };
-        AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), FALSE, 0);
+        /* Fangcun patch 0130: with a self-drawn caption the frame is zero, so the
+         * minimum track size is the content size; AdjustWindowRectEx would add a
+         * frame that no longer exists. */
+        if (!(w && w->self_caption)) AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), FALSE, 0);
         mm->ptMinTrackSize.x = r.right - r.left;
         mm->ptMinTrackSize.y = r.bottom - r.top;
         return 0;
@@ -80980,7 +81032,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             int dark = cui__plat_system_dark();
             if (dark >= 0) {
                 cui_set_theme(ui, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
-                cui__win32_dark_titlebar(hwnd, dark == 1);
+                if (!w->self_caption) cui__win32_dark_titlebar(hwnd, dark == 1);   /* 0130 */
             }
         }
         break;
@@ -80990,9 +81042,21 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-/* The frame around the content at the window's DPI; left and top are negative. */
+/* Fangcun patch 0130: the window's own backend state, read from the handle
+ * (the GWLP_USERDATA the proc installs at WM_NCCREATE). */
+static cui__win32 *cui__win32_from_hwnd(HWND hwnd) {
+    cui_app *app = (cui_app *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    return app ? (cui__win32 *)app->plat : NULL;
+}
+
+/* The frame around the content at the window's DPI; left and top are negative.
+ * Fangcun patch 0130: a self-drawn caption has no frame, so every place that
+ * converts between window and content coordinates sees a zero rectangle and
+ * the placement save/restore math stays consistent. */
 static RECT cui__win32_frame(HWND hwnd) {
     RECT r = { 0, 0, 0, 0 };
+    cui__win32 *w = cui__win32_from_hwnd(hwnd);
+    if (w && w->self_caption) return r;
     DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE);
     if (cui__AdjustWindowRectExForDpi && cui__GetDpiForWindow) cui__AdjustWindowRectExForDpi(&r, style, FALSE, 0, cui__GetDpiForWindow(hwnd));
     else AdjustWindowRectEx(&r, style, FALSE, 0);
@@ -81019,10 +81083,13 @@ bool cui__plat_init(cui_app *app) {
     if (app->desc.fixed_size) style &= ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX);
     float scale = cui__win32_window_scale(NULL);
     RECT r = { 0, 0, (LONG)(app->desc.width * scale), (LONG)(app->desc.height * scale) };
-    AdjustWindowRectEx(&r, style, FALSE, 0);
+    /* Fangcun patch 0130: a self-drawn caption has no frame to add back, so the
+     * window is created at the content size. */
+    if (!app->desc.self_caption) AdjustWindowRectEx(&r, style, FALSE, 0);
     WCHAR title[256];
     MultiByteToWideChar(CP_UTF8, 0, app->title, -1, title, 256);
     app->plat = w;
+    w->self_caption = app->desc.self_caption;   /* Fangcun patch 0130 */
     const cui_window_placement *pl = app->desc.placement;
     int left = CW_USEDEFAULT, top = CW_USEDEFAULT;
     if (pl && pl->has_position) {
@@ -81052,7 +81119,8 @@ bool cui__plat_init(cui_app *app) {
     LPCWSTR ids[CUI_CURSOR_COUNT] = { (LPCWSTR)IDC_ARROW, (LPCWSTR)IDC_HAND, (LPCWSTR)IDC_IBEAM, (LPCWSTR)IDC_SIZEWE,
                                       (LPCWSTR)IDC_SIZENS, (LPCWSTR)IDC_SIZEALL, (LPCWSTR)IDC_NO };
     for (int i = 0; i < CUI_CURSOR_COUNT; i++) w->cursors[i] = LoadCursorW(NULL, ids[i]);
-    cui__win32_dark_titlebar(w->hwnd, app->desc.theme == CUI_THEME_DARK);
+    /* Fangcun patch 0130: a self-drawn caption draws its own band, the OS one is gone. */
+    if (!w->self_caption) cui__win32_dark_titlebar(w->hwnd, app->desc.theme == CUI_THEME_DARK);
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
     pi.user = app;
@@ -81166,7 +81234,8 @@ void cui__plat_set_title(cui_app *app, const char *title) {
 void cui__plat_set_size(cui_app *app, int width, int height) {
     cui__win32 *w = cui__w(app);
     RECT r = { 0, 0, (LONG)(width * w->scale), (LONG)(height * w->scale) };
-    AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(w->hwnd, GWL_STYLE), FALSE, 0);
+    /* Fangcun patch 0130: no frame to add back under a self-drawn caption. */
+    if (!w->self_caption) AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(w->hwnd, GWL_STYLE), FALSE, 0);
     SetWindowPos(w->hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
 }
 
@@ -81304,6 +81373,22 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->has_position = true;
     bool maximized = IsZoomed(w->hwnd) || (IsIconic(w->hwnd) && (wp.flags & WPF_RESTORETOMAXIMIZED));
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+}
+
+/* Fangcun patch 0130 (0010): the app reports the self-drawn caption's hit
+ * regions every frame; WM_NCHITTEST answers clicks on them as client area. */
+void cui_app_set_caption_regions(cui_app *app, const cui_caption_regions *r) {
+    cui__win32 *w = cui__w(app);
+    if (!w || !r || r->height <= 0) return;
+    w->cap_h = r->height;
+    w->cap_menu.left = (int)r->menu_btn.x;
+    w->cap_menu.top = (int)r->menu_btn.y;
+    w->cap_menu.right = (int)(r->menu_btn.x + r->menu_btn.w);
+    w->cap_menu.bottom = (int)(r->menu_btn.y + r->menu_btn.h);
+    w->cap_sys.left = (int)r->sys_buttons.x;
+    w->cap_sys.top = (int)r->sys_buttons.y;
+    w->cap_sys.right = (int)(r->sys_buttons.x + r->sys_buttons.w);
+    w->cap_sys.bottom = (int)(r->sys_buttons.y + r->sys_buttons.h);
 }
 #elif defined(__APPLE__)
 #ifndef __OBJC__

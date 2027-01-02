@@ -60,6 +60,7 @@ DIST_ZIP = dist/fangcun-win-$(WINARCH_TAG)-light-$(FC_VERSION).zip
 ifeq ($(CROSS),win)
 CC = $(LLVM_MINGW)/bin/$(WINARCH)-w64-mingw32-clang
 CUIFLAGS =
+WIN_BRIDGE = $(BUILD)/fc_chrome_win32.o
 LDFLAGS = -static -mwindows -Wl,--stack,8388608
 # WIN_CRT=msvcrt：绕开 llvm-mingw 默认的 UCRT 链接（api-ms-win-crt-* 在裸 Win7 缺失），
 # 手工给 mingw-w64 的 msvcrt 启动件与导入库，产物只依赖 KERNEL32/msvcrt 等系统 DLL。
@@ -141,6 +142,8 @@ $(BUILD)/fc_chrome.o: src/fc_chrome.c src/fc_chrome.h src/i18n.h src/shortcuts.h
 # 0129（0009 阶段1）：macOS 系统菜单栏桥接，仅本机 macOS 构建参与链接（CROSS=win 排除）。
 $(BUILD)/fc_chrome_macos.o: src/fc_chrome_macos.m src/fc_chrome.h src/i18n.h src/shortcuts.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -I$(CUI) -c src/fc_chrome_macos.m -o $@
+$(BUILD)/fc_chrome_win32.o: src/fc_chrome_win32.c src/fc_chrome.h src/i18n.h src/shortcuts.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(CUI) -c src/fc_chrome_win32.c -o $@
 
 $(BUILD)/toolchain.o: src/log.h src/toolchain.c src/toolchain.h src/toolkit.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/toolchain.c -o $@
@@ -212,7 +215,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/fc_chrome.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o $(if $(CROSS),,$(MAC_BRIDGE))
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/fc_chrome.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o $(if $(CROSS),$(WIN_BRIDGE),$(MAC_BRIDGE))
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:
