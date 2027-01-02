@@ -57,4 +57,4 @@
 
 ## 交付记录
 
-- 提交一笔：feat(chrome)（CUI 五处补丁、fc_chrome_win32.c、fc_chrome.h、main.c 接线、Makefile、本记录），阶段 2a 落码；决策文档另笔 docs(chrome)。
+- 提交两笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（CUI 五处补丁、fc_chrome_win32.c、fc_chrome.h、main.c 接线、Makefile、本记录），阶段 2a 落码；全量回归 39/39，未推送远端。
