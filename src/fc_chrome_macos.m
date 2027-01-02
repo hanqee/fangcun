@@ -125,10 +125,60 @@ static void fc_apply_binding(NSMenuItem *item, fc_action action) {
 
 @end
 
-static void fc_mac_rebuild_all(void) {
-    NSMenu *bar = [[NSMenu alloc] init];
+/* 按活动语言设置 app 菜单显示名（中文"方寸"/英文"Fangcun"）。
+   非 .app 运行时标题取包名/进程名：launch 后仅 setProcessName 不刷新已实现
+   的菜单栏（CUI 初始化即按启动名实现），故需覆写 CFBundleName 并对已存在的
+   菜单栏首项直接 setTitle（探针实证 setMainMenu 替换不重算粗体标题）。 */
+static NSString *fc_mac_app_name(void) {
+    return strncmp(fc_bundle_active()->code, "zh", 2) == 0 ? @"方寸" : @"Fangcun";
+}
 
-    NSMenuItem *appTop = [[NSMenuItem alloc] init];   /* 占位 item，标题由系统按 app 名显示 */
+/* 按时间差多次回写 app 菜单标题。实测：系统 app 菜单的加粗标题仅在标题值
+   发生变更时才推送到显示（写入相同值显示不更新，写入不同值立即生效并保持），
+   故先置空再写回目标名，强制触发变更事件；且重建后的首次写入可能被
+   AppKit 用启动期注册的应用名再同步覆盖，需按时间差补写多次。 */
+static void fc_schedule_title_writes(NSString *name) {
+    static const double delays[] = {0.1, 1.0, 3.0};
+    for (size_t i = 0; i < sizeof delays / sizeof *delays; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                       (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSMenu *main = NSApp.mainMenu;
+            if (main && main.numberOfItems > 0) {
+                NSMenuItem *app_item = [main itemAtIndex:0];
+                if (![name isEqualToString:app_item.title]) {
+                    [app_item setTitle:name];
+                } else {
+                    [app_item setTitle:@""];   /* 同值不触发变更事件，先置空 */
+                    [app_item setTitle:name];
+                }
+            }
+        });
+    }
+}
+
+void fc_chrome_macos_preflight(void) {
+    NSString *app_name = fc_mac_app_name();
+    [NSProcessInfo processInfo].processName = app_name;
+    NSDictionary *d = [NSBundle mainBundle].infoDictionary;
+    if ([d isKindOfClass:[NSMutableDictionary class]])
+        [(NSMutableDictionary *)d setObject:app_name forKey:@"CFBundleName"];
+    if (NSApp.mainMenu && NSApp.mainMenu.numberOfItems > 0) {
+        [[NSApp.mainMenu itemAtIndex:0] setTitle:app_name];
+        fc_schedule_title_writes(app_name);
+    }
+}
+
+static void fc_mac_rebuild_all(void) {
+    NSString *app_name = fc_mac_app_name();
+    /* 渲染出的粗体标题读 NSRunningApplication 名称（跟 processName/CFBundleName），
+       item.title 属性只是兜底——二者都必须改，缺一标题就不动。 */
+    [NSProcessInfo processInfo].processName = app_name;
+    NSDictionary *d = [NSBundle mainBundle].infoDictionary;
+    if ([d isKindOfClass:[NSMutableDictionary class]])
+        [(NSMutableDictionary *)d setObject:app_name forKey:@"CFBundleName"];
+
+    NSMenu *bar = [[NSMenu alloc] init];
+    NSMenuItem *appTop = [[NSMenuItem alloc] initWithTitle:app_name action:nil keyEquivalent:@""];
     [bar addItem:appTop];
     NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@""];
     NSMenuItem *about = [appMenu addItemWithTitle:fc_ns_text(UI_ABOUT)
@@ -155,6 +205,10 @@ static void fc_mac_rebuild_all(void) {
         top.submenu = sub;
     }
     [NSApp setMainMenu:bar];
+    [bar itemAtIndex:0].title = app_name;
+    /* 直后的单一 setTitle 可能不触发显示更新或被再同步覆盖，
+       按时间差补写（详见 fc_schedule_title_writes 注释）。 */
+    fc_schedule_title_writes(app_name);
 }
 
 bool fc_chrome_macos_install(const fc_menu_def *menus, int count,
@@ -167,6 +221,7 @@ bool fc_chrome_macos_install(const fc_menu_def *menus, int count,
     g_hooks = *hooks;
     if (!g_bridges) g_bridges = [[NSMutableArray alloc] init];
     if (!g_app_bridge) g_app_bridge = [[FCMenuBridge alloc] init];
+    fc_chrome_macos_preflight();   /* 先改包名/进程名，setMainMenu 后 setTitle 兜底 */
     fc_mac_rebuild_all();
     return true;
 }

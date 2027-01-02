@@ -80,6 +80,9 @@ bool fc_chrome_macos_install(const fc_menu_def *menus, int count,
                              const fc_chrome_macos_hooks *hooks);
 /* 语言/结构变化后重建主菜单顶层与各子菜单委托。 */
 void fc_chrome_macos_rebuild(void);
+/* 按活动语言设置 app 菜单显示名（中文"方寸"/英文"Fangcun"）：
+   覆写 CFBundleName 与进程名，若菜单栏已存在（CUI 或桥接所建）则同步首项标题。 */
+void fc_chrome_macos_preflight(void);
 #endif /* __APPLE__ */
 
 #endif /* FC_CHROME_H */

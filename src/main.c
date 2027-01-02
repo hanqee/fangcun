@@ -5355,6 +5355,7 @@ static bool g_native_menubar; /* 0129：macOS 系统菜单栏桥接装好后跳�
 static void native_menubar_rebuild(void) {
 #if defined(__APPLE__) && !defined(CUI_NO_APP)
     if (g_native_menubar) fc_chrome_macos_rebuild();
+    else fc_chrome_macos_preflight();   /* 欢迎阶段：CUI 最小菜单已实现，标题即时改名 */
 #endif
 }
 
@@ -7277,6 +7278,9 @@ static int run_welcome_window(app_state *a) {
     compute_window_geometry(&wpl, 1100, 720, 760, 520);
     cui_app *wapp = create_app_window(a, &wpl, false);
     if (!wapp) { FC_LOGE("app", "welcome window create failed"); return -1; }
+#ifdef __APPLE__
+    fc_chrome_macos_preflight();   /* 0129：CUI 建窗已实现系统菜单，立即校正标题 */
+#endif
     FC_LOGI("app", "welcome window ready");
     while (cui_app_frame(wapp)) {
         draw_welcome_frame(cui_app_ui(wapp), NULL);
@@ -7339,6 +7343,9 @@ static int fangcun_main(void) {
         if (!lb) lb = fc_bundle_builtin(0);
         fc_bundle_activate(lb);
     }
+#ifdef __APPLE__
+    fc_chrome_macos_preflight();   /* 0129：在首窗实现菜单栏前按语言定好 app 菜单名 */
+#endif
     /* Diagnostic log: developer mode setting plus environment overrides. */
     log_apply(&state);
     FC_LOGI("app", "start");
