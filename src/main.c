@@ -5349,7 +5349,10 @@ static void menu_activate(cui_ctx *ui, const void *app, fc_action action) {
     perform_action(&state, ui, action);
 }
 
-static const fc_chrome_host g_menu_host = { &state, menu_hint_text, menu_special_recent, menu_activate };
+/* 0132：标题条右端工具组，定义在下方，供回调表前向引用。 */
+static void fc_caption_tools(cui_ctx *ui, const void *app, float *out_left);
+static const fc_chrome_host g_menu_host = { &state, menu_hint_text, menu_special_recent,
+                                            menu_activate, fc_caption_tools };
 static bool g_native_menubar; /* 0129：macOS 系统菜单栏桥接装好后跳过窗内菜单栏 */
 
 static void native_menubar_rebuild(void) {
@@ -5426,11 +5429,11 @@ static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
         }
 }
 
-#if defined(__APPLE__) && !defined(CUI_NO_APP)
-/* 0130：macOS 顶栏右端面板钮。Lucide 内嵌子集缺 panel-bottom/panel-right 字形
+/* 0130：顶栏右端面板钮。Lucide 内嵌子集缺 panel-bottom/panel-right 字形
    （子集与 cui.h 宏一一对应，168 枚），三枚统一用矢量原语按 IDEA 样式补画：
    圆角矩形描边＋靠边填充条；命中区是空图标钮本体，图标叠绘于其后不占布局。
-   side：0＝左侧栏 1＝底部面板 2＝右侧栏。 */
+   side：0＝左侧栏 1＝底部面板 2＝右侧栏。
+   0132：macOS 顶栏与 Windows 自绘标题条共用，解除 APPLE-only 限制。 */
 static bool fc_tray_panel_button(cui_ctx *ui, int side, const char *tip, bool on) {
     bool clicked = cui_icon_button(ui, "", .size = CUI_SIZE_SM, .width = CUI_PX(30),
                                    .tooltip = tip, .selected = on);
@@ -5445,7 +5448,32 @@ static bool fc_tray_panel_button(cui_ctx *ui, int side, const char *tip, bool on
     cui_draw_rect(ui, strip, CUI_CORNERS(1.0f), col);
     return clicked;
 }
-#endif
+
+/* 0132：标题条右端工具组——← → 导航占位（应用尚无回退/前进动作，先绘制不接线）、
+   三枚面板开关、分隔线、齿轮设置。macOS 顶栏与 Windows 自绘标题条共用；
+   五枚占位/面板钮用 TEXT_MUTED 浅一档，与齿轮默认色区分。
+   out_left 非空时回填组最左缘 x（供命中区并集）。 */
+static void fc_caption_tools(cui_ctx *ui, const void *app_v, float *out_left) {
+    (void)app_v;
+    cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                    .color = CUI_COLOR_TEXT_MUTED);
+    if (out_left) *out_left = cui_last_rect(ui).x;
+    cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                    .color = CUI_COLOR_TEXT_MUTED);
+    bool pl_on = state.ui.project_panel_visible;
+    if (fc_tray_panel_button(ui, 0, T(&state, pl_on ? UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL), pl_on))
+        perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
+    bool pb_on = state.ui.bottom_visible;
+    if (fc_tray_panel_button(ui, 1, T(&state, UI_OUTPUT), pb_on))
+        perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
+    bool pr_on = state.ui.agent_panel_visible;
+    if (fc_tray_panel_button(ui, 2, T(&state, pr_on ? UI_AGENT_CLOSE : UI_AGENT_PANEL), pr_on))
+        perform_action(&state, ui, FC_ACTION_TOGGLE_AGENT);
+    cui_box(ui, .width = CUI_PX(1), .height = CUI_PX(18), .bg = CUI_COLOR_BORDER);
+    if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                        .tooltip = T(&state, UI_OPTIONS)))
+        perform_action(&state, ui, FC_ACTION_OPTIONS);
+}
 
 static void draw_editor_tab_bar(cui_ctx *ui) {
                 /* 0078：无标签时不建标签条行，空态提示区直接顶到工具条下方；
@@ -7622,25 +7650,9 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
                 draw_toolbar(ui, &hints);
                 cui_row(ui, .id = "fc-mac-tray", .gap = 4, .align = CUI_ALIGN_CENTER) {
-                    /* 0130：← → 为导航历史占位，应用尚无回退/前进动作，先绘制不接线；
-                       五枚占位/面板钮用 TEXT_MUTED 浅一档，与齿轮默认色区分。 */
-                    cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .size = CUI_SIZE_SM, .width = CUI_PX(30),
-                                    .color = CUI_COLOR_TEXT_MUTED);
-                    cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .size = CUI_SIZE_SM, .width = CUI_PX(30),
-                                    .color = CUI_COLOR_TEXT_MUTED);
-                    bool pl_on = state.ui.project_panel_visible;
-                    if (fc_tray_panel_button(ui, 0, T(&state, pl_on ? UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL), pl_on))
-                        perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
-                    bool pb_on = state.ui.bottom_visible;
-                    if (fc_tray_panel_button(ui, 1, T(&state, UI_OUTPUT), pb_on))
-                        perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
-                    bool pr_on = state.ui.agent_panel_visible;
-                    if (fc_tray_panel_button(ui, 2, T(&state, pr_on ? UI_AGENT_CLOSE : UI_AGENT_PANEL), pr_on))
-                        perform_action(&state, ui, FC_ACTION_TOGGLE_AGENT);
-                    cui_box(ui, .width = CUI_PX(1), .height = CUI_PX(18), .bg = CUI_COLOR_BORDER);
-                    if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM, .width = CUI_PX(30),
-                                        .tooltip = T(&state, UI_OPTIONS)))
-                        perform_action(&state, ui, FC_ACTION_OPTIONS);
+                    /* 0132：右端六图标组提公共函数（与 Windows 标题条共用），
+                       外观与接线零变化。 */
+                    fc_caption_tools(ui, NULL, NULL);
                 }
             }
             toolbar_in_row = true;

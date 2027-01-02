@@ -57,6 +57,9 @@ typedef struct fc_chrome_host {
     const char *(*hint)(const void *app, int slot);
     void (*special)(cui_ctx *ui, const void *app, const fc_menu_item_def *item);
     void (*activate)(cui_ctx *ui, const void *app, fc_action action);
+    /* 0132：标题条右端工具组（六图标），由宿主绘制；out_left 回填组最左缘 x，
+     * 供 Windows 标题条把可点击区并入命中区上报。NULL＝不绘制。 */
+    void (*caption_tools)(cui_ctx *ui, const void *app, float *out_left);
 } fc_chrome_host;
 
 /* 立即模式渲染入口：每帧由宿主帧回调调用。 */

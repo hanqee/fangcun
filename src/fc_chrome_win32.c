@@ -58,16 +58,26 @@ void fc_chrome_win32_draw_title_bar(cui_ctx *ui, void *app_v,
                                                       .size = 13.0f, .align = CUI_TEXT_LEFT });
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL,
                 .justify = CUI_JUSTIFY_END) {
+            /* 0132：右端先画宿主工具组（← →、面板开关、分隔线、齿轮），
+               再跟窗口控制钮；可点击区整体并入 sys_buttons 上报命中。 */
+            float tools_x = 0;
+            if (host->caption_tools) {
+                cui_row(ui, .gap = 4, .align = CUI_ALIGN_CENTER)
+                    host->caption_tools(ui, host->app, &tools_x);
+                cui_gap(ui, 8);
+            }
             fc_sys_button(ui, app, "\xe2\x80\x94", SC_MINIMIZE, false, NULL);        /* — */
             fc_sys_button(ui, app, "\xe2\x96\xa1", SC_MAXIMIZE, true, NULL);        /* □ */
             cui_rect close_r;
-            fc_sys_button(ui, app, "\xe2\x9d\xaf", SC_CLOSE, false, &close_r);       /* ✕ */
-            /* 上报命中区：≡ 钮与右侧控制条（三钮相邻，并集即整条） */
+            /* 0132：关闭钮字形修正为 U+2715 ✕（原 \xe2\x9d\xaf 是右尖括号 ❯） */
+            fc_sys_button(ui, app, "\xe2\x9c\x95", SC_CLOSE, false, &close_r);      /* ✕ */
+            /* 上报命中区：≡ 钮与右侧按钮带（工具组＋三钮并集，含其间分隔与间隙） */
+            float left = tools_x > 0 ? tools_x : close_r.x - 2 * FC_SYS_W;
+            float right = close_r.x + close_r.w;
             cui_caption_regions cap = {
                 .height = (int)FC_CAPTION_H,
                 .menu_btn = menu_r,
-                .sys_buttons = (cui_rect){ close_r.x - 2 * FC_SYS_W, 0,
-                                          close_r.x + FC_SYS_W, FC_CAPTION_H } };
+                .sys_buttons = (cui_rect){ left, 0, right - left, FC_CAPTION_H } };
             cui_app_set_caption_regions(app, &cap);
         }
     }
