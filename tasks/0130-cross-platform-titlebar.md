@@ -85,3 +85,4 @@
 - 追加一笔：`5bf6a45` fix(chrome)（draw_frame 弃用 user 形参改用全局 app，修复主窗标题条恒不绘制、工具条被原生红绿灯遮挡；用户实机截图两次驳回后定位的真因）。本记录同批修订验证表与实施坑位。
 - 追加一笔：`32c46bf` feat(chrome)（用户驳回“红绿灯独占一行等于多一条原生标题栏”，顶栏改 IDEA 式单行：红绿灯让位 80px＋工具条同行＋标题右端；CUI cocoa 带区按 ui->hot 分流点击/拖动，并修复带外释放不清拖动态；回归有效 39/39、CROSS=win 通过、冒烟单行像素复核）。另有 `fc9b42b` chore(main)（过时注释更正）。
 - 追加一笔：`a0be3f8` fix(chrome)（红绿灯垂直居中：cui__plat_wait 每帧下移标题栏视图 (capH-28)/2，探针验证命中区与持久性；accessory 撑高路线证伪未采用）。回归有效 39/39、CROSS=win 通过、冒烟布局无回归。均未推送远端。
+- 追加一笔：`58331cf` fix(chrome)（macOS 顶栏拖动改 performWindowDragWithEvent: 消除虚影；红绿灯居中真 app 实拍复验同轴，用户驳回截图判定为旧二进制；回归有效 39/39、CROSS=win 通过、冒烟无回归；未推送远端）。
