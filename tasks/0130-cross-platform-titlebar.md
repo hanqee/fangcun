@@ -65,4 +65,4 @@
 
 ## 交付记录
 
-- 提交两笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（CUI 五处补丁、fc_chrome_win32.c、fc_chrome.h、main.c 接线、Makefile、本记录），阶段 2a 落码；全量回归 39/39，未推送远端。
+- 提交三笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（阶段 2a：CUI win32 五处补丁、fc_chrome_win32.c、Makefile）、`4c07c89` feat(chrome)（阶段 2b：CUI cocoa 自绘补丁、fc_chrome_macos_draw_title_bar、main.c 接线）；全量回归 39/39、macOS 冒烟通过，未推送远端。
