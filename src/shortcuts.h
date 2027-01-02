@@ -28,7 +28,10 @@ typedef enum {
     FC_ACTION_EDIT_PASTE, FC_ACTION_EDIT_PASTE_PLAIN, FC_ACTION_EDIT_SELECT_ALL,
     FC_ACTION_EDIT_FIND, FC_ACTION_TOGGLE_AGENT,
     /* 0123：内嵌终端标签开关（Alt+T；避开 Cmd/Ctrl+T 的既有习惯）。 */
-    FC_ACTION_TERM
+    FC_ACTION_TERM,
+    /* 0125：rail 下半区按页签切换底部工具窗（构建/运行/调试）；
+       终端与提交记录复用 FC_ACTION_TERM／FC_ACTION_GIT_LOG。 */
+    FC_ACTION_BOTTOM_BUILD, FC_ACTION_BOTTOM_RUN, FC_ACTION_BOTTOM_DEBUG
 } fc_action;
 
 typedef struct {

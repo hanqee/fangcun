@@ -508,6 +508,13 @@ static void show_bottom(app_state *a, int tab) {
     a->ui.bottom_visible = true;
 }
 
+/* 0125：rail 下半区钮的切换语义——已在该页签时收起整窗，否则打开并切页；
+   与提交记录钮（toggle_git_log）同款。 */
+static void toggle_bottom_tab(app_state *a, int tab) {
+    if (a->ui.bottom_visible && a->ui.bottom_tab == tab) a->ui.bottom_visible = false;
+    else show_bottom(a, tab);
+}
+
 static void reset_execution(editor_tab *tab) {
     memset(&tab->execution, 0, sizeof tab->execution);
     tab->execution.compile_exit = tab->execution.run_exit = -1;
@@ -3009,6 +3016,10 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_EDIT_FIND: if (current(a)) a->ui.edit_find = true; break;
     case FC_ACTION_TOGGLE_AGENT: toggle_agent_panel(a); break;
     case FC_ACTION_TERM: toggle_terminal(a); break;
+    /* 0125：rail 下半区按页签切换底部工具窗。 */
+    case FC_ACTION_BOTTOM_BUILD: toggle_bottom_tab(a, 0); break;
+    case FC_ACTION_BOTTOM_RUN: toggle_bottom_tab(a, 1); break;
+    case FC_ACTION_BOTTOM_DEBUG: toggle_bottom_tab(a, 2); break;
     case FC_ACTION_NONE: break;
     }
 }
@@ -3224,36 +3235,83 @@ static void toggle_git_log(app_state *a) {
     else show_bottom(a, 4);
 }
 
-/* The narrow tool stripe: folder + branch icons at top, history icon pinned to bottom. */
+/* 0125（布局第 1 条）：rail 按钮表化＋上下分区语义收编。
+   上半区＝切换紧挨窄条的左侧工具窗（项目面板、提交变更面板），
+   下半区＝切换状态栏上方的底部工具窗（构建/运行/调试/终端/提交记录），
+   Agent 钮属右侧工具窗，固定 rail 最末。图标钮 id 由 icon+tooltip 派生
+   （cui_icon_button_ex），同帧提示键须两两不同，故全部复用既有文案键。 */
+typedef struct {
+    int group;             /* 0=上半区（左侧面板）1=下半区（底部面板） */
+    const char *icon;
+    fc_action action;
+    ui_text_key tip;       /* 未选中提示 */
+    ui_text_key tip_on;    /* 选中提示；UI_TEXT_COUNT 表示静态文案 */
+    bool sep_before;       /* 该钮前加分隔线 */
+    bool need_repo;        /* 仅仓库工作区可见 */
+} fc_rail_button;
+
+static const fc_rail_button rail_buttons[] = {
+    { 0, CUI_ICON_FOLDER_OPEN, FC_ACTION_TOGGLE_PROJECT_PANEL,
+      UI_SHOW_PROJECT_PANEL, UI_HIDE_PROJECT_PANEL, false, false },
+    { 0, CUI_ICON_GIT_BRANCH, FC_ACTION_GIT_PANEL,
+      UI_GIT_PANEL, UI_TEXT_COUNT, true, true },
+    { 1, CUI_ICON_PACKAGE, FC_ACTION_BOTTOM_BUILD,
+      UI_BUILD_TAB, UI_TEXT_COUNT, false, false },
+    { 1, CUI_ICON_PLAY, FC_ACTION_BOTTOM_RUN,
+      UI_RUN_TAB, UI_TEXT_COUNT, false, false },
+    { 1, CUI_ICON_BUG, FC_ACTION_BOTTOM_DEBUG,
+      UI_DEBUG_TAB, UI_TEXT_COUNT, false, false },
+    { 1, CUI_ICON_TERMINAL, FC_ACTION_TERM,
+      UI_TERM_TAB, UI_TEXT_COUNT, false, false },
+    { 1, CUI_ICON_HISTORY, FC_ACTION_GIT_LOG,
+      UI_GIT_LOG_PANEL, UI_TEXT_COUNT, false, true },
+    { 1, CUI_ICON_SPARKLES, FC_ACTION_TOGGLE_AGENT,
+      UI_AGENT_PANEL, UI_AGENT_CLOSE, false, false }
+};
+
+/* 下半区钮的选中态＝底部窗口可见且正停在该页签；返回 -1 表示非底部钮。 */
+static int rail_bottom_tab(fc_action action) {
+    switch (action) {
+    case FC_ACTION_BOTTOM_BUILD: return 0;
+    case FC_ACTION_BOTTOM_RUN: return 1;
+    case FC_ACTION_BOTTOM_DEBUG: return 2;
+    case FC_ACTION_TERM: return 3;
+    case FC_ACTION_GIT_LOG: return 4;
+    default: return -1;
+    }
+}
+
+static bool rail_selected(const app_state *a, const fc_rail_button *b) {
+    switch (b->action) {
+    case FC_ACTION_TOGGLE_PROJECT_PANEL: return a->ui.project_panel_visible;
+    case FC_ACTION_GIT_PANEL: return a->ui.git_panel_visible;
+    case FC_ACTION_TOGGLE_AGENT: return a->ui.agent_panel_visible;
+    default: {
+        int tab = rail_bottom_tab(b->action);
+        return tab >= 0 && a->ui.bottom_visible && a->ui.bottom_tab == tab;
+    }
+    }
+}
+
+/* The narrow tool stripe: top group toggles left tool windows, bottom group
+   toggles the bottom tool window tabs, Agent pinned last. */
 static void draw_project_entry(cui_ctx *ui, app_state *a) {
     cui_column(ui, .id = "project-entry", .width = CUI_PX(48), .height = CUI_FILL,
                .pad_x = 5, .pad_y = 8, .bg = CUI_COLOR_SURFACE_MUTED) {
-        /* 0083 S3：窄条四钮全部收编进 perform_action 单路径。 */
-        if (cui_icon_button(ui, CUI_ICON_FOLDER_OPEN,
-                            .tooltip = T(a, a->ui.project_panel_visible ?
-                                         UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL),
-                            .selected = a->ui.project_panel_visible))
-            perform_action(a, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
-        if (a->git.git_state.is_repo) {
-            cui_separator(ui);
-            if (cui_icon_button(ui, CUI_ICON_GIT_BRANCH,
-                                .tooltip = T(a, UI_GIT_PANEL),
-                                .selected = a->ui.git_panel_visible))
-                perform_action(a, ui, FC_ACTION_GIT_PANEL);
+        /* 0083 S3：rail 钮全部收编进 perform_action 单路径。 */
+        for (int group = 0; group < 2; group++) {
+            if (group == 1) cui_spacer(ui); /* 下半区整体沉底 */
+            for (size_t i = 0; i < sizeof rail_buttons / sizeof rail_buttons[0]; i++) {
+                const fc_rail_button *b = &rail_buttons[i];
+                if (b->group != group) continue;
+                if (b->need_repo && !a->git.git_state.is_repo) continue;
+                if (b->sep_before) cui_separator(ui);
+                bool sel = rail_selected(a, b);
+                ui_text_key tip = sel && b->tip_on != UI_TEXT_COUNT ? b->tip_on : b->tip;
+                if (cui_icon_button(ui, b->icon, .tooltip = T(a, tip), .selected = sel))
+                    perform_action(a, ui, b->action);
+            }
         }
-        /* spacer 常在底部落位：历史图标（有仓库时）随后，Agent 图标永远在最底部。 */
-        cui_spacer(ui);
-        if (a->git.git_state.is_repo) {
-            if (cui_icon_button(ui, CUI_ICON_HISTORY,
-                                .tooltip = T(a, UI_GIT_LOG_PANEL),
-                                .selected = a->ui.bottom_visible && a->ui.bottom_tab == 4))
-                perform_action(a, ui, FC_ACTION_GIT_LOG);
-        }
-        if (cui_icon_button(ui, CUI_ICON_SPARKLES,
-                            .tooltip = T(a, a->ui.agent_panel_visible ?
-                                         UI_AGENT_CLOSE : UI_AGENT_PANEL),
-                            .selected = a->ui.agent_panel_visible))
-            perform_action(a, ui, FC_ACTION_TOGGLE_AGENT);
     }
 }
 
