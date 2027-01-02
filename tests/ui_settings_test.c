@@ -158,6 +158,24 @@ int main(int argc, char **argv) {
         assert(!ui_save_settings(path, rbad));
     }
 
+    /* 0124：面板间距默认 6，往返无损；缺块回落默认；越界拒载拒存。 */
+    ui_settings gap = ui_default_settings();
+    assert(gap.panel_gap == 6);
+    gap.panel_gap = 12;
+    assert(ui_save_settings(path, gap));
+    assert(ui_load_settings(path, &s) && s.panel_gap == 12);
+    write_bytes(path, "{\"version\":4,\"language\":\"zh-CN\",\"theme\":\"system\"}");
+    assert(ui_load_settings(path, &s) && s.panel_gap == 6);
+    write_bytes(path, "{\"version\":4,\"language\":\"zh-CN\",\"theme\":\"system\","
+                      "\"layout\":{\"panelGap\":17}}");
+    assert(!ui_load_settings(path, &s));
+    {
+        ui_settings gbad = ui_default_settings();
+        gbad.panel_gap = -1;
+        assert(!ui_validate_settings(&gbad));
+        assert(!ui_save_settings(path, gbad));
+    }
+
     /* v2 (single line) still upgrades with empty cmake/generator. */
     write_bytes(path, "fangcun-ui-v2 1 2 /usr/local/bin/gcc /usr/local/bin/g++\n");
     assert(ui_load_settings(path, &s));

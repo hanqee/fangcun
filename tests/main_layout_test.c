@@ -46,6 +46,14 @@ static bool rect_for_text_in(const char *s, cui_rect *r, cui_rect in) {
     return false;
 }
 
+/* 0124：按容器 id 取矩形（与既有 editor-tabs 查法同款，无压作用域）。 */
+static bool rect_for_id(const char *id, cui_rect *r) {
+    cui_id want = cui_make_id(ui, id);
+    for (int i = 0; i < ui->node_count; i++)
+        if (ui->nodes[i].id == want) { *r = ui->nodes[i].rect; return true; }
+    return false;
+}
+
 static cui_rect tab_rect(void) {
     /* 0076：doc tab 文本节点只存 "##" 前的显示名；脏标记是圆点，不再拼 " *" */
     cui_rect r = {0};
@@ -256,6 +264,27 @@ int main(void) {
     check(1, 0, 5, 678, 540);
     check(0, 1, 5, 932, 581);
     check(1, 1, 5, 932, 581);
+    {   /* 0124：面板间距。窄条↔左面板为行 gap，精确等于设定值；
+           工作区↔底部面板分居 content-v 两格，把手两侧各让 gap，
+           间距随设定线性增大（差值＝2×Δgap，不锁把手宽度）。 */
+        state.prefs.preferences.panel_gap = 0;
+        check(1, 1, 0, 1200, 780);
+        cui_rect stripe = stripe_rect(), panel, bottom, content;
+        assert(rect_for_id("project-panel", &panel));
+        assert(panel.x == stripe.x + stripe.w);
+        assert(rect_for_id("workspace-layout", &content));
+        assert(rect_for_id("bottom-panel", &bottom));
+        float stack_gap0 = bottom.y - (content.y + content.h);
+        state.prefs.preferences.panel_gap = 8;
+        check(1, 1, 0, 1200, 780);
+        stripe = stripe_rect();
+        assert(rect_for_id("project-panel", &panel));
+        assert(rect_for_id("workspace-layout", &content));
+        assert(rect_for_id("bottom-panel", &bottom));
+        assert(panel.x == stripe.x + stripe.w + 8);
+        assert(bottom.y - (content.y + content.h) == stack_gap0 + 16);
+        state.prefs.preferences.panel_gap = 6;
+    }
     remove_tab(&state, 0);
     {   /* 0078：无标签时 editor-tabs 行整体不构建，空态区顶到工具条下方 */
         for (int i = 0; i < 3; i++) frame();

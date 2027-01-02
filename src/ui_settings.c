@@ -36,6 +36,7 @@ ui_settings ui_default_settings(void) {
     s.radius_control = 10;
     s.radius_panel = 14;
     s.radius_surface = 18;
+    s.panel_gap = 6;
     return s;
 }
 
@@ -603,6 +604,12 @@ static int ui_load_json_text(const char *text, ui_settings *out) {
                 !json_int(rad, "panel", 0, 20, &out->radius_panel, &found) ||
                 !json_int(rad, "surface", 0, 24, &out->radius_surface, &found)) break;
         }
+        /* 0124：面板间距。缺块回落默认，越界整档判无效。 */
+        const cJSON *lay = cJSON_GetObjectItemCaseSensitive(root, "layout");
+        if (lay) {
+            if (!cJSON_IsObject(lay)) break;
+            if (!json_int(lay, "panelGap", 0, 16, &out->panel_gap, &found)) break;
+        }
         const cJSON *ag = cJSON_GetObjectItemCaseSensitive(root, "agent");
         if (ag) {
             if (!cJSON_IsObject(ag)) break;
@@ -693,6 +700,7 @@ int ui_validate_settings(const ui_settings *s) {
         s->radius_control < 0 || s->radius_control > 16 ||
         s->radius_panel < 0 || s->radius_panel > 20 ||
         s->radius_surface < 0 || s->radius_surface > 24 ||
+        s->panel_gap < 0 || s->panel_gap > 16 ||
         s->recent_count < 0 || s->recent_count > FC_RECENT_MAX) return 0;
     if (s->model_count < 0 || s->model_count > FC_MODEL_MAX ||
         s->default_model >= s->model_count ||
@@ -751,6 +759,8 @@ int ui_save_settings(const char *path, ui_settings settings) {
     cJSON_AddNumberToObject(rad, "control", settings.radius_control);
     cJSON_AddNumberToObject(rad, "panel", settings.radius_panel);
     cJSON_AddNumberToObject(rad, "surface", settings.radius_surface);
+    cJSON *lay = cJSON_AddObjectToObject(root, "layout");
+    cJSON_AddNumberToObject(lay, "panelGap", settings.panel_gap);
     cJSON *ag = cJSON_AddObjectToObject(root, "agent");
     cJSON *models = cJSON_AddArrayToObject(ag, "models");
     for (int i = 0; i < settings.model_count; i++) {

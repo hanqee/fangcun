@@ -89,6 +89,9 @@ typedef struct {
     int radius_control;
     int radius_panel;
     int radius_surface;
+    /* v18（0124）：面板间距（px），0..16，默认 6——窄条、工具窗与
+       内容区之间预留的窗体底色空白，逐帧被 draw_main_layout 读取。 */
+    int panel_gap;
 } ui_settings;
 
 /* 界面文案键 ui_text_key 与 ui_text()/ui_result_text() 已迁至 i18n.h。 */

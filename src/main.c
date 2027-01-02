@@ -5339,8 +5339,12 @@ static void draw_editor_tab_bar(cui_ctx *ui) {
 }
 
 static void draw_main_layout(cui_ctx *ui) {
+        /* 0124：面板间距（选项→外观，0..16px）。窄条与内容区用行 gap；
+           分屏把手两侧（左工具窗↔编辑区、编辑区↔Agent、工作区↔底部
+           面板）用外包容器的单缘 pad 让位，两侧面板底色矩形互不贴边。 */
+        const float pgap = (float)state.prefs.preferences.panel_gap;
         cui_row(ui, .id = "main-area", .width = CUI_FILL, .height = CUI_FILL,
-                .gap = 0, .align = CUI_ALIGN_STRETCH) {
+                .gap = pgap, .align = CUI_ALIGN_STRETCH) {
             draw_project_entry(ui, &state);
             cui_column(ui, .id = "content-area", .gap = 0,
                        .width = CUI_FILL, .height = CUI_FILL) {
@@ -5357,16 +5361,30 @@ static void draw_main_layout(cui_ctx *ui) {
                                     &(cui_split_opts){ .vertical = true, .min_first = 120,
                                                       .min_second = 140,
                                                       .width = CUI_FILL, .height = CUI_FILL });
+                    /* 0124：content-v 两格是分割的 pane 而非兄弟容器，
+                       列 gap 管不到，改由两侧单缘 pad 让出间距。 */
+                    cui_row_begin(ui, CUI__OPTS(cui_box, .id = "workspace-gap",
+                                                .width = CUI_FILL, .height = CUI_FILL,
+                                                .pad_bottom = pgap));
                 }
                 cui_row(ui, .id = "workspace-layout", .width = CUI_FILL, .height = CUI_FILL,
                         .gap = 0, .align = CUI_ALIGN_STRETCH) {
+                    bool pane2_gap = false;
                     if (show_left_panel) {
                         cui_split_begin(ui, "main", &state.ui.sidebar_ratio,
                                         &(cui_split_opts){ .min_first = 190, .min_second = 440,
                                                           .width = CUI_FILL, .height = CUI_FILL });
-                        if (git_in_left_slot) draw_git_changes_panel(ui, &state);
-                        else draw_project_panel(ui, &state);
+                        cui_row(ui, .id = "left-panel-gap", .width = CUI_FILL,
+                                .height = CUI_FILL, .pad_right = pgap) {
+                            if (git_in_left_slot) draw_git_changes_panel(ui, &state);
+                            else draw_project_panel(ui, &state);
+                        }
                         cui_split_next(ui);
+                        /* 第二格整体包一层容器让位，编辑区与 Agent 列同享内缩。 */
+                        cui_row_begin(ui, CUI__OPTS(cui_box, .id = "main-pane2-gap",
+                                                    .width = CUI_FILL, .height = CUI_FILL,
+                                                    .pad_left = pgap));
+                        pane2_gap = true;
                     }
                     if (show_agent) {
                         /* Right-docked chat pane: the editor column is pane one,
@@ -5394,16 +5412,22 @@ static void draw_main_layout(cui_ctx *ui) {
             }
                     if (show_agent) {
                         cui_split_next(ui);
-                        draw_agent_panel(ui, &state);
+                        cui_row(ui, .id = "agent-panel-gap", .width = CUI_FILL,
+                                .height = CUI_FILL, .pad_left = pgap)
+                            draw_agent_panel(ui, &state);
                         cui_split_end(ui);
                     }
+                    if (pane2_gap) cui_box_end(ui);
                     if (show_left_panel) cui_split_end(ui);
                 }
                 /* 底部工具窗口：content-v 分割的第二格，横跨内容宽度，
                    左侧窄条仍一路延伸到状态栏。 */
                 if (show_bottom_panel) {
+                    cui_box_end(ui);
                     cui_split_next(ui);
-                    draw_bottom_panel(ui, &state, current(&state));
+                    cui_row(ui, .id = "bottom-panel-gap", .width = CUI_FILL,
+                            .height = CUI_FILL, .pad_top = pgap)
+                        draw_bottom_panel(ui, &state, current(&state));
                     cui_split_end(ui);
                 }
             }
@@ -5983,7 +6007,9 @@ static void draw_options_dialog(cui_ctx *ui) {
                                          .selected = state.dlg.options_page == 6))
                             options_goto(&state, 6);
                     }
-                    cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = detail_width) {
+                    /* 0124：外观页新增间距滑条后，正文列距 10→8，
+                       保证 1200×780 默认窗一屏放下（dialog_layout 闸门）。 */
+                    cui_column(ui, .gap = 8, .width = CUI_FILL, .max_width = detail_width) {
                         /* 0105 S1：历史前进/后退＋面包屑路径（IDEA 式） */
                         cui_row(ui, .id = "options-crumb", .width = CUI_FILL, .gap = 4,
                                 .align = CUI_ALIGN_CENTER) {
@@ -6044,7 +6070,7 @@ static void draw_options_dialog(cui_ctx *ui) {
                             };
                             if (cui_step_slider(ui, T(&state, UI_DEFAULT_TEXT_SIZE),
                                                 &state.dlg.draft.text_zoom, -3, 11,
-                                                .labels = zoom_labels) & CUI_WELL_CHANGED) {}
+                                                .labels = zoom_labels, .plain = true) & CUI_WELL_CHANGED) {}
                             /* 0105 R1：边框圆角三档滑条。草稿值经帧内主题覆写
                                实时预览（见选项窗块首），"应用/确定"才落全局。
                                plain 无框行＋节题右侧快捷钮，控制页高不触发滚动。 */
@@ -6080,6 +6106,11 @@ static void draw_options_dialog(cui_ctx *ui) {
                             if (cui_step_slider(ui, T(&state, UI_RADIUS_SURFACE),
                                                  &state.dlg.draft.radius_surface, 0, 24,
                                                  .format = "%d px", .plain = true) & CUI_WELL_CHANGED) {}
+                            /* 0124：面板间距。主布局逐帧读 prefs，应用/确定后
+                               下一帧即生效；无草稿实时预览（见 0124 记录）。 */
+                            if (cui_step_slider(ui, T(&state, UI_PANEL_GAP),
+                                                &state.dlg.draft.panel_gap, 0, 16,
+                                                .format = "%d px", .plain = true) & CUI_WELL_CHANGED) {}
                             cui_text_ex(ui, T(&state, UI_SECTION_STARTUP),
                                         &(cui_text_opts){ .color = CUI_COLOR_TEXT_MUTED,
                                             .size = 13.0f, .width = CUI_FILL });
