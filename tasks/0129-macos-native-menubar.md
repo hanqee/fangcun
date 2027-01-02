@@ -60,3 +60,8 @@
 - 函数键 key equivalent（F5/F9 等）在真机上是否触发帧循环动作未按键实测；AppKit 已拒收 Function 标志，预期以功能码本身生效。
 - app 菜单标题显示为可执行文件名“fangcun”（非 .app bundle 运行时系统按进程名渲染），打包成 .app 后随 CFBundleName 归正，届时一并核对。
 - 首轮实机曾观察到桥接安装时菜单为英文、随后子菜单项又显中文的瞬时不一致（疑似安装重建早于语言最终激活的时序窗口）；复测启动即为中文未复现，留观。
+
+## 交付记录
+
+- 提交一笔：`6d5e328` feat(chrome)（fc_chrome_macos.m＋fc_chrome.h 声明＋main.c 接线＋shortcuts 查询＋Makefile＋本记录），未推送远端。
+- `.temp/run_tests2.sh` 补链改动在 gitignored 的脚本内，不入库（教训已并入 0128 遗留口径：内联 main.c 用例不都定义 CUI_NO_APP）。
