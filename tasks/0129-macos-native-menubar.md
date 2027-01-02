@@ -67,5 +67,5 @@
 ## 交付记录
 
 - 提交一笔：`6d5e328` feat(chrome)（fc_chrome_macos.m＋fc_chrome.h 声明＋main.c 接线＋shortcuts 查询＋Makefile＋本记录），未推送远端。
-- 补丁一笔：fix(chrome)（fc_chrome_macos.m preflight＋延迟回写、fc_chrome.h 声明、main.c 三处接线、本记录更新），修复 app 菜单标题“启动定死、运行中切换语言不跟随”问题。
+- 补丁一笔：`0db85d1` fix(chrome)（fc_chrome_macos.m preflight＋延迟回写、fc_chrome.h 声明、main.c 三处接线、本记录更新），修复 app 菜单标题”启动定死、运行中切换语言不跟随”问题；全量回归 39/39，未推送远端。
 - `.temp/run_tests2.sh` 补链改动在 gitignored 的脚本内，不入库（教训已并入 0128 遗留口径：内联 main.c 用例不都定义 CUI_NO_APP）。
