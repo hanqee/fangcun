@@ -46,6 +46,11 @@
   - 拖动虚影根因与改法：旧实现手动 `setFrameOrigin` 逐事件平移窗口，非系统合成，产生滞后与幻影。改用 `performWindowDragWithEvent:`（macOS 10.11+，系统拖窗会话）承接按下事件；双击缩放弃手动 0.4s 计时改判 `e.clickCount >= 2` → `zoom:nil`；随之删除 `capDragging/capTapTime/capTapPoint/capDragStart/capDragOrigin` 状态。`mouseUp` 改为无按压态时只更新位置不注入释放（拖窗会话结束后可能投递的空释放防假按下）；`mouseDragged` 回归纯位置注入。
 - 2027-01-02（切语言/主题后红绿灯回弹上移的根因与修法）：用户报告初开正常、切一次语言或主题后灯上移。独立探针（/tmp/fc0130b/probe5.m）复现：`setTitle:` 触发 AppKit 把灯按钮**按容器（而非已下移的 NSTitlebarView）重摆**回原生位（中心 14），而 `NSTitlebarView.origin.y` 保持 −4 不变——每帧修正只比对视图原点，守卫失明、永不回补；resize 之所以能顺带修复，是因它同时把视图 origin 归零触发了重判。appearance 单切在探针中不复现（按钮位不动），真 app 的主题路径触发同族重布局时由同一按中心纠偏兜底。修法（cui__plat_wait）：保留视图下移，另按三盏灯**相对窗口的实际中心**与 capH/2 比对（0.25 容差），偏差即在各自父视图内平移按钮 frame（flip 感知）。probe6.m 验证 setTitle、titleVisibility 往返、resize 三种扰动均次帧恢复 18.0 并保持；灯在纠偏位仍可命中（hitTest 随按钮 frame）。真 app 实拍复核稳态灯/图标中心 device 35.5 同轴不变。
 
+- 2027-01-03（macOS 顶栏右端改右侧按钮组，用户新需求）：顶栏不再显示“方寸C/C++ · 工作区路径”文案，右端改画 IDEA 式按钮组：← →（导航历史占位，应用尚无回退/前进动作，**只绘制不接线**）、三枚面板开关、竖分隔线、齿轮（选项）。左侧原工具条按钮不动。
+  - 面板钮图标：解包内嵌 Lucide 子集（DEFLATE 30927B→58504B，cmap 168 枚与 cui.h 宏一一对应）确认**缺 panel-bottom/panel-right 字形**，三枚统一以矢量原语补画（`fc_tray_panel_button`：圆角矩形描边 1.4pt＋靠边 4.6pt 填充条，选中态换 ACCENT）；命中区为空图标钮本体（`cui_icon_button(ui, "", .width=30)`），图标经 `cui_draw_rect_border/cui_draw_rect` 叠绘于 `cui_last_rect`、不占布局。
+  - 接线：左钮→`FC_ACTION_TOGGLE_PROJECT_PANEL`、底钮→`FC_ACTION_TOGGLE_OUTPUT`、右钮→`FC_ACTION_TOGGLE_AGENT`、齿轮→`FC_ACTION_OPTIONS`；tooltip 复用既有键（SHOW/HIDE_PROJECT_PANEL、OUTPUT、AGENT_PANEL/CLOSE、OPTIONS），同帧互不相同。顶栏行加 `justify=BETWEEN`＋嵌套 `fc-mac-tray` 行实现右对齐。
+  - 验证：冒烟帧缓冲——左工具条 x192–904 原样；右端六件 x1986–2357 依次落位，中心 device 35.5 与左工具条同轴；分隔线 device x2306–2307 高 18pt；三枚面板钮 ASCII 形状复核（左/底/右填充条方位正确）；x904–1986 之间无残留标题文案。点击路由与实机观感未测（同带内既有按钮机制）。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
@@ -72,6 +77,7 @@
 | macOS 红绿灯垂直居中 | 独立探针＋真 app 插桩＋`screencapture -l` 实拍窗口 | 通过 | 探针：修正后灯中心 window y=18.0、`hitTest` 命中 `_NSThemeCloseWidget` 随视图移动、resize/miniaturize 往返不回弹；accessory 撑高备选路线实测无效已弃。真 app 实拍（最终构建）：灯红圈 device y 24–47（中心 35.5@2x≈window 17.75），工具图标字形中心 35.0–35.5，同轴。用户两轮驳回截图（灯中心 ≈14）经比对为 a0be3f8 之前旧二进制特征，须以最新构建复核实机观感 |
 | macOS 顶栏拖动平滑性 | 代码路径改造（手动 `setFrameOrigin` → `performWindowDragWithEvent:`）＋冒烟/回归 | 未实测 | 系统合成拖窗为 AppKit 公开 API（10.11+），机制上消除手动平移的虚影与滞后；拖动流畅度、双击缩放（`clickCount`）与带内按钮点击须实机操作确认 |
 | macOS 切语言/主题后灯回弹 | 独立探针复现＋修复复测（/tmp/fc0130b/probe5、probe6）＋真 app 实拍 | 通过（探针级） | 复现：`setTitle:` 后灯中心回 14 而视图 origin 不变（旧守卫失明）；修复后 setTitle、titleVisibility 往返、resize 三扰动均次帧恢复 18.0 并保持；真 app 稳态实拍灯/图标同轴 device 35.5。真 app 内实际点选项窗切语言/主题的端到端操作未测（本机无法注入 UI 事件），须实机确认 |
+| macOS 顶栏右端按钮组 | `CUI_SCREENSHOT` 像素分析＋ASCII 形状复核 | 通过（布局级） | 六件 x1986–2357 右对齐落位、中心 device 35.5 与工具条同轴；三枚自绘面板钮填充条方位正确；标题文案已移除无残留；← → 占位未接线属预期。点击生效与选中态刷新未实机点击实测 |
 
 ## 遗留问题及受影响场景
 

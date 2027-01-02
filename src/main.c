@@ -5426,6 +5426,27 @@ static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
         }
 }
 
+#if defined(__APPLE__) && !defined(CUI_NO_APP)
+/* 0130：macOS 顶栏右端面板钮。Lucide 内嵌子集缺 panel-bottom/panel-right 字形
+   （子集与 cui.h 宏一一对应，168 枚），三枚统一用矢量原语按 IDEA 样式补画：
+   圆角矩形描边＋靠边填充条；命中区是空图标钮本体，图标叠绘于其后不占布局。
+   side：0＝左侧栏 1＝底部面板 2＝右侧栏。 */
+static bool fc_tray_panel_button(cui_ctx *ui, int side, const char *tip, bool on) {
+    bool clicked = cui_icon_button(ui, "", .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                                   .tooltip = tip, .selected = on);
+    cui_rect r = cui_last_rect(ui);
+    cui_color col = on ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY;
+    cui_rect box = { r.x + (r.w - 16.0f) / 2.0f, r.y + (r.h - 13.0f) / 2.0f, 16.0f, 13.0f };
+    cui_draw_rect_border(ui, box, CUI_CORNERS(2.0f), CUI_TRANSPARENT, col, 1.4f);
+    cui_rect strip;
+    if (side == 0)      strip = (cui_rect){ box.x + 1.6f, box.y + 1.6f, 4.6f, box.h - 3.2f };
+    else if (side == 1) strip = (cui_rect){ box.x + 1.6f, box.y + box.h - 6.2f, box.w - 3.2f, 4.6f };
+    else                strip = (cui_rect){ box.x + box.w - 6.2f, box.y + 1.6f, 4.6f, box.h - 3.2f };
+    cui_draw_rect(ui, strip, CUI_CORNERS(1.0f), col);
+    return clicked;
+}
+#endif
+
 static void draw_editor_tab_bar(cui_ctx *ui) {
                 /* 0078：无标签时不建标签条行，空态提示区直接顶到工具条下方；
                    有标签时 flush_top 去掉条容器 4pt 顶距。 */
@@ -7591,19 +7612,33 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                           FC_MENU_COUNT(fc_menus), cap_title);
         }
 #elif defined(__APPLE__) && !defined(CUI_NO_APP)
-        /* 0130（0010 阶段2b，IDEA 式单行）：不再单占 32px 标题行——红绿灯在左
-           让位 80px，工具条按钮同行续排，标题文案同行右端；带高 36 由 CUI
-           cocoa 补丁分流：带内命中交互件走点击，空白处拖动/双击缩放。 */
+        /* 0130（0010 阶段2b，IDEA 式单行）：红绿灯在左让位 80px，工具条按钮同行
+           续排；右端不再显示品牌与路径文案，改画右侧按钮组（← → 导航占位、
+           三枚面板开关、分隔线、选项）。带高 36 由 CUI cocoa 补丁分流：
+           带内命中交互件走点击，空白处拖动/双击缩放。 */
         if (app) {
-            char cap_title[128];
-            const char *ws = state.session.workspace;
-            if (ws && ws[0]) snprintf(cap_title, sizeof cap_title, "%s · %s", fc_brand_title(), ws);
-            else snprintf(cap_title, sizeof cap_title, "%s", fc_brand_title());
             cui_row(ui, .id = "fc-mac-topbar", .width = CUI_FILL,
-                    .pad_left = 80, .pad_right = 12, .gap = 12) {
+                    .pad_left = 80, .pad_right = 12, .gap = 12,
+                    .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
                 draw_toolbar(ui, &hints);
-                cui_text_ex(ui, cap_title, &(cui_text_opts){ .color = CUI_COLOR_TEXT_SECONDARY,
-                                                             .size = 13.0f, .nowrap = true });
+                cui_row(ui, .id = "fc-mac-tray", .gap = 4, .align = CUI_ALIGN_CENTER) {
+                    /* 0130：← → 为导航历史占位，应用尚无回退/前进动作，先绘制不接线。 */
+                    cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .size = CUI_SIZE_SM, .width = CUI_PX(30));
+                    cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .size = CUI_SIZE_SM, .width = CUI_PX(30));
+                    bool pl_on = state.ui.project_panel_visible;
+                    if (fc_tray_panel_button(ui, 0, T(&state, pl_on ? UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL), pl_on))
+                        perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
+                    bool pb_on = state.ui.bottom_visible;
+                    if (fc_tray_panel_button(ui, 1, T(&state, UI_OUTPUT), pb_on))
+                        perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
+                    bool pr_on = state.ui.agent_panel_visible;
+                    if (fc_tray_panel_button(ui, 2, T(&state, pr_on ? UI_AGENT_CLOSE : UI_AGENT_PANEL), pr_on))
+                        perform_action(&state, ui, FC_ACTION_TOGGLE_AGENT);
+                    cui_box(ui, .width = CUI_PX(1), .height = CUI_PX(18), .bg = CUI_COLOR_BORDER);
+                    if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                                        .tooltip = T(&state, UI_OPTIONS)))
+                        perform_action(&state, ui, FC_ACTION_OPTIONS);
+                }
             }
             toolbar_in_row = true;
             cui_app_set_caption_band(app, 36);
