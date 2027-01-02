@@ -97,5 +97,6 @@
 - 追加一笔：`0a53e2e` fix(chrome)（切语言/主题后红绿灯回弹修复：守卫改按灯实际中心纠偏按钮 frame；探针三扰动次帧恢复，真 app 端到端切换操作待实机确认；回归有效 39/39、CROSS=win 通过；未推送远端）。
 - 2027-01-03 推送：`2c8601c..7637456` 共 19 笔（0130 全链）依次快进推至 origin（GitHub）、gitee、gitcode，三端 ls-remote 复核均落 `7637456`；此前交付记录各行"未推送远端"自本笔起失效。
 - 追加一笔：`0b8bbcd` feat(chrome)（macOS 顶栏右端按钮组替代标题文案：三枚矢量面板钮＋齿轮接线、← → 占位；回归有效 39/39、CROSS=win 通过；未推送远端）。
+- 2027-01-03 推送：`f015315..f5dc5f3` 共 7 笔（含 0130 的 `0b8bbcd`/`b73c6ff`/`cc23daf`/`bfbda82` 与 0131 的 `5bb29b9`/`90be1a5`/`f5dc5f3`）依次快进推至 origin（GitHub）、gitee、gitcode，三端 ls-remote 复核均落 `f5dc5f3`，gitcode 钩子检查 PASSED；上述各行"未推送远端"自本笔起失效。
 - 2027-01-03 旧产物假象复核：用户截图仍显示标题文案，排查发现 `build/main.o` 与 `src/main.c` 修改时间同秒（此前 `git stash` 基线编译后恢复源码所致），`make` 判定无需重建，交付的 `build/fangcun` 实为改动前链接产物（`strings` 无 `fc-mac-tray`）。强制重建后 `strings` 含 `fc-mac-tray`，冒烟帧 x1986–2354 六件按钮暗色笔画在位、右端无长条文字连排，确认代码本身无问题；需重启程序方可看到新界面。教训：`git stash` 前后编译过再恢复时，必须 `touch` 源文件或显式重建再核验产物。
 - 2027-01-03（顶栏按钮色阶微调，用户新需求）：右端按钮组除齿轮外五件变浅——← → 加 `.color = CUI_COLOR_TEXT_MUTED`，`fc_tray_panel_button` 未选中色由 `TEXT_SECONDARY` 改 `TEXT_MUTED`（选中态仍 `ACCENT`、齿轮仍默认前景色）。冒烟帧逐件取样：五件最暗像素 RGB(118,118,118)、齿轮 (11,11,11)，分档生效；改动均在 `__APPLE__` 守卫内，不参与无头用例编译，回归首轮 2 项并行抖动、复跑零 FAIL。选中态高亮实机观感未实测。
