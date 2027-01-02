@@ -35,6 +35,12 @@
 | 命中区不变 | 代码核对 `fc_chrome_win32.c` | 通过 | `cap_menu` 仍只含 ≡ 钮矩形；LOGO／品牌／工作区名在其前或后落带内，即 HTCAPTION 拖动区 |
 | Windows 实机观感 | — | 未测试 | 无 Windows 环境；须实机验收后按 0010 门槛逐项记录 |
 
+## 交付记录
+
+- 本地提交：`6e536c6`（实现）、`2e8bcd0`（记录），另有 0132 两笔（`f038589` 实现、`9296c7c` 记录）与 0131 补记（`290fe20`）。
+- 三远端推送：origin（GitHub）、gitee、gitcode 均 `ee8d654..2e8bcd0` 快进成功，远端 `main` 终态一致 `2e8bcd0`（推送前逐个 fetch 核对：behind 0 / ahead 6，无冲突）。
+- Windows 发行四包重打（`dist/`，覆盖 12-31 旧包）：`make package-win`（x64/x86 轻量）与 `tools/package_win_full.sh`（x64/x86 完整版）均完成；包内 README 构建信息核到提交 `v0.1.1-alpha-63-g2e8bcd0`，即含本次标题条改动。体积：轻量 14.3/14.4MB、完整版 163.7/163.3MB。dist 不进 Git。
+
 ## 遗留问题与下一步
 
 - 正式 LOGO 资源（图片文件＋装载绘制）另立任务替换占位。
