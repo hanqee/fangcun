@@ -52,3 +52,7 @@
 - 帮助 dev 段（日志级别/打开日志/关闭 dev 模式）无头用例未覆盖，实机目测未执行，记为部分通过。
 - 快捷键文本、菜单顺序、禁用/勾选态为逐行平移，`menus_rework_test` 覆盖主路径；Windows 运行时未测试。
 - 阶段 1–3（NSMenu 桥接、Win 补丁、折叠菜单）未开始，见 0009 阶段表。
+
+## 交付记录
+
+- 提交一笔：`8072382` feat(chrome)（fc_chrome.[ch]＋main.c 菜单表化＋shortcuts.h 六动作＋Makefile＋本记录），未推送远端。
