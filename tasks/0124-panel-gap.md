@@ -56,3 +56,10 @@
 ## 外部参考（如适用）
 
 - 无外部源码引入；布局参照仅为用户提供的 IntelliJ IDEA 界面截图（仅作研究，未引入素材）。
+
+## 交付记录
+
+- 提交两笔：`2d64882` feat(ui)（ui_settings 字段／加载／校验／保存＋i18n 键＋外观页滑条＋主布局接线＋两项测试＋本记录）、
+  `9402559` fix(build)（Makefile 补 single_file.o／debug_ui.o 的 i18n_keys.inl 依赖）。
+- 推送区间 `ee407b3..9402559` 至 origin（GitHub）、gitee、gitcode 三端，均快进成功；
+  `git ls-remote refs/heads/main` 逐端核对 tip 一致为 `9402559`。
