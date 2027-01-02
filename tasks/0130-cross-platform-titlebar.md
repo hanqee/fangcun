@@ -89,3 +89,4 @@
 - 追加一笔：`a0be3f8` fix(chrome)（红绿灯垂直居中：cui__plat_wait 每帧下移标题栏视图 (capH-28)/2，探针验证命中区与持久性；accessory 撑高路线证伪未采用）。回归有效 39/39、CROSS=win 通过、冒烟布局无回归。均未推送远端。
 - 追加一笔：`58331cf` fix(chrome)（macOS 顶栏拖动改 performWindowDragWithEvent: 消除虚影；红绿灯居中真 app 实拍复验同轴，用户驳回截图判定为旧二进制；回归有效 39/39、CROSS=win 通过、冒烟无回归；未推送远端）。
 - 追加一笔：`0a53e2e` fix(chrome)（切语言/主题后红绿灯回弹修复：守卫改按灯实际中心纠偏按钮 frame；探针三扰动次帧恢复，真 app 端到端切换操作待实机确认；回归有效 39/39、CROSS=win 通过；未推送远端）。
+- 2027-01-03 推送：`2c8601c..7637456` 共 19 笔（0130 全链）依次快进推至 origin（GitHub）、gitee、gitcode，三端 ls-remote 复核均落 `7637456`；此前交付记录各行"未推送远端"自本笔起失效。
