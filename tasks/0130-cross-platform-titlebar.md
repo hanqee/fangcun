@@ -53,7 +53,8 @@
 | --- | --- | --- | --- |
 | macOS 本机构建 | `make -j8` | 通过 | 零告警零错误（CUI 既有 4 告警不涉 Win 补丁） |
 | Windows 交叉编译 | `make CROSS=win -j8` | 通过 | 零新告警；`build/win/fangcun.exe` 3.5MB 产物生成 |
-| macOS 冒烟（2b） | `CUI_SCREENSHOT`＋`FC_SMOKE_WORKSPACE` 直落工作区 | 通过 | rc=0；截图顶部 32px 带 SURFACE 底色（19,19,19）vs 内容区（18,18,18），带内检测到标题文字像素；rc=139 崩溃（模态重入 NULL user）已修 |
+| macOS 冒烟（2b） | `CUI_SCREENSHOT`＋`FC_SMOKE_WORKSPACE` 直落工作区 | 通过 | rc=0；截图顶部 32px 带 SURFACE 底色，带内检测到标题文字像素；rc=139 崩溃（模态重入 NULL user）已修 |
+| macOS 标题栏重叠修复 | `CUI_SCREENSHOT` 像素分析 | 通过 | 移除 `cui_draw_rect`（绝对坐标不推进流光标），改用 `cui_row .height=CUI_PX(32)` 作流式首元素；工具条背景从 device y=72（window y=36）开始，在 32px 标题栏下方，红绿灯不再覆盖工具条按钮 |
 | 全量回归无新增失败 | `run_tests2.sh`（重建后） | 通过 | `pass=38 fail=1`（仅 terminal_test 已知负载抖动），串行复跑 PASS；有效合计 39/39 与基线一致 |
 
 ## 遗留问题及受影响场景
@@ -66,4 +67,4 @@
 
 ## 交付记录
 
-- 提交三笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（阶段 2a：CUI win32 五处补丁、fc_chrome_win32.c、Makefile）、`4c07c89` feat(chrome)（阶段 2b：CUI cocoa 自绘补丁、fc_chrome_macos_draw_title_bar、main.c 接线）；全量回归 39/39、macOS 冒烟通过，未推送远端。
+- 提交四笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（阶段 2a：CUI win32 五处补丁、fc_chrome_win32.c、Makefile）、`4c07c89` feat(chrome)（阶段 2b：CUI cocoa 自绘补丁、fc_chrome_macos_draw_title_bar、main.c 接线）、`49c9bc1` fix(chrome)（macOS 标题栏移除 cui_draw_rect 改用 cui_row 推进流光标，修复工具条与红绿灯重叠）；全量回归 39/39、macOS 冒烟通过，未推送远端。
