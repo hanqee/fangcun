@@ -41,6 +41,9 @@
   - main.c draw_frame macOS 分支重构：删除独立标题行（`fc_chrome_macos_draw_title_bar` 连同 fc_chrome.h 声明一并移除），改为 `cui_row "fc-mac-topbar"`（pad_left=80 让位红绿灯、pad_right=12）行内先 `draw_toolbar` 再右端标题文案；带高上报改 36（工具条行高 control_sm 30＋pad_y 3×2）；新增 `toolbar_in_row` 标志避免工具条重复绘制，Win/无头路径行为不变。
   - CUI cocoa 补丁 0130 追加（带区点击/拖动分流）：`mouseDown` 带内先注入位置，若上帧命中态 `ui->hot` 非空（带内有交互件，即工具条按钮）则按普通点击投递给 CUI 输入管线，空白处才进拖动/双击缩放；`mouseUp` 改为仅当 `capDragging` 时吞掉释放并复位（顺带修复旧版“带外释放不清拖动态，后续移动持续拖窗”的隐患）。
 - 2027-01-02（红绿灯垂直居中，`a0be3f8`）：用户实机对比 IDEA 指出红绿灯贴顶（灯中心 window y≈14，行中心 18）。像素复测澄清工具按钮本已行内居中，偏的是灯——原生标题栏高 28 固定所致。备选路线 `NSTitlebarAccessoryViewController` 撑高标题栏经独立探针证伪（灯位置不受 accessory 高度影响）；采用 `cui__plat_wait` 每帧 `updateWindows` 后把 `NSTitlebarView` 下移 `(capH-28)/2` 的幂等修正（全屏跳过）。探针实测：修正后灯中心 18.0、`hitTest` 命中区随视图跟随、resize 与 miniaturize 往返后保持。
+- 2027-01-02（居中复验与拖动改造）：用户再次驳回（新截图灯中心仍 ≈14）并报告自绘带拖动卡顿有虚影。
+  - 居中定位：临时环境开关插桩真 app 的 `cui__plat_wait`，实测帧模型 `NSTitlebarView` 落位 −4（want −4）、灯 top=10 center=18；`cacheDisplayInRect` 渲染色扫描与最终 `screencapture -l` 实拍窗口两轮复核一致——灯红圈 device y 24–47（中心 35.5@2x，window 17.75），六个工具图标字形中心 35.0–35.5，**同轴**。结论：现编译产物居中已生效，用户截图特征（灯中心 13.75/14.25、窗口顶 device 8）与 a0be3f8 之前的旧二进制完全吻合，判为旧包实测。插桩已移除。
+  - 拖动虚影根因与改法：旧实现手动 `setFrameOrigin` 逐事件平移窗口，非系统合成，产生滞后与幻影。改用 `performWindowDragWithEvent:`（macOS 10.11+，系统拖窗会话）承接按下事件；双击缩放弃手动 0.4s 计时改判 `e.clickCount >= 2` → `zoom:nil`；随之删除 `capDragging/capTapTime/capTapPoint/capDragStart/capDragOrigin` 状态。`mouseUp` 改为无按压态时只更新位置不注入释放（拖窗会话结束后可能投递的空释放防假按下）；`mouseDragged` 回归纯位置注入。
 
 ## 产物清单
 
@@ -65,12 +68,13 @@
 | macOS 标题栏红绿灯与工具条重叠 | 根因排查＋`CUI_SCREENSHOT` 像素分析 | 通过 | **首修（49c9bc1）无效**：真因是 `draw_frame` 首行 `cui_app *app = user;` 遮蔽全局 app，而主循环 `run_workspace_phase` 每帧以 `user=NULL` 直调 `draw_frame`（main.c:7323），`if (app)` 恒假——主窗从未绘制标题条行、工具条始终顶在 y=0 红绿灯下；此前冒烟"工具条从 y=36 起"系像素误读。改法：`draw_frame` 弃用 user 形参、直接用全局 `app`（工作区阶段内恒存活，模态重入亦可安全取用）。复验：冒烟帧缓冲 x=1900 列背景于 device y=64（window 32）由标题条 SURFACE(24,24,24) 切至工具条底(18,18,18)，标题文字仅现于 x≥160（左缘 80px 让位），工具条图标 device y=87–111（window 43+），完全落在 32px 带下方 |
 | 全量回归无新增失败 | `run_tests2.sh`（重建后） | 通过 | `pass=38 fail=1`（仅 terminal_test 已知负载抖动），串行复跑 PASS；有效合计 39/39 与基线一致 |
 | macOS IDEA 式单行顶栏 | `CUI_SCREENSHOT` 像素分析（单行改造后） | 通过 | 冒烟帧缓冲：工具条图标仅现于 device y=0–72（window 0–36 单行）且 x≥160（左缘 80px 红绿灯让位区无内容）；标题文案同行右端（x1500+）；y=72 起无第二行图标；行底分隔线 device y=70–71。带内按钮点击/空白拖动为代码路径验证，实机鼠标操作未测 |
-| macOS 红绿灯垂直居中 | 独立探针程序（/tmp，模拟同款窗口＋每帧修正） | 通过 | 修正后灯中心 window y=18.0（行中心），`hitTest` 命中 `_NSThemeCloseWidget` 随视图移动；resize、miniaturize 往返后每帧修正保持不回弹；accessory 撑高备选路线实测无效已弃。真机观感待用户确认 |
+| macOS 红绿灯垂直居中 | 独立探针＋真 app 插桩＋`screencapture -l` 实拍窗口 | 通过 | 探针：修正后灯中心 window y=18.0、`hitTest` 命中 `_NSThemeCloseWidget` 随视图移动、resize/miniaturize 往返不回弹；accessory 撑高备选路线实测无效已弃。真 app 实拍（最终构建）：灯红圈 device y 24–47（中心 35.5@2x≈window 17.75），工具图标字形中心 35.0–35.5，同轴。用户两轮驳回截图（灯中心 ≈14）经比对为 a0be3f8 之前旧二进制特征，须以最新构建复核实机观感 |
+| macOS 顶栏拖动平滑性 | 代码路径改造（手动 `setFrameOrigin` → `performWindowDragWithEvent:`）＋冒烟/回归 | 未实测 | 系统合成拖窗为 AppKit 公开 API（10.11+），机制上消除手动平移的虚影与滞后；拖动流畅度、双击缩放（`clickCount`）与带内按钮点击须实机操作确认 |
 
 ## 遗留问题及受影响场景
 
 - Win 实机验收（拖动/双击缩放/贴边 Snap/最大化/命中区/DPI/Win7 Aero 两态）未在本机执行——无 Windows 环境，按 AGENTS.md 标"未测试"，待验证步骤已列入 0010 决策验收门槛。
-- macOS 拖动/双击缩放/红绿灯命中为代码路径＋冒烟截图验证，未实机鼠标操作实测；**单行顶栏的带内交互件点击（`ui->hot` 分流）同样未实机点击实测**——冒烟帧缓冲不含原生红绿灯且无输入注入，只能证明布局，点击路由须实机确认；**红绿灯垂直居中（`a0be3f8`）为独立探针程序验证（灯中心/hitTest/持久性），冒烟帧缓冲不含原生灯，最终观感待实机确认**；深浅主题切换后标题条底色跟随（绘制侧每帧重画，预期即时）未实机切换实测。
+- macOS 拖动/双击缩放/红绿灯命中为代码路径＋冒烟截图验证，未实机鼠标操作实测；**单行顶栏的带内交互件点击（`ui->hot` 分流）同样未实机点击实测**——冒烟帧缓冲不含原生红绿灯且无输入注入，只能证明布局，点击路由须实机确认；**红绿灯垂直居中已由实拍窗口复核同轴（见验证表），但用户两轮驳回截图对应旧二进制，须以最新构建重测确认**；**顶栏拖动改 `performWindowDragWithEvent:` 后平滑性/双击缩放/带内点击均待实机确认**；深浅主题切换后标题条底色跟随（绘制侧每帧重画，预期即时）未实机切换实测。
 - 阶段 3（Linux）暂缓：用户 2027-01-02 定案——本机无 SDL2 头（`brew` 未装 SDL2）、Makefile 明确不支持 Linux 构建（`$(error)`），CUI Linux 走 SDL2 后端，自绘所需的去装饰/拖动/窗口钮补丁盲写无法验证。待有 Linux 构建环境时再实施：fc_chrome_linux.c（复用折叠菜单渲染）＋CUI SDL2 后端补丁（SDL_SetWindowBordered 去装饰、手动拖动、`_NET_WM_MOVERESIZE` 贴边、Wayland xdg-decoration 限制如实记录）。0010 决策第五节已按此口径修正。
 - 折叠菜单焦点处理（Esc 收起、键盘导航）未实机按键实测；`cui_menu_begin` 弹层自带 Esc 收起逻辑（cui.c:1199 范式），预期可用。
 - 标题条与系统工具栏的视觉细节（按钮尺寸 36px、标题字号 13）未经实机目测微调。

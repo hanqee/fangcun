@@ -81421,14 +81421,8 @@ void cui_app_set_caption_regions(cui_app *app, const cui_caption_regions *r) {
 @property (nonatomic, assign) BOOL holdNormal;    /* zooming: the frames on the way are not normal */
 @property (nonatomic, assign) BOOL wasZoomed;     /* the state before a miniaturize */
 @property (nonatomic, strong) id keyMonitor;      /* Fangcun patch: local keyDown monitor, removed at shutdown */
-/* Fangcun patch 0130: self-drawn caption band height (0 = native title bar);
- * the last band tap for double-click zoom. */
+/* Fangcun patch 0130: self-drawn caption band height (0 = native title bar). */
 @property (nonatomic, assign) int capH;
-@property (nonatomic, assign) NSTimeInterval capTapTime;
-@property (nonatomic, assign) NSPoint capTapPoint;
-@property (nonatomic, assign) BOOL capDragging;    /* 0130: a band drag in progress */
-@property (nonatomic, assign) NSPoint capDragStart; /* screen point the drag started from */
-@property (nonatomic, assign) NSPoint capDragOrigin; /* window origin when the drag started */
 - (void)noteNormal;
 @end
 
@@ -81557,9 +81551,9 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 - (void)mouseExited:(NSEvent *)e { (void)e; if (self.app && !cui_mouse_down(self.app->ui, CUI_MOUSE_LEFT)) cui_input_mouse_leave(self.app->ui); }
 - (void)mouseDown:(NSEvent *)e {
     if (!self.app) return;
-    /* Fangcun patch 0130: the self-drawn caption band drags the window (AppKit
-     * exposes no public performDrag); a double tap zooms. The traffic lights
-     * keep their native hit testing. */
+    /* Fangcun patch 0130: the self-drawn caption band drags the window via
+     * performWindowDragWithEvent (system-composited, smooth); a double click
+     * zooms. The traffic lights keep their native hit testing. */
     CUIPlat *p = (__bridge CUIPlat *)self.app->plat;
     if (p && p.capH > 0) {
         NSPoint win = [e locationInWindow];
@@ -81571,18 +81565,11 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
              * click on the control, not a window drag. */
             [self mouseAt:e];
             if (self.app->ui->hot) { cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, true); return; }
-            NSTimeInterval now = [NSDate date].timeIntervalSinceReferenceDate;
-            if (p.capTapTime > 0 && now - p.capTapTime < 0.4 &&
-                fabs(win.x - p.capTapPoint.x) < 6 && fabs(top - p.capTapPoint.y) < 6) {
-                p.capTapTime = 0;
-                [p.window zoom:nil];
-            } else {
-                p.capTapTime = now;
-                p.capTapPoint = win;
-                p.capDragging = YES;
-                p.capDragStart = [NSEvent mouseLocation];
-                p.capDragOrigin = p.window.frame.origin;
-            }
+            if (e.clickCount >= 2) { [p.window zoom:nil]; return; }   /* 0130: double tap zooms */
+            /* Fangcun patch 0130: let AppKit drag the window (macOS 10.11+):
+             * system-composited, unlike manual setFrameOrigin which ghosted.
+             * The press is consumed; no release follows to this view. */
+            [p.window performWindowDragWithEvent:e];
             return;
         }
     }
@@ -81590,20 +81577,13 @@ static bool cui__mac_keys_down[CUI_KEY_COUNT];
 }
 - (void)mouseUp:(NSEvent *)e {
     if (!self.app) return;
-    CUIPlat *p = (__bridge CUIPlat *)self.app->plat;
-    /* Fangcun patch 0130: a press that began a band drag is consumed by the
-     * drag wherever the release lands; band clicks (hot control) fall through. */
-    if (p && p.capDragging) { p.capDragging = NO; return; }
+    /* Fangcun patch 0130: a band press is consumed by the window drag and never
+     * gets a release here; a stray release with no matching press (e.g. the drag
+     * ended over the view) must not fake one into the input pipeline. */
+    if (!cui_mouse_down(self.app->ui, CUI_MOUSE_LEFT)) { [self mouseAt:e]; return; }
     [self mouseAt:e]; cui_input_mouse_button(self.app->ui, CUI_MOUSE_LEFT, false);
 }
 - (void)mouseDragged:(NSEvent *)e {
-    CUIPlat *p = self.app ? (__bridge CUIPlat *)self.app->plat : nil;
-    if (p && p.capDragging) {   /* 0130: band drag moves the window */
-        NSPoint loc = [NSEvent mouseLocation];
-        [p.window setFrameOrigin:NSMakePoint(p.capDragOrigin.x + loc.x - p.capDragStart.x,
-                                            p.capDragOrigin.y + loc.y - p.capDragStart.y)];
-        return;
-    }
     [self mouseAt:e];
 }
 - (void)rightMouseDragged:(NSEvent *)e { [self mouseAt:e]; }
