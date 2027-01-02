@@ -49,4 +49,8 @@ void fc_shortcut_attach(cui_ctx *ui, fc_shortcut_state *state);
    the pending action; release tracking continues in the input hook. */
 fc_action fc_shortcut_poll(fc_shortcut_state *state, bool modal);
 
+/* 0129：查 action 在绑定表中的首个键位，供原生菜单生成 key equivalent；
+   无绑定的 action（如编辑菜单项，由 CUI 编辑器直接处理）返回 false。 */
+bool fc_shortcut_key_for(fc_action action, int *mods, cui_key *key);
+
 #endif

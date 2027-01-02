@@ -63,4 +63,23 @@ typedef struct fc_chrome_host {
 void fc_chrome_draw_menu_bar(cui_ctx *ui, const fc_chrome_host *host,
                              const fc_menu_def *menus, int count);
 
+#ifdef __APPLE__
+/* 阶段1：macOS 系统菜单栏桥接（fc_chrome_macos.m）。宿主在主窗建窗成功后
+ * 安装；命中动作经 queue_action 写入 shortcuts.pending 单通道回投帧循环，
+ * 桥接侧不直接触碰 cui 帧上下文。 */
+typedef struct fc_chrome_macos_hooks {
+    void (*queue_action)(fc_action action);
+    int (*recent_count)(void);
+    const char *(*recent_get)(int i);
+    void (*recent_open)(const char *path);
+    void (*recent_clear)(void);
+} fc_chrome_macos_hooks;
+
+bool fc_chrome_macos_install(const fc_menu_def *menus, int count,
+                             const fc_chrome_host *host,
+                             const fc_chrome_macos_hooks *hooks);
+/* 语言/结构变化后重建主菜单顶层与各子菜单委托。 */
+void fc_chrome_macos_rebuild(void);
+#endif /* __APPLE__ */
+
 #endif /* FC_CHROME_H */

@@ -405,6 +405,7 @@ static void about_dialog(cui_ctx *ui, app_state *a) {
 
 /* set_* 只做生效副作用、不落盘：欢迎页等即时路径用 change_*（set＋persist），
    选项对话框"应用"路径用 set_* 后随整表回写统一 persist 一次（0083 S1）。 */
+static void native_menubar_rebuild(void);
 static void set_language(app_state *a, const fc_bundle *bundle) {
     if (!bundle) {   /* NULL＝跟随系统：清偏好并即时侦测激活 */
         a->prefs.preferences.lang_code[0] = 0;
@@ -417,6 +418,7 @@ static void set_language(app_state *a, const fc_bundle *bundle) {
     }
     fc_bundle_activate(bundle);
     cui_app_set_title(NULL, fc_brand_title());
+    native_menubar_rebuild();   /* 0129：系统菜单栏文案随语言即时重建 */
     if (a->session.has_result_message)
         snprintf(a->session.message, sizeof a->session.message, "%s", fc_result_text(a->session.last_result));
     else if (a->session.message[0] && a->session.last_message_key != UI_TEXT_COUNT) {
@@ -3034,6 +3036,7 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
         persist_preferences(a);
         log_apply(a);
         message_text(a, UI_DEV_OFF);
+        native_menubar_rebuild();   /* 0129：dev 段条目即时从系统菜单栏撤下 */
         break;
     case FC_ACTION_NONE: break;
     }
@@ -5346,10 +5349,37 @@ static void menu_activate(cui_ctx *ui, const void *app, fc_action action) {
     perform_action(&state, ui, action);
 }
 
+static const fc_chrome_host g_menu_host = { &state, menu_hint_text, menu_special_recent, menu_activate };
+static bool g_native_menubar; /* 0129：macOS 系统菜单栏桥接装好后跳过窗内菜单栏 */
+
+static void native_menubar_rebuild(void) {
+#if defined(__APPLE__) && !defined(CUI_NO_APP)
+    if (g_native_menubar) fc_chrome_macos_rebuild();
+#endif
+}
+
+#if defined(__APPLE__) && !defined(CUI_NO_APP)
+/* 0129（0009 阶段1）：原生菜单命中动作走 shortcuts.pending 单通道回投帧循环，
+   不在 AppKit 回调里直接 perform_action（非帧上下文）。 */
+static void menu_queue_action(fc_action a) {
+    if (state.session.shortcuts.pending == FC_ACTION_NONE) state.session.shortcuts.pending = a;
+}
+static int menu_recent_count(void) { return state.prefs.preferences.recent_count; }
+static const char *menu_recent_get(int i) { return state.prefs.preferences.recent_folders[i]; }
+static void menu_recent_open(const char *path) { open_workspace(&state, path); }
+static void menu_recent_clear(void) {
+    state.prefs.preferences.recent_count = 0;
+    persist_preferences(&state);
+    welcome_refresh_branches(&state);
+}
+static const fc_chrome_macos_hooks g_mac_hooks = {
+    menu_queue_action, menu_recent_count, menu_recent_get, menu_recent_open, menu_recent_clear,
+};
+#endif
+
 static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
-    static const fc_chrome_host host = { &state, menu_hint_text, menu_special_recent, menu_activate };
     g_menu_hints = h;
-    fc_chrome_draw_menu_bar(ui, &host, fc_menus, FC_MENU_COUNT(fc_menus));
+    fc_chrome_draw_menu_bar(ui, &g_menu_host, fc_menus, FC_MENU_COUNT(fc_menus));
 }
 
 static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
@@ -7368,6 +7398,12 @@ static int fangcun_main(void) {
         direct_workspace = false;
         app = create_app_window(&state, &placement, true);
         if (!app) { FC_LOGE("app", "main window create failed"); fatal = 1; break; }
+#if defined(__APPLE__) && !defined(CUI_NO_APP)
+        /* 0129：主窗阶段把七菜单桥接到系统菜单栏；重建幂等，回欢迎再进主窗可重入。 */
+        if (fc_chrome_get_mode() == FC_CHROME_NATIVE_MENUBAR &&
+            fc_chrome_macos_install(fc_menus, FC_MENU_COUNT(fc_menus), &g_menu_host, &g_mac_hooks))
+            g_native_menubar = true;
+#endif
         int rc = run_workspace_phase(&state, &placement);
         if (rc != 1) { fatal = rc < 0; break; }
         /* 关闭文件夹回欢迎阶段：先藏旧窗再销毁，避免与欢迎窗之间的黑缝。 */
@@ -7522,7 +7558,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
                                                state.dlg.open[FC_DIALOG_WS_NAME_FILE] || state.dlg.open[FC_DIALOG_WS_NAME_FOLDER] ||
                                                state.dlg.open[FC_DIALOG_WS_RENAME] || state.dlg.open[FC_DIALOG_WS_DELETE]);
         if (shortcut != FC_ACTION_NONE) perform_action(&state, ui, shortcut);
-        draw_menubar(ui, &hints);
+        if (!g_native_menubar) draw_menubar(ui, &hints); /* 0129：菜单已上移系统菜单栏 */
         draw_toolbar(ui, &hints);
         draw_main_layout(ui);
         draw_status_bar(ui);

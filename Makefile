@@ -75,6 +75,7 @@ endif
 LDLIBS += -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32 -lwinhttp -lwinpthread -lcrypt32
 else ifeq ($(shell uname -s),Darwin)
 CUIFLAGS = -x objective-c -fobjc-arc
+MAC_BRIDGE = $(BUILD)/fc_chrome_macos.o
 LDFLAGS += -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework OpenGL -framework CoreFoundation
 LDLIBS += -liconv -pthread
 else ifeq ($(OS),Windows_NT)
@@ -136,6 +137,10 @@ $(BUILD)/shortcuts.o: src/shortcuts.c src/shortcuts.h $(CUI)/cui.h | $(BUILD)
 
 $(BUILD)/fc_chrome.o: src/fc_chrome.c src/fc_chrome.h src/i18n.h src/shortcuts.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/fc_chrome.c -o $@
+
+# 0129（0009 阶段1）：macOS 系统菜单栏桥接，仅本机 macOS 构建参与链接（CROSS=win 排除）。
+$(BUILD)/fc_chrome_macos.o: src/fc_chrome_macos.m src/fc_chrome.h src/i18n.h src/shortcuts.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CUIFLAGS) -I$(CUI) -c src/fc_chrome_macos.m -o $@
 
 $(BUILD)/toolchain.o: src/log.h src/toolchain.c src/toolchain.h src/toolkit.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/toolchain.c -o $@
@@ -207,7 +212,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/fc_chrome.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/fc_chrome.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o $(if $(CROSS),,$(MAC_BRIDGE))
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:

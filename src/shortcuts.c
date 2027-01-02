@@ -75,6 +75,17 @@ void fc_shortcut_attach(cui_ctx *ui, fc_shortcut_state *state) {
     }
 }
 
+bool fc_shortcut_key_for(fc_action action, int *mods, cui_key *key) {
+    for (unsigned i = 0; i < sizeof bindings / sizeof bindings[0]; i++) {
+        if (bindings[i].action == action) {
+            if (mods) *mods = bindings[i].mods;
+            if (key) *key = bindings[i].key;
+            return true;
+        }
+    }
+    return false;
+}
+
 fc_action fc_shortcut_poll(fc_shortcut_state *state, bool modal) {
     if (!state) return FC_ACTION_NONE;
     fc_action action = state->pending;
