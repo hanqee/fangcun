@@ -31,6 +31,8 @@
 | 构建与回归 | `make -j8`（macOS，clang 17） | 构建通过 | 无新告警（既有 CUI cocoa `NSEventMask` 告警不变） |
 | 涉及 CUI 帧的无头测试回归 | 26 个 include／链接 cui.c 的测试重编译运行（临时 HOME＋独立工作区参数，8 并发） | 通过 | 21 项并行一次通过；`shortcuts_test`／`workspace_tabs_test` 需链 `build/cui.o`（含本补丁）后 PASS；`cjk_editor_width_test`／`editor_wrap_test`／`paste_indent_test` 需 `-x objective-c -fobjc-arc` 编译后 PASS。首轮 5 例假红均为编译／链接分组参数不适配，非回归 |
 
+| Windows 交叉编译 | `make CROSS=win -j8`（llvm-mingw x86_64，msvcrt 直链） | 通过 | 含补丁 cui.o 重新编译链接出 `build/win/fangcun.exe`，无 error；i686 与 Win7 运行时未测 |
+
 ## 交付记录
 
 - `5bb29b9` `fix(cui): 左侧活动条按钮的工具提示改放按钮右侧`（cui.c 补丁＋新用例）
@@ -39,7 +41,7 @@
 
 ## 遗留问题与下一步
 
-- Windows／macOS 实机悬浮观感未实测（延时与动画沿用库内既有逻辑）。
+- Windows／macOS 实机悬浮观感未实测（延时与动画沿用库内既有逻辑）；Win7 运行时与 `WINARCH=i686` 交叉包未验证。
 
 ## 外部参考（如适用）
 
