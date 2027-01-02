@@ -52970,7 +52970,12 @@ static void cui__tooltip_render(cui_ctx *ui) {
     cui__spring(ui, &tt->ox, 0, 0.32f, 0.08f);
     cui__spring(ui, &tt->oy, 0, 0.32f, 0.08f);
     float t = cui__clampf(tt->t.x, 0, 1);
-    int root = cui__float_begin(ui, 0x7001718u, 0x7FFFFFF0, tt->anchor, CUI_PLACE_TOP, 6);
+    /* Fangcun patch (0131): a narrow control flush with the left edge (the tool rail)
+     * shows its tooltip to the right of the button, where the top one would clamp
+     * against the window edge and cover the title bar. */
+    cui_rect ar = cui__anchor_rect(ui, tt->anchor);
+    int place = (ar.x < 48.0f && ar.w <= 48.0f) ? CUI_PLACE_RIGHT : CUI_PLACE_TOP;
+    int root = cui__float_begin(ui, 0x7001718u, 0x7FFFFFF0, tt->anchor, place, 6);
     cui_node *n = &ui->nodes[root];
     n->bg = ui->mode == CUI_THEME_DARK ? cui_oklch(0.93f, 0, 0, 1) : cui_oklch(0.20f, 0, 0, 1);
     n->radius = CUI_CORNERS(CUI__R_ITEM(ui));
