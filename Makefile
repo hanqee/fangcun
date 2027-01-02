@@ -101,7 +101,7 @@ $(BUILD):
 $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CUIFLAGS) -c $(CUI)/cui.c -o $@
 
-$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/i18n.h src/i18n_keys.inl src/project.h src/font_support.h src/shortcuts.h src/debug_ui.h src/terminal.h src/debugger.h src/stl_render.h src/toolchain.h src/toolkit.h src/edition.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/i18n.h src/i18n_keys.inl src/project.h src/font_support.h src/shortcuts.h src/fc_chrome.h src/debug_ui.h src/terminal.h src/debugger.h src/stl_render.h src/toolchain.h src/toolkit.h src/edition.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
 $(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h src/i18n.h src/i18n_keys.inl | $(BUILD)
@@ -133,6 +133,9 @@ $(BUILD)/font_support.o: src/log.h src/font_support.c src/font_support.h src/sin
 
 $(BUILD)/shortcuts.o: src/shortcuts.c src/shortcuts.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -c src/shortcuts.c -o $@
+
+$(BUILD)/fc_chrome.o: src/fc_chrome.c src/fc_chrome.h src/i18n.h src/shortcuts.h $(CUI)/cui.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(CUI) -c src/fc_chrome.c -o $@
 
 $(BUILD)/toolchain.o: src/log.h src/toolchain.c src/toolchain.h src/toolkit.h src/process.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/toolchain.c -o $@
@@ -204,7 +207,7 @@ $(BUILD)/workspace_state.o: src/workspace_state.c src/workspace_state.h src/sing
 $(BUILD)/workspace_files.o: src/workspace_files.c src/workspace_files.h src/single_file.h src/process.h src/log.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/workspace_files.c -o $@
 
-$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
+$(BUILD)/fangcun$(if $(CROSS),.exe): $(BUILD)/main.o $(BUILD)/single_file.o $(BUILD)/process.o $(BUILD)/log.o $(BUILD)/project.o $(BUILD)/ui_settings.o $(BUILD)/i18n.o $(BUILD)/i18n_zh.o $(BUILD)/i18n_en.o $(BUILD)/font_support.o $(BUILD)/shortcuts.o $(BUILD)/fc_chrome.o $(BUILD)/toolchain.o $(BUILD)/toolkit.o $(BUILD)/mi_parse.o $(BUILD)/debugger.o $(BUILD)/stl_render.o $(BUILD)/debug_ui.o $(BUILD)/terminal.o $(LV_OBJS) $(BUILD)/edition.o $(BUILD)/sha256.o $(BUILD)/git.o $(AGENT_OBJS) $(BUILD)/workspace_state.o $(BUILD)/workspace_files.o $(BUILD)/cJSON.o $(BUILD)/cui.o
 	$(CC) $^ -o $@ $(LDFLAGS) $(LDLIBS) $(ADAM_LIBS)
 
 clean:

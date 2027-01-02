@@ -31,7 +31,11 @@ typedef enum {
     FC_ACTION_TERM,
     /* 0125：rail 下半区按页签切换底部工具窗（构建/运行/调试）；
        终端与提交记录复用 FC_ACTION_TERM／FC_ACTION_GIT_LOG。 */
-    FC_ACTION_BOTTOM_BUILD, FC_ACTION_BOTTOM_RUN, FC_ACTION_BOTTOM_DEBUG
+    FC_ACTION_BOTTOM_BUILD, FC_ACTION_BOTTOM_RUN, FC_ACTION_BOTTOM_DEBUG,
+    /* 0127：帮助菜单 dev 段菜单化——日志级别、打开日志目录、关闭开发者模式
+       自 draw_menubar 内联实现平移为动作，行为不变。 */
+    FC_ACTION_LOG_ERROR, FC_ACTION_LOG_WARN, FC_ACTION_LOG_INFO, FC_ACTION_LOG_DEBUG,
+    FC_ACTION_OPEN_LOG, FC_ACTION_DEV_DISABLE
 } fc_action;
 
 typedef struct {

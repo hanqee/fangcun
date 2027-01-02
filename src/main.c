@@ -5,6 +5,7 @@
 #include "project.h"
 #include "font_support.h"
 #include "shortcuts.h"
+#include "fc_chrome.h"
 #include "debug_ui.h"
 #include "terminal.h"
 #include "toolchain.h"
@@ -3020,6 +3021,20 @@ static void perform_action(app_state *a, cui_ctx *ui, fc_action action) {    swi
     case FC_ACTION_BOTTOM_BUILD: toggle_bottom_tab(a, 0); break;
     case FC_ACTION_BOTTOM_RUN: toggle_bottom_tab(a, 1); break;
     case FC_ACTION_BOTTOM_DEBUG: toggle_bottom_tab(a, 2); break;
+    /* 0127：帮助菜单 dev 段自 draw_menubar 内联实现平移，行为不变。 */
+    case FC_ACTION_LOG_ERROR: case FC_ACTION_LOG_WARN:
+    case FC_ACTION_LOG_INFO: case FC_ACTION_LOG_DEBUG:
+        a->prefs.preferences.log_level = action - FC_ACTION_LOG_ERROR;
+        persist_preferences(a);
+        log_apply(a);
+        break;
+    case FC_ACTION_OPEN_LOG: fc_log_open_folder(); break;
+    case FC_ACTION_DEV_DISABLE:
+        a->prefs.preferences.dev_mode = 0;
+        persist_preferences(a);
+        log_apply(a);
+        message_text(a, UI_DEV_OFF);
+        break;
     case FC_ACTION_NONE: break;
     }
 }
@@ -5062,241 +5077,279 @@ static void draw_recent_submenu(cui_ctx *ui, uint64_t frame, fc_recent_submenu_s
     else if (!sub->left_frame) sub->left_frame = frame;
 }
 
-static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
-        cui_menu_bar(ui, "menubar") {
-            cui_menu_bar_menu(ui, T(&state, UI_FILE)) {
-                /* 0106：父菜单收起（点条目/Esc/点空白）后，子菜单浮层随之一并关闭；
-                   菜单体在动画尾帧仍会重建，故以浮层槽的可见态回写内部展开态，
-                   否则下次展开文件菜单会不经悬停直接弹出。 */
-                fc_recent_submenu_state *sub = cui_state(
-                    ui, cui_make_id(ui, FC_RECENT_SUBMENU_ID), sizeof *sub);
-                cui_push_id(ui, FC_RECENT_SUBMENU_ID);
-                bool body_live = cui_popover_is_open(ui, "body");
-                cui_pop_id(ui);
-                if (sub->open && !body_live) { sub->open = false; sub->hold = 0; sub->left_frame = 0; }
-                if (cui_menu_item(ui, T(&state, UI_NEW), .shortcut = h->hint_new)) perform_action(&state, ui, FC_ACTION_NEW_C);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_OPEN_FILE), .shortcut = h->hint_open)) perform_action(&state, ui, FC_ACTION_OPEN_FILE);
-                if (cui_menu_item(ui, T(&state, UI_OPEN_FOLDER), .shortcut = h->hint_open_folder)) perform_action(&state, ui, FC_ACTION_OPEN_FOLDER);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_SAVE), .shortcut = h->hint_save)) perform_action(&state, ui, FC_ACTION_SAVE);
-                if (cui_menu_item(ui, T(&state, UI_SAVE_ALL_MENU)))
-                    perform_action(&state, ui, FC_ACTION_SAVE_ALL);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_RELOAD_FROM_DISK),
-                                  .disabled = !current(&state) ||
-                                              !current(&state)->doc.has_path))
-                    perform_action(&state, ui, FC_ACTION_RELOAD);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_TAB), .shortcut = h->hint_close)) perform_action(&state, ui, FC_ACTION_CLOSE_TAB);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_ALL_MENU))) perform_action(&state, ui, FC_ACTION_CLOSE_ALL);
-                if (cui_menu_item(ui, T(&state, UI_CLOSE_FOLDER),
-                                  .disabled = !state.session.workspace[0])) perform_action(&state, ui, FC_ACTION_CLOSE_FOLDER);
-                cui_menu_separator(ui);
-                /* 0083 S3：最近项目直开工作区（open_workspace 单入口）；
-                   0106：改为悬停展开的子菜单，避免条目把"退出"挤出菜单可视区。 */
-                uint64_t now = cui_frame_count(ui);
-                /* 0114：子层打开期间键事件定向——Enter 先 take 挡住父层触发行
-                   （否则走 menu_item 选中路径把整个菜单关掉），到子层块内再 post
-                   回放给高亮条目；Esc/Left 收子层而父菜单保持打开。 */
-                bool body_open = sub->open && body_live;
-                bool took_enter = false;
-                if (body_open) {
-                    if (cui_key_pressed(ui, CUI_KEY_ESCAPE) ||
-                        cui_key_pressed(ui, CUI_KEY_LEFT)) {
-                        cui_key_take(ui, CUI_KEY_ESCAPE);
-                        cui_key_take(ui, CUI_KEY_LEFT);
-                        /* 关 "body" 槽须进 FC_RECENT_SUBMENU_ID 作用域，
-                           裸用 FC_RECENT_SUBMENU_ID 字符串会解析成另一个槽。 */
-                        cui_push_id(ui, FC_RECENT_SUBMENU_ID);
-                        cui_popover_close(ui, "body");
-                        cui_pop_id(ui);
-                        sub->open = false; sub->hold = 0; sub->left_frame = 0;
-                    } else if (cui_key_pressed(ui, CUI_KEY_ENTER)) {
-                        cui_key_take(ui, CUI_KEY_ENTER);
-                        took_enter = true;
-                    }
-                }
-                bool on_trigger = cui_menu_item(ui, T(&state, UI_RECENT_PROJECTS)) ||
-                                  cui_last_hovered(ui) ||
-                                  cui_kbd_highlighted(ui, T(&state, UI_RECENT_PROJECTS));
-                bool kbd_opened = false;
-                if (on_trigger) {
-                    sub->hold++;
-                    if (sub->hold >= 2 && !sub->open) {
-                        sub->open = true;
-                        /* 0114：键盘通道打开的子层要在 open 之后补 prime——
-                           popup_set 开层时会把 nav 重置为无高亮非键盘态，
-                           不 prime 则子层条目既不亮也吃不到 Enter/方向键。 */
-                        kbd_opened = cui_kbd_highlighted(ui, T(&state, UI_RECENT_PROJECTS));
-                    }
-                } else {
-                    sub->hold = 0;
-                    /* 指针已离开触发行：子菜单只靠浮层内的悬停续命，收起后不再自动弹回。 */
-                    if (sub->open && sub->left_frame && now - sub->left_frame >= 2) sub->open = false;
-                }
-                if (sub->open) {
-                    cui_push_id(ui, FC_RECENT_SUBMENU_ID);
-                    cui_popover_open(ui, "body");   /* 先建浮层槽，begin 才会绘制 */
-                    if (kbd_opened) cui_popover_key_prime(ui, "body");
-                    if (cui_popover_begin(ui, "body",
-                                          &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START,
-                                                              .width = 320, .pad = 6, .gap = 2,
-                                                              .menu = true })) {
-                        if (took_enter) cui_key_post(ui, CUI_KEY_ENTER);
-                        draw_recent_submenu(ui, now, sub, on_trigger);
-                        cui_popover_end(ui);
-                    }
-                    cui_pop_id(ui);
-                }
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_EXIT)))
-                    perform_action(&state, ui, FC_ACTION_EXIT);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_EDIT_MENU)) {
-                /* 0083 S3：编辑菜单。命令经 perform_action 挂起、draw_editor
-                   回投，与右键菜单同路径；文案同走主修饰键分支。 */
-                bool has_tab = current(&state) != NULL;
-                const char *prim = CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd" : "Ctrl";
-                char hint[16];
-                snprintf(hint, sizeof hint, "%s Z", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_UNDO), .shortcut = hint,
-                                  .disabled = !has_tab || !state.ui.editor_can_undo))
-                    perform_action(&state, ui, FC_ACTION_EDIT_UNDO);
-                snprintf(hint, sizeof hint, "%s ⇧Z", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_REDO), .shortcut = hint,
-                                  .disabled = !has_tab || !state.ui.editor_can_redo))
-                    perform_action(&state, ui, FC_ACTION_EDIT_REDO);
-                cui_menu_separator(ui);
-                snprintf(hint, sizeof hint, "%s X", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_CUT), .shortcut = hint, .disabled = !has_tab))
-                    perform_action(&state, ui, FC_ACTION_EDIT_CUT);
-                snprintf(hint, sizeof hint, "%s C", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_COPY), .shortcut = hint, .disabled = !has_tab))
-                    perform_action(&state, ui, FC_ACTION_EDIT_COPY);
-                snprintf(hint, sizeof hint, "%s V", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_PASTE), .shortcut = hint, .disabled = !has_tab))
-                    perform_action(&state, ui, FC_ACTION_EDIT_PASTE);
-                snprintf(hint, sizeof hint, "%s Shift V", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_PASTE_PLAIN), .shortcut = hint, .disabled = !has_tab))
-                    perform_action(&state, ui, FC_ACTION_EDIT_PASTE_PLAIN);
-                snprintf(hint, sizeof hint, "%s A", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_SELECT_ALL), .shortcut = hint, .disabled = !has_tab))
-                    perform_action(&state, ui, FC_ACTION_EDIT_SELECT_ALL);
-                cui_menu_separator(ui);
-                snprintf(hint, sizeof hint, "%s F", prim);
-                if (cui_menu_item(ui, T(&state, UI_CTX_FIND), .shortcut = hint, .disabled = !has_tab))
-                    perform_action(&state, ui, FC_ACTION_EDIT_FIND);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_VIEW)) {
-                if (cui_menu_item(ui, T(&state, state.ui.project_panel_visible ?
-                                             UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL)))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
-                cui_menu_separator(ui);
-                /* 0083 S3：标签切换自删除的"窗口"菜单移入，文案走主修饰键分支。 */
-                if (cui_menu_item(ui, T(&state, UI_NEXT_TAB), .shortcut = h->hint_tab_next)) perform_action(&state, ui, FC_ACTION_TAB_NEXT);
-                if (cui_menu_item(ui, T(&state, UI_PREV_TAB), .shortcut = h->hint_tab_prev)) perform_action(&state, ui, FC_ACTION_TAB_PREV);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_IN), .shortcut = h->hint_zoom_in,
-                                 .disabled = state.ui.text_zoom_step >= 11))
-                    perform_action(&state, ui, FC_ACTION_ZOOM_IN);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_OUT), .shortcut = h->hint_zoom_out,
-                                 .disabled = state.ui.text_zoom_step <= -3))
-                    perform_action(&state, ui, FC_ACTION_ZOOM_OUT);
-                if (cui_menu_item(ui, T(&state, UI_ZOOM_RESET), .shortcut = h->hint_zoom_reset))
-                    perform_action(&state, ui, FC_ACTION_ZOOM_RESET);
-                cui_menu_separator(ui);
-                /* OpenIDEA: soft wrap toggles here without persisting the choice */
-                if (cui_menu_item(ui, T(&state, UI_SOFT_WRAP_LABEL), .checked = wrap_active(&state) != 0))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_SOFT_WRAP);
-                editor_tab *menu_tab = current(&state);
-                if (menu_tab && menu_tab->doc.language == FC_MD &&
-                    cui_menu_item(ui, T(&state, UI_MD_PREVIEW),
-                                  .checked = menu_tab->md_preview))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_MD_PREVIEW);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_RUN_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_COMPILE), .shortcut = "F9",
-                                  .disabled = !state.session.project_mode && !current(&state)))
-                    perform_action(&state, ui, FC_ACTION_COMPILE);
-                if (cui_menu_item(ui, T(&state, state.session.project_mode ? UI_BUILD_PROJECT : UI_BUILD_RUN),
-                                  .shortcut = "F5")) perform_action(&state, ui, FC_ACTION_BUILD_RUN);
-                cui_menu_separator(ui);
-                /* 0103 第三批：调试命令。启动需产物与 gdb，运行期命令由 debug_ui 判活。 */
-                if (cui_menu_item(ui, T(&state, UI_DEBUG_START)))
-                    perform_action(&state, ui, FC_ACTION_DEBUG_START);
-                if (cui_menu_item(ui, T(&state, UI_DEBUG_CONTINUE), .shortcut = "F8",
-                                  .disabled = !fc_dbgui_alive()))
-                    perform_action(&state, ui, FC_ACTION_DEBUG_CONTINUE);
-                if (cui_menu_item(ui, T(&state, UI_DEBUG_STEP_OVER), .shortcut = "F10",
-                                  .disabled = !fc_dbgui_alive()))
-                    perform_action(&state, ui, FC_ACTION_DEBUG_STEP_OVER);
-                if (cui_menu_item(ui, T(&state, UI_DEBUG_STEP_INTO), .shortcut = "F11",
-                                  .disabled = !fc_dbgui_alive()))
-                    perform_action(&state, ui, FC_ACTION_DEBUG_STEP_INTO);
-                if (cui_menu_item(ui, T(&state, UI_DEBUG_STOP_SESS), .shortcut = "Shift+F5",
-                                  .disabled = !fc_dbgui_alive()))
-                    perform_action(&state, ui, FC_ACTION_DEBUG_STOP);
-                cui_menu_separator(ui);
-                /* 0083 S3：显示/隐藏输出合并为单切换项。 */
-                if (cui_menu_item(ui, T(&state, state.ui.bottom_visible ?
-                                             UI_HIDE_OUTPUT : UI_SHOW_OUTPUT),
-                                  .shortcut = h->hint_output,
-                                  .checked = state.ui.bottom_visible))
-                    perform_action(&state, ui, FC_ACTION_TOGGLE_OUTPUT);
-                cui_menu_separator(ui);
-                /* 0123：内嵌终端。勾选态即标签可见态。 */
-                if (cui_menu_item(ui, T(&state, UI_TERM_TAB), .shortcut = "Alt+T",
-                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 3))
-                    perform_action(&state, ui, FC_ACTION_TERM);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_GIT_MENU)) {
-                /* 0083 S3：Git 项自"工具"菜单平移为顶层，禁用条件不变。 */
-                if (cui_menu_item(ui, T(&state, UI_GIT_PANEL), .disabled = !state.git.git_state.is_repo))
-                    perform_action(&state, ui, FC_ACTION_GIT_PANEL);
-                if (cui_menu_item(ui, T(&state, UI_GIT_LOG_PANEL), .disabled = !state.git.git_state.is_repo,
-                                  .checked = state.ui.bottom_visible && state.ui.bottom_tab == 4))
-                    perform_action(&state, ui, FC_ACTION_GIT_LOG);
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, T(&state, UI_GIT_INIT_REPO), .disabled = state.git.git_state.is_repo))
-                    perform_action(&state, ui, FC_ACTION_GIT_INIT);
-                if (cui_menu_item(ui, T(&state, UI_GIT_STAGE_ALL), .disabled = !state.git.git_state.is_repo || !state.git.git_state.file_count))
-                    perform_action(&state, ui, FC_ACTION_GIT_STAGE_ALL);
-                if (cui_menu_item(ui, T(&state, UI_GIT_PUSH),
-                                 .disabled = !state.git.git_state.is_repo || state.dlg.git_op_job))
-                    perform_action(&state, ui, FC_ACTION_GIT_PUSH);
-                if (cui_menu_item(ui, T(&state, UI_GIT_PULL),
-                                 .disabled = !state.git.git_state.is_repo || state.dlg.git_op_job))
-                    perform_action(&state, ui, FC_ACTION_GIT_PULL);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_TOOLS_MENU)) {
-                if (cui_menu_item(ui, T(&state, UI_OPTIONS))) perform_action(&state, ui, FC_ACTION_OPTIONS);
-            }
-            cui_menu_bar_menu(ui, T(&state, UI_HELP)) {
-                if (cui_menu_item(ui, T(&state, UI_ABOUT)))
-                    perform_action(&state, ui, FC_ACTION_ABOUT);
-                if (state.prefs.preferences.dev_mode) {
-                    cui_menu_separator(ui);
-                    cui_menu_item(ui, T(&state, UI_LOG_LEVEL), .disabled = true);
-                    static const ui_text_key level_keys[4] = {
-                        UI_LEVEL_ERROR, UI_LEVEL_WARN, UI_LEVEL_INFO, UI_LEVEL_DEBUG };
-                    for (int i = 0; i < 4; i++)
-                        if (cui_menu_item(ui, T(&state, level_keys[i]),
-                                          .checked = state.prefs.preferences.log_level == i)) {
-                            state.prefs.preferences.log_level = i;
-                            persist_preferences(&state);
-                            log_apply(&state);
-                        }
-                    if (cui_menu_item(ui, T(&state, UI_OPEN_LOG_FOLDER))) fc_log_open_folder();
-                    if (cui_menu_item(ui, T(&state, UI_DEV_DISABLE))) {
-                        state.prefs.preferences.dev_mode = 0;
-                        persist_preferences(&state);
-                        log_apply(&state);
-                        message_text(&state, UI_DEV_OFF);
-                    }
-                }
-            }
+/* 0127（0009 阶段0）：菜单内容声明表。渲染走 fc_chrome_draw_menu_bar 通用循环；
+   谓词入参 const void*（宿主转回 app_state*），每帧求值，立即模式语义不变。
+   文案仍经 T()/fc_text 活动语言取键表。 */
+static bool menu_p_no_tab(const void *a) { return !current((app_state *)a); }
+static bool menu_p_reload_off(const void *a) {
+    editor_tab *t = current((app_state *)a);
+    return !t || !t->doc.has_path;
+}
+static bool menu_p_no_workspace(const void *a) {
+    return !((const app_state *)a)->session.workspace[0];
+}
+static bool menu_p_no_undo(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return !current((app_state *)a) || !s->ui.editor_can_undo;
+}
+static bool menu_p_no_redo(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return !current((app_state *)a) || !s->ui.editor_can_redo;
+}
+static bool menu_p_project_mode(const void *a) {
+    return ((const app_state *)a)->session.project_mode;
+}
+static bool menu_p_compile_off(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return !s->session.project_mode && !current((app_state *)a);
+}
+static bool menu_p_not_debugging(const void *a) { (void)a; return !fc_dbgui_alive(); }
+static bool menu_p_zoom_max(const void *a) { return ((const app_state *)a)->ui.text_zoom_step >= 11; }
+static bool menu_p_zoom_min(const void *a) { return ((const app_state *)a)->ui.text_zoom_step <= -3; }
+static bool menu_p_wrap_on(const void *a) { return wrap_active((app_state *)a) != 0; }
+static bool menu_p_panel_visible(const void *a) {
+    return ((const app_state *)a)->ui.project_panel_visible;
+}
+static bool menu_p_tab_md(const void *a) {
+    editor_tab *t = current((app_state *)a);
+    return t && t->doc.language == FC_MD;
+}
+static bool menu_p_md_on(const void *a) {
+    editor_tab *t = current((app_state *)a);
+    return t && t->md_preview;
+}
+static bool menu_p_output(const void *a) { return ((const app_state *)a)->ui.bottom_visible; }
+static bool menu_p_term_on(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return s->ui.bottom_visible && s->ui.bottom_tab == 3;
+}
+static bool menu_p_git_log_on(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return s->ui.bottom_visible && s->ui.bottom_tab == 4;
+}
+static bool menu_p_repo(const void *a) { return ((const app_state *)a)->git.git_state.is_repo; }
+static bool menu_p_not_repo(const void *a) { return !menu_p_repo(a); }
+static bool menu_p_stage_off(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return !s->git.git_state.is_repo || !s->git.git_state.file_count;
+}
+static bool menu_p_sync_off(const void *a) {
+    const app_state *s = (const app_state *)a;
+    return !s->git.git_state.is_repo || s->dlg.git_op_job;
+}
+static bool menu_p_dev(const void *a) { return ((const app_state *)a)->prefs.preferences.dev_mode; }
+static bool menu_p_always(const void *a) { (void)a; return true; }
+static bool menu_p_level(const void *a, int want) {
+    return ((const app_state *)a)->prefs.preferences.log_level == want;
+}
+static bool menu_p_level_0(const void *a) { return menu_p_level(a, 0); }
+static bool menu_p_level_1(const void *a) { return menu_p_level(a, 1); }
+static bool menu_p_level_2(const void *a) { return menu_p_level(a, 2); }
+static bool menu_p_level_3(const void *a) { return menu_p_level(a, 3); }
+
+static const fc_menu_item_def menu_items_file[] = {
+    { .label_key = UI_NEW, .action = FC_ACTION_NEW_C, .hint_slot = FC_HINT_NEW },
+    { .label_key = UI_OPEN_FILE, .action = FC_ACTION_OPEN_FILE, .hint_slot = FC_HINT_OPEN,
+      .separator_before = true },
+    { .label_key = UI_OPEN_FOLDER, .action = FC_ACTION_OPEN_FOLDER, .hint_slot = FC_HINT_OPEN_FOLDER },
+    { .label_key = UI_SAVE, .action = FC_ACTION_SAVE, .hint_slot = FC_HINT_SAVE,
+      .separator_before = true },
+    { .label_key = UI_SAVE_ALL_MENU, .action = FC_ACTION_SAVE_ALL },
+    { .label_key = UI_RELOAD_FROM_DISK, .action = FC_ACTION_RELOAD, .disabled = menu_p_reload_off,
+      .separator_before = true },
+    { .label_key = UI_CLOSE_TAB, .action = FC_ACTION_CLOSE_TAB, .hint_slot = FC_HINT_CLOSE,
+      .separator_before = true },
+    { .label_key = UI_CLOSE_ALL_MENU, .action = FC_ACTION_CLOSE_ALL },
+    { .label_key = UI_CLOSE_FOLDER, .action = FC_ACTION_CLOSE_FOLDER, .disabled = menu_p_no_workspace },
+    /* 0083 S3：最近项目直开工作区（open_workspace 单入口）；0106：悬停展开子菜单，
+       避免条目把"退出"挤出菜单可视区。特殊项，渲染见 menu_special_recent。 */
+    { .label_key = UI_RECENT_PROJECTS, .kind = FC_MENU_SPECIAL, .separator_before = true },
+    { .label_key = UI_EXIT, .action = FC_ACTION_EXIT, .separator_before = true },
+};
+static const fc_menu_item_def menu_items_edit[] = {
+    { .label_key = UI_CTX_UNDO, .action = FC_ACTION_EDIT_UNDO, .mod_hint = "Z", .disabled = menu_p_no_undo },
+    { .label_key = UI_CTX_REDO, .action = FC_ACTION_EDIT_REDO, .mod_hint = "\xE2\x87\xA7Z", .disabled = menu_p_no_redo },
+    { .label_key = UI_CTX_CUT, .action = FC_ACTION_EDIT_CUT, .mod_hint = "X", .disabled = menu_p_no_tab,
+      .separator_before = true },
+    { .label_key = UI_CTX_COPY, .action = FC_ACTION_EDIT_COPY, .mod_hint = "C", .disabled = menu_p_no_tab },
+    { .label_key = UI_CTX_PASTE, .action = FC_ACTION_EDIT_PASTE, .mod_hint = "V", .disabled = menu_p_no_tab },
+    { .label_key = UI_CTX_PASTE_PLAIN, .action = FC_ACTION_EDIT_PASTE_PLAIN, .mod_hint = "Shift V",
+      .disabled = menu_p_no_tab },
+    { .label_key = UI_CTX_SELECT_ALL, .action = FC_ACTION_EDIT_SELECT_ALL, .mod_hint = "A",
+      .disabled = menu_p_no_tab },
+    { .label_key = UI_CTX_FIND, .action = FC_ACTION_EDIT_FIND, .mod_hint = "F", .disabled = menu_p_no_tab,
+      .separator_before = true },
+};
+static const fc_menu_item_def menu_items_view[] = {
+    { .label_key = UI_SHOW_PROJECT_PANEL, .label_key_alt = UI_HIDE_PROJECT_PANEL,
+      .alt_pred = menu_p_panel_visible, .action = FC_ACTION_TOGGLE_PROJECT_PANEL },
+    { .label_key = UI_NEXT_TAB, .action = FC_ACTION_TAB_NEXT, .hint_slot = FC_HINT_TAB_NEXT,
+      .separator_before = true },
+    { .label_key = UI_PREV_TAB, .action = FC_ACTION_TAB_PREV, .hint_slot = FC_HINT_TAB_PREV },
+    { .label_key = UI_ZOOM_IN, .action = FC_ACTION_ZOOM_IN, .hint_slot = FC_HINT_ZOOM_IN,
+      .disabled = menu_p_zoom_max, .separator_before = true },
+    { .label_key = UI_ZOOM_OUT, .action = FC_ACTION_ZOOM_OUT, .hint_slot = FC_HINT_ZOOM_OUT,
+      .disabled = menu_p_zoom_min },
+    { .label_key = UI_ZOOM_RESET, .action = FC_ACTION_ZOOM_RESET, .hint_slot = FC_HINT_ZOOM_RESET },
+    { .label_key = UI_SOFT_WRAP_LABEL, .action = FC_ACTION_TOGGLE_SOFT_WRAP, .checked = menu_p_wrap_on,
+      .separator_before = true },
+    { .label_key = UI_MD_PREVIEW, .action = FC_ACTION_TOGGLE_MD_PREVIEW, .checked = menu_p_md_on,
+      .visible = menu_p_tab_md },
+};
+static const fc_menu_item_def menu_items_run[] = {
+    { .label_key = UI_COMPILE, .action = FC_ACTION_COMPILE, .shortcut = "F9", .disabled = menu_p_compile_off },
+    { .label_key = UI_BUILD_RUN, .label_key_alt = UI_BUILD_PROJECT, .alt_pred = menu_p_project_mode,
+      .action = FC_ACTION_BUILD_RUN, .shortcut = "F5" },
+    { .label_key = UI_DEBUG_START, .action = FC_ACTION_DEBUG_START, .separator_before = true },
+    { .label_key = UI_DEBUG_CONTINUE, .action = FC_ACTION_DEBUG_CONTINUE, .shortcut = "F8",
+      .disabled = menu_p_not_debugging },
+    { .label_key = UI_DEBUG_STEP_OVER, .action = FC_ACTION_DEBUG_STEP_OVER, .shortcut = "F10",
+      .disabled = menu_p_not_debugging },
+    { .label_key = UI_DEBUG_STEP_INTO, .action = FC_ACTION_DEBUG_STEP_INTO, .shortcut = "F11",
+      .disabled = menu_p_not_debugging },
+    { .label_key = UI_DEBUG_STOP_SESS, .action = FC_ACTION_DEBUG_STOP, .shortcut = "Shift+F5",
+      .disabled = menu_p_not_debugging },
+    { .label_key = UI_SHOW_OUTPUT, .label_key_alt = UI_HIDE_OUTPUT, .alt_pred = menu_p_output,
+      .checked = menu_p_output, .action = FC_ACTION_TOGGLE_OUTPUT, .hint_slot = FC_HINT_OUTPUT,
+      .separator_before = true },
+    /* 0123：内嵌终端。勾选态即标签可见态。 */
+    { .label_key = UI_TERM_TAB, .action = FC_ACTION_TERM, .shortcut = "Alt+T", .checked = menu_p_term_on,
+      .separator_before = true },
+};
+static const fc_menu_item_def menu_items_git[] = {
+    { .label_key = UI_GIT_PANEL, .action = FC_ACTION_GIT_PANEL, .disabled = menu_p_not_repo },
+    { .label_key = UI_GIT_LOG_PANEL, .action = FC_ACTION_GIT_LOG, .disabled = menu_p_not_repo,
+      .checked = menu_p_git_log_on },
+    { .label_key = UI_GIT_INIT_REPO, .action = FC_ACTION_GIT_INIT, .disabled = menu_p_repo,
+      .separator_before = true },
+    { .label_key = UI_GIT_STAGE_ALL, .action = FC_ACTION_GIT_STAGE_ALL, .disabled = menu_p_stage_off },
+    { .label_key = UI_GIT_PUSH, .action = FC_ACTION_GIT_PUSH, .disabled = menu_p_sync_off },
+    { .label_key = UI_GIT_PULL, .action = FC_ACTION_GIT_PULL, .disabled = menu_p_sync_off },
+};
+static const fc_menu_item_def menu_items_tools[] = {
+    { .label_key = UI_OPTIONS, .action = FC_ACTION_OPTIONS },
+};
+static const fc_menu_item_def menu_items_help[] = {
+    { .label_key = UI_ABOUT, .action = FC_ACTION_ABOUT },
+    { .label_key = UI_LOG_LEVEL, .disabled = menu_p_always, .visible = menu_p_dev,
+      .separator_before = true },
+    { .label_key = UI_LEVEL_ERROR, .action = FC_ACTION_LOG_ERROR, .checked = menu_p_level_0,
+      .visible = menu_p_dev },
+    { .label_key = UI_LEVEL_WARN, .action = FC_ACTION_LOG_WARN, .checked = menu_p_level_1,
+      .visible = menu_p_dev },
+    { .label_key = UI_LEVEL_INFO, .action = FC_ACTION_LOG_INFO, .checked = menu_p_level_2,
+      .visible = menu_p_dev },
+    { .label_key = UI_LEVEL_DEBUG, .action = FC_ACTION_LOG_DEBUG, .checked = menu_p_level_3,
+      .visible = menu_p_dev },
+    { .label_key = UI_OPEN_LOG_FOLDER, .action = FC_ACTION_OPEN_LOG, .visible = menu_p_dev },
+    { .label_key = UI_DEV_DISABLE, .action = FC_ACTION_DEV_DISABLE, .visible = menu_p_dev },
+};
+#define FC_MENU_COUNT(arr) (int)(sizeof arr / sizeof arr[0])
+static const fc_menu_def fc_menus[] = {
+    { UI_FILE, menu_items_file, FC_MENU_COUNT(menu_items_file) },
+    { UI_EDIT_MENU, menu_items_edit, FC_MENU_COUNT(menu_items_edit) },
+    { UI_VIEW, menu_items_view, FC_MENU_COUNT(menu_items_view) },
+    { UI_RUN_MENU, menu_items_run, FC_MENU_COUNT(menu_items_run) },
+    { UI_GIT_MENU, menu_items_git, FC_MENU_COUNT(menu_items_git) },
+    { UI_TOOLS_MENU, menu_items_tools, FC_MENU_COUNT(menu_items_tools) },
+    { UI_HELP, menu_items_help, FC_MENU_COUNT(menu_items_help) },
+};
+
+/* 0106：文件菜单"最近打开"子菜单（special 项）。CUI 无原生子菜单，浮层套浮层：
+   子浮层锚定父菜单体内的触发行，故只在父菜单打开时构建。
+   0114：子层打开期间键事件定向——Enter 先 take 挡住父层触发行（否则走 menu_item
+   选中路径把整个菜单关掉），到子层块内再 post 回放给高亮条目；Esc/Left 收子层
+   而父菜单保持打开。0106 尾帧回写：菜单体在动画尾帧仍会重建，以浮层槽的可见态
+   回写内部展开态，否则下次展开文件菜单会不经悬停直接弹出。 */
+static void menu_special_recent(cui_ctx *ui, const void *app, const fc_menu_item_def *item) {
+    (void)app; (void)item;
+    fc_recent_submenu_state *sub = cui_state(
+        ui, cui_make_id(ui, FC_RECENT_SUBMENU_ID), sizeof *sub);
+    cui_push_id(ui, FC_RECENT_SUBMENU_ID);
+    bool body_live = cui_popover_is_open(ui, "body");
+    cui_pop_id(ui);
+    if (sub->open && !body_live) { sub->open = false; sub->hold = 0; sub->left_frame = 0; }
+    uint64_t now = cui_frame_count(ui);
+    bool body_open = sub->open && body_live;
+    bool took_enter = false;
+    if (body_open) {
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE) || cui_key_pressed(ui, CUI_KEY_LEFT)) {
+            cui_key_take(ui, CUI_KEY_ESCAPE);
+            cui_key_take(ui, CUI_KEY_LEFT);
+            /* 关 "body" 槽须进 FC_RECENT_SUBMENU_ID 作用域，
+               裸用 FC_RECENT_SUBMENU_ID 字符串会解析成另一个槽。 */
+            cui_push_id(ui, FC_RECENT_SUBMENU_ID);
+            cui_popover_close(ui, "body");
+            cui_pop_id(ui);
+            sub->open = false; sub->hold = 0; sub->left_frame = 0;
+        } else if (cui_key_pressed(ui, CUI_KEY_ENTER)) {
+            cui_key_take(ui, CUI_KEY_ENTER);
+            took_enter = true;
         }
+    }
+    bool on_trigger = cui_menu_item(ui, T(&state, UI_RECENT_PROJECTS)) ||
+                      cui_last_hovered(ui) ||
+                      cui_kbd_highlighted(ui, T(&state, UI_RECENT_PROJECTS));
+    bool kbd_opened = false;
+    if (on_trigger) {
+        sub->hold++;
+        if (sub->hold >= 2 && !sub->open) {
+            sub->open = true;
+            /* 0114：键盘通道打开的子层要在 open 之后补 prime——
+               popup_set 开层时会把 nav 重置为无高亮非键盘态，
+               不 prime 则子层条目既不亮也吃不到 Enter/方向键。 */
+            kbd_opened = cui_kbd_highlighted(ui, T(&state, UI_RECENT_PROJECTS));
+        }
+    } else {
+        sub->hold = 0;
+        /* 指针已离开触发行：子菜单只靠浮层内的悬停续命，收起后不再自动弹回。 */
+        if (sub->open && sub->left_frame && now - sub->left_frame >= 2) sub->open = false;
+    }
+    if (sub->open) {
+        cui_push_id(ui, FC_RECENT_SUBMENU_ID);
+        cui_popover_open(ui, "body");   /* 先建浮层槽，begin 才会绘制 */
+        if (kbd_opened) cui_popover_key_prime(ui, "body");
+        if (cui_popover_begin(ui, "body",
+                              &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START,
+                                                  .width = 320, .pad = 6, .gap = 2,
+                                                  .menu = true })) {
+            if (took_enter) cui_key_post(ui, CUI_KEY_ENTER);
+            draw_recent_submenu(ui, now, sub, on_trigger);
+            cui_popover_end(ui);
+        }
+        cui_pop_id(ui);
+    }
+}
+
+static const fc_action_hints *g_menu_hints; /* 帧内有效：draw_menubar 每帧先写入 */
+static const char *menu_hint_text(const void *app, int slot) {
+    (void)app;
+    const fc_action_hints *h = g_menu_hints;
+    if (!h) return "";
+    switch (slot) {
+    case FC_HINT_NEW: return h->hint_new;
+    case FC_HINT_OPEN: return h->hint_open;
+    case FC_HINT_OPEN_FOLDER: return h->hint_open_folder;
+    case FC_HINT_SAVE: return h->hint_save;
+    case FC_HINT_CLOSE: return h->hint_close;
+    case FC_HINT_OUTPUT: return h->hint_output;
+    case FC_HINT_ZOOM_IN: return h->hint_zoom_in;
+    case FC_HINT_ZOOM_OUT: return h->hint_zoom_out;
+    case FC_HINT_ZOOM_RESET: return h->hint_zoom_reset;
+    case FC_HINT_TAB_NEXT: return h->hint_tab_next;
+    case FC_HINT_TAB_PREV: return h->hint_tab_prev;
+    default: return "";
+    }
+}
+static void menu_activate(cui_ctx *ui, const void *app, fc_action action) {
+    (void)app;
+    perform_action(&state, ui, action);
+}
+
+static void draw_menubar(cui_ctx *ui, const fc_action_hints *h) {
+    static const fc_chrome_host host = { &state, menu_hint_text, menu_special_recent, menu_activate };
+    g_menu_hints = h;
+    fc_chrome_draw_menu_bar(ui, &host, fc_menus, FC_MENU_COUNT(fc_menus));
 }
 
 static void draw_toolbar(cui_ctx *ui, const fc_action_hints *h) {
