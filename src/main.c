@@ -5435,7 +5435,7 @@ static bool fc_tray_panel_button(cui_ctx *ui, int side, const char *tip, bool on
     bool clicked = cui_icon_button(ui, "", .size = CUI_SIZE_SM, .width = CUI_PX(30),
                                    .tooltip = tip, .selected = on);
     cui_rect r = cui_last_rect(ui);
-    cui_color col = on ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY;
+    cui_color col = on ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_MUTED;
     cui_rect box = { r.x + (r.w - 16.0f) / 2.0f, r.y + (r.h - 13.0f) / 2.0f, 16.0f, 13.0f };
     cui_draw_rect_border(ui, box, CUI_CORNERS(2.0f), CUI_TRANSPARENT, col, 1.4f);
     cui_rect strip;
@@ -7622,9 +7622,12 @@ static void draw_frame(cui_ctx *ui, void *user) {
                     .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
                 draw_toolbar(ui, &hints);
                 cui_row(ui, .id = "fc-mac-tray", .gap = 4, .align = CUI_ALIGN_CENTER) {
-                    /* 0130：← → 为导航历史占位，应用尚无回退/前进动作，先绘制不接线。 */
-                    cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .size = CUI_SIZE_SM, .width = CUI_PX(30));
-                    cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .size = CUI_SIZE_SM, .width = CUI_PX(30));
+                    /* 0130：← → 为导航历史占位，应用尚无回退/前进动作，先绘制不接线；
+                       五枚占位/面板钮用 TEXT_MUTED 浅一档，与齿轮默认色区分。 */
+                    cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                                    .color = CUI_COLOR_TEXT_MUTED);
+                    cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .size = CUI_SIZE_SM, .width = CUI_PX(30),
+                                    .color = CUI_COLOR_TEXT_MUTED);
                     bool pl_on = state.ui.project_panel_visible;
                     if (fc_tray_panel_button(ui, 0, T(&state, pl_on ? UI_HIDE_PROJECT_PANEL : UI_SHOW_PROJECT_PANEL), pl_on))
                         perform_action(&state, ui, FC_ACTION_TOGGLE_PROJECT_PANEL);
