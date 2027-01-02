@@ -237,13 +237,12 @@ void fc_chrome_macos_rebuild(void) {
 void fc_chrome_macos_draw_title_bar(cui_ctx *ui, void *app_v, const char *title) {
     (void)app_v;
     float H = 32.0f;
-    cui_draw_rect(ui, (cui_rect){ 0, 0, cui_viewport_size(ui).x, H },
-                  (cui_corners){ 0, 0, 0, 0 }, CUI_COLOR_SURFACE);
-    if (title && title[0]) {
-        cui_row(ui, .id = "fc-caption", .width = CUI_FILL, .height = CUI_PX(H),
-                .pad_left = 80) {   /* 红绿灯占左端约 70px，标题让位 */
+    /* 流式首元素：cui_row 高度 32 推进流光标，下方 draw_toolbar 从 y=32 开始。
+       .bg 给标题条底色（深色主题下 SURFACE 色），不干扰流式布局。 */
+    cui_row(ui, .id = "fc-caption", .width = CUI_FILL, .height = CUI_PX(H),
+            .pad_left = 80, .bg = CUI_COLOR_SURFACE) {   /* 红绿灯占左端约 70px，标题让位 */
+        if (title && title[0])
             cui_text_ex(ui, title, &(cui_text_opts){ .color = CUI_COLOR_TEXT_SECONDARY,
                                                       .size = 13.0f, .nowrap = true });
-        }
     }
 }
