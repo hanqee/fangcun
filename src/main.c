@@ -7554,8 +7554,10 @@ static void draw_welcome_frame(cui_ctx *ui, void *user) {
 }
 
 static void draw_frame(cui_ctx *ui, void *user) {
-    cui_app *app = user;   /* 0130：自绘标题条取原生句柄 */
-    (void)app;
+    /* 0130 修复：主循环以 user=NULL 直调本函数（run_workspace_phase），
+       早前用 user 取 app 会遮蔽全局 app 使标题条分支恒不执行、工具条顶到
+       红绿灯下；工作区阶段内全局 app 恒存活，模态重入亦可安全取用。 */
+    (void)user;
         /* 构建/运行任务每帧先推进：镜像流式输出、切换标签、收尾回收结果。 */
         job_pump(&state);
         payload_pump(&state);   /* 0112：载荷校验终态消费（开一次性失败提示） */
