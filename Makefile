@@ -104,7 +104,7 @@ $(BUILD)/cui.o: $(CUI)/cui.c $(CUI)/cui.h | $(BUILD)
 $(BUILD)/main.o: src/main.c src/single_file.h src/ui_settings.h src/i18n.h src/i18n_keys.inl src/project.h src/font_support.h src/shortcuts.h src/debug_ui.h src/terminal.h src/debugger.h src/stl_render.h src/toolchain.h src/toolkit.h src/edition.h src/git.h src/agent.h src/log.h src/workspace_state.h src/workspace_files.h third_party/cjson/cJSON.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -Ithird_party/cjson -c src/main.c -o $@
 
-$(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h | $(BUILD)
+$(BUILD)/single_file.o: src/log.h src/single_file.c src/single_file.h src/single_file_win.inc src/process.h src/i18n.h src/i18n_keys.inl | $(BUILD)
 	$(CC) $(CFLAGS) -c src/single_file.c -o $@
 
 $(BUILD)/project.o: src/log.h src/project.c src/project.h src/process.h src/single_file.h | $(BUILD)
@@ -149,7 +149,7 @@ $(BUILD)/debugger.o: src/debugger.c src/debugger.h src/mi_parse.h src/process.h 
 $(BUILD)/stl_render.o: src/stl_render.c src/stl_render.h src/single_file.h | $(BUILD)
 	$(CC) $(CFLAGS) -c src/stl_render.c -o $@
 
-$(BUILD)/debug_ui.o: src/debug_ui.c src/debug_ui.h src/debugger.h src/stl_render.h src/i18n.h src/single_file.h $(CUI)/cui.h | $(BUILD)
+$(BUILD)/debug_ui.o: src/debug_ui.c src/debug_ui.h src/debugger.h src/stl_render.h src/i18n.h src/i18n_keys.inl src/single_file.h $(CUI)/cui.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(CUI) -pthread -c src/debug_ui.c -o $@
 
 $(BUILD)/libvterm/%.o: $(LV)/src/%.c | $(BUILD)
