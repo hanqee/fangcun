@@ -54,6 +54,21 @@ static bool rect_for_id(const char *id, cui_rect *r) {
     return false;
 }
 
+/* 0125：按图标字形找 rail 钮矩形。工具条有同名图标（如 PLAY），
+   故要求字形节点的祖先链含 project-entry，父节点即按钮本体。 */
+static bool rail_rect(const char *glyph, cui_rect *r) {
+    cui_id entry = cui_make_id(ui, "project-entry");
+    for (int i = 0; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if (!n->text || strcmp(n->text, glyph)) continue;
+        int p = n->parent;
+        if (p < 0) continue;
+        for (int k = p; k >= 0; k = ui->nodes[k].parent)
+            if (ui->nodes[k].id == entry) { *r = ui->nodes[p].rect; return true; }
+    }
+    return false;
+}
+
 static cui_rect tab_rect(void) {
     /* 0076：doc tab 文本节点只存 "##" 前的显示名；脏标记是圆点，不再拼 " *" */
     cui_rect r = {0};
@@ -284,6 +299,23 @@ int main(void) {
         assert(panel.x == stripe.x + stripe.w + 8);
         assert(bottom.y - (content.y + content.h) == stack_gap0 + 16);
         state.prefs.preferences.panel_gap = 6;
+    }
+    {   /* 0125：rail 下半区钮按页签切换底部工具窗——收起态点开、
+           同页签再点收起、异页签点切页不收起。终端钮会起真实会话，不点。 */
+        check(1, 0, 0, 1200, 780);
+        cui_rect build, run;
+        assert(rail_rect(CUI_ICON_PACKAGE, &build));
+        assert(rail_rect(CUI_ICON_PLAY, &run));
+        click_rect(build);
+        assert(state.ui.bottom_visible && state.ui.bottom_tab == 0);
+        click_rect(build);
+        assert(!state.ui.bottom_visible);
+        check(1, 1, 0, 1200, 780);
+        state.ui.bottom_tab = 1;
+        click_rect(build);
+        assert(state.ui.bottom_visible && state.ui.bottom_tab == 0);
+        click_rect(run);
+        assert(state.ui.bottom_visible && state.ui.bottom_tab == 1);
     }
     remove_tab(&state, 0);
     {   /* 0078：无标签时 editor-tabs 行整体不构建，空态区顶到工具条下方 */
