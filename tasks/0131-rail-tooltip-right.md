@@ -1,6 +1,6 @@
 # 任务：左侧活动条按钮提示改放按钮右侧
 
-状态：进行中
+状态：已完成（所列验收项经无头测试与本机 macOS 构建实际验证；目标平台实机观感未测试，见遗留）
 
 ## 目标、范围与验收条件
 
@@ -29,12 +29,17 @@
 | rail 钮提示在右侧 | `build/rail_tooltip_side_test`（CUI_NO_APP 无头帧＋鼠标注入，macOS） | 通过 | 顶部文件夹钮与底部 Agent 钮提示均 x ≥ 按钮右缘且纵向居中（±4px） |
 | 非 rail 钮提示仍在上方 | 同上（工具条保存钮；贴顶缘时库内翻到下方，断言不在右侧） | 通过 | 测试打印 PASS |
 | 构建与回归 | `make -j8`（macOS，clang 17） | 构建通过 | 无新告警（既有 CUI cocoa `NSEventMask` 告警不变） |
-| 涉及 CUI 帧的无头测试回归 | 25 个 include cui.c 的测试重编译运行（临时 HOME） | 进行中 | 完成后补记 |
+| 涉及 CUI 帧的无头测试回归 | 26 个 include／链接 cui.c 的测试重编译运行（临时 HOME＋独立工作区参数，8 并发） | 通过 | 21 项并行一次通过；`shortcuts_test`／`workspace_tabs_test` 需链 `build/cui.o`（含本补丁）后 PASS；`cjk_editor_width_test`／`editor_wrap_test`／`paste_indent_test` 需 `-x objective-c -fobjc-arc` 编译后 PASS。首轮 5 例假红均为编译／链接分组参数不适配，非回归 |
+
+## 交付记录
+
+- `5bb29b9` `fix(cui): 左侧活动条按钮的工具提示改放按钮右侧`（cui.c 补丁＋新用例）
+- `90be1a5` `docs(tasks): 记录 0131 rail 按钮提示方位调整任务`
+- 并行回归 worker 脚本位于仓库外临时目录（/tmp），本体不入库。
 
 ## 遗留问题与下一步
 
 - Windows／macOS 实机悬浮观感未实测（延时与动画沿用库内既有逻辑）。
-- 25 项无头回归结果待补记。
 
 ## 外部参考（如适用）
 
