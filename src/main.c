@@ -7581,7 +7581,7 @@ static void draw_frame(cui_ctx *ui, void *user) {
         bool toolbar_in_row = false;   /* macOS 单行顶栏已在行内画过工具条 */
 #if defined(_WIN32)
         /* 0130（0010 阶段2a）：Win 自绘标题条替代窗内菜单栏（≡ 折叠菜单）。
-           模态重入（user 为 NULL）不重画标题条。 */
+           app 取文件级全局（5bf6a45 修复后不再经 user 形参）。 */
         if (app) {
             char cap_title[128];
             const char *ws = state.session.workspace;
