@@ -35,6 +35,12 @@
   - 教训：改 cui.c 后跑回归前必须 make 重建——回归链预编译 cui.o，两轮并行跑都链到旧产物假红（run0130b 19/20、run0130c 21/18 均为此因）。
   - **无头链接坑（实测三轮才定位）**：测试直include cui.c（CUI_NO_APP 桩掉 app 层，cocoa 后端整段编译出去），而 fc_chrome_macos.o 引用真实符号 `cui_app_set_caption_band` → 链接报 undefined。修法：带高上报从 .m 移到 main.c 调用点（已有 `!defined(CUI_NO_APP)` 守卫），平台后端对象不引用 app 层符号。fc_chrome_win32.o 无此问题（WIN_BRIDGE 仅 CROSS=win 链接，不进本机测试链）。
 
+- 2027-01-02（重叠事故修复）：见验证表“macOS 标题栏红绿灯与工具条重叠”行，根因为 draw_frame 遮蔽全局 app，修复提交 `5bf6a45`。
+- 2027-01-02（2b 顶栏改 IDEA 式单行，用户驳回双行方案）：
+  - 用户实机验收指出 32px 标题行＋下方工具条双行布局等于又造了一条原生标题栏，要求学 IDEA：红绿灯右侧同行直接续排工具按钮。
+  - main.c draw_frame macOS 分支重构：删除独立标题行（`fc_chrome_macos_draw_title_bar` 连同 fc_chrome.h 声明一并移除），改为 `cui_row "fc-mac-topbar"`（pad_left=80 让位红绿灯、pad_right=12）行内先 `draw_toolbar` 再右端标题文案；带高上报改 36（工具条行高 control_sm 30＋pad_y 3×2）；新增 `toolbar_in_row` 标志避免工具条重复绘制，Win/无头路径行为不变。
+  - CUI cocoa 补丁 0130 追加（带区点击/拖动分流）：`mouseDown` 带内先注入位置，若上帧命中态 `ui->hot` 非空（带内有交互件，即工具条按钮）则按普通点击投递给 CUI 输入管线，空白处才进拖动/双击缩放；`mouseUp` 改为仅当 `capDragging` 时吞掉释放并复位（顺带修复旧版“带外释放不清拖动态，后续移动持续拖窗”的隐患）。
+
 ## 产物清单
 
 | 路径 | 用途 | 状态 |
@@ -43,9 +49,9 @@
 | `tasks/0130-cross-platform-titlebar.md` | 本记录 | 已生成 |
 | `third_party/cui/cui.c`／`cui.h` | win32 五处补丁＋cocoa 自绘补丁＋两平台上报 API＋desc 开关 | 已修改 |
 | `src/fc_chrome_win32.c` | Win 自绘标题条＋≡ 合并折叠菜单 | 已生成 |
-| `src/fc_chrome_macos.m` | macOS 自绘标题条 | 已修改 |
+| `src/fc_chrome_macos.m` | macOS 系统菜单桥接（单行顶栏改造后标题条绘制函数已移除，布局内联 main.c） | 已修改 |
 | `src/fc_chrome.h` | win32/macos 绘制声明 | 已修改 |
-| `src/main.c` | desc 开关、帧回调 user、draw_frame 分发、模态重入守卫 | 已修改 |
+| `src/main.c` | desc 开关、draw_frame 分发（macOS 单行顶栏内联）、全局 app 取用修复 | 已修改 |
 | `Makefile` | WIN_BRIDGE 规则与链接 | 已修改 |
 
 ## 验证结果
@@ -57,11 +63,12 @@
 | macOS 冒烟（2b） | `CUI_SCREENSHOT`＋`FC_SMOKE_WORKSPACE` 直落工作区 | 通过 | rc=0；截图顶部 32px 带 SURFACE 底色，带内检测到标题文字像素；rc=139 崩溃（模态重入 NULL user）已修（后证实该守卫路线本身有误，见下行） |
 | macOS 标题栏红绿灯与工具条重叠 | 根因排查＋`CUI_SCREENSHOT` 像素分析 | 通过 | **首修（49c9bc1）无效**：真因是 `draw_frame` 首行 `cui_app *app = user;` 遮蔽全局 app，而主循环 `run_workspace_phase` 每帧以 `user=NULL` 直调 `draw_frame`（main.c:7323），`if (app)` 恒假——主窗从未绘制标题条行、工具条始终顶在 y=0 红绿灯下；此前冒烟"工具条从 y=36 起"系像素误读。改法：`draw_frame` 弃用 user 形参、直接用全局 `app`（工作区阶段内恒存活，模态重入亦可安全取用）。复验：冒烟帧缓冲 x=1900 列背景于 device y=64（window 32）由标题条 SURFACE(24,24,24) 切至工具条底(18,18,18)，标题文字仅现于 x≥160（左缘 80px 让位），工具条图标 device y=87–111（window 43+），完全落在 32px 带下方 |
 | 全量回归无新增失败 | `run_tests2.sh`（重建后） | 通过 | `pass=38 fail=1`（仅 terminal_test 已知负载抖动），串行复跑 PASS；有效合计 39/39 与基线一致 |
+| macOS IDEA 式单行顶栏 | `CUI_SCREENSHOT` 像素分析（单行改造后） | 通过 | 冒烟帧缓冲：工具条图标仅现于 device y=0–72（window 0–36 单行）且 x≥160（左缘 80px 红绿灯让位区无内容）；标题文案同行右端（x1500+）；y=72 起无第二行图标；行底分隔线 device y=70–71。带内按钮点击/空白拖动为代码路径验证，实机鼠标操作未测 |
 
 ## 遗留问题及受影响场景
 
 - Win 实机验收（拖动/双击缩放/贴边 Snap/最大化/命中区/DPI/Win7 Aero 两态）未在本机执行——无 Windows 环境，按 AGENTS.md 标"未测试"，待验证步骤已列入 0010 决策验收门槛。
-- macOS 拖动/双击缩放/红绿灯命中为代码路径＋冒烟截图验证，未实机鼠标操作实测；深浅主题切换后标题条底色跟随（绘制侧每帧重画，预期即时）未实机切换实测。
+- macOS 拖动/双击缩放/红绿灯命中为代码路径＋冒烟截图验证，未实机鼠标操作实测；**单行顶栏的带内交互件点击（`ui->hot` 分流）同样未实机点击实测**——冒烟帧缓冲不含原生红绿灯且无输入注入，只能证明布局，点击路由须实机确认；深浅主题切换后标题条底色跟随（绘制侧每帧重画，预期即时）未实机切换实测。
 - 阶段 3（Linux）暂缓：用户 2027-01-02 定案——本机无 SDL2 头（`brew` 未装 SDL2）、Makefile 明确不支持 Linux 构建（`$(error)`），CUI Linux 走 SDL2 后端，自绘所需的去装饰/拖动/窗口钮补丁盲写无法验证。待有 Linux 构建环境时再实施：fc_chrome_linux.c（复用折叠菜单渲染）＋CUI SDL2 后端补丁（SDL_SetWindowBordered 去装饰、手动拖动、`_NET_WM_MOVERESIZE` 贴边、Wayland xdg-decoration 限制如实记录）。0010 决策第五节已按此口径修正。
 - 折叠菜单焦点处理（Esc 收起、键盘导航）未实机按键实测；`cui_menu_begin` 弹层自带 Esc 收起逻辑（cui.c:1199 范式），预期可用。
 - 标题条与系统工具栏的视觉细节（按钮尺寸 36px、标题字号 13）未经实机目测微调。
@@ -69,4 +76,5 @@
 ## 交付记录
 
 - 提交四笔：`8c7502e` docs(chrome)（0010 决策文档）、`bfa1304` feat(chrome)（阶段 2a：CUI win32 五处补丁、fc_chrome_win32.c、Makefile）、`4c07c89` feat(chrome)（阶段 2b：CUI cocoa 自绘补丁、fc_chrome_macos_draw_title_bar、main.c 接线）、`49c9bc1` fix(chrome)（macOS 标题栏移除 cui_draw_rect 改用 cui_row 推进流光标——后被证实未触及真因，形态改动保留）；全量回归 39/39、macOS 冒烟通过，未推送远端。
-- 追加一笔：`5bf6a45` fix(chrome)（draw_frame 弃用 user 形参改用全局 app，修复主窗标题条恒不绘制、工具条被原生红绿灯遮挡；用户实机截图两次驳回后定位的真因）。本记录同批修订验证表与实施坑位。回归有效 39/39（terminal_test 抖动串行复跑 OK）、`make CROSS=win` 通过、冒烟帧缓冲像素复核标题条带 32px 生效；未推送远端。
+- 追加一笔：`5bf6a45` fix(chrome)（draw_frame 弃用 user 形参改用全局 app，修复主窗标题条恒不绘制、工具条被原生红绿灯遮挡；用户实机截图两次驳回后定位的真因）。本记录同批修订验证表与实施坑位。
+- 追加一笔：`32c46bf` feat(chrome)（用户驳回“红绿灯独占一行等于多一条原生标题栏”，顶栏改 IDEA 式单行：红绿灯让位 80px＋工具条同行＋标题右端；CUI cocoa 带区按 ui->hot 分流点击/拖动，并修复带外释放不清拖动态；回归有效 39/39、CROSS=win 通过、冒烟单行像素复核）。本记录同批修订。均未推送远端。
